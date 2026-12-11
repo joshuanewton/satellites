@@ -6,7 +6,7 @@ An agent reports "the settings screen feels slow" or "the app hangs on
 launch". Without numbers, nobody can tell if a fix helped. Agents cannot click
 in the Instruments app.
 
-## What we do
+## What to do
 
 Agents profile with `xcrun xctrace` on their own disposable simulator, and
 report numbers before and after the fix.
@@ -16,9 +16,10 @@ report numbers before and after the fix.
 3. **Attach** to the running app and record.
 4. Export the data as XML and read it.
 
-## Our numbers
+## Example results
 
-What worked and what did not on a simulator, with the Xcode version we used:
+What worked and what did not on a simulator, with one Xcode version. Newer
+versions can differ:
 
 | | Result |
 |---|---|
@@ -66,7 +67,8 @@ record. Report numbers before and after. Label them as simulator numbers."
 - **Simulator numbers are not device numbers.** A debug build on a simulator
   on a busy Mac is slower in some places and faster in others. Compare before
   and after on the same setup, and say so in the report.
-- **Use `--attach`, not `--launch`.** Launch traces did not symbolicate for us.
+- **Use `--attach`, not `--launch`.** Launch traces did not symbolicate in the
+  example above.
 - **The SwiftUI template did not work on the simulator.** Use Time Profiler,
   or profile on a device.
 - **Clean up raw recordings.** They are large and stay in the temp folder.

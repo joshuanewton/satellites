@@ -52,9 +52,12 @@ Do these once, in order:
    `satellites capped-run -- python3 -c "import time; b = b'x' * (2 << 30); time.sleep(600)" &`
    and `MEMGUARD_LIMIT_MB=1024 satellites memguard --apply --once`. Check
    simslim's tap name, commands and options against its own README.
-   Done so far (macOS 27.2, Xcode 27.2): the smoke check in the README
-   (protected simulators untouched, one slim job simulator, capped-run's
-   memory and time limits). Not yet: the rest of this list.
+   Done so far (macOS 27.2, Xcode 27.2): one smoke check of the 0.1.0
+   scripts on a real Mac. All 21 protected simulators were untouched. One
+   slim job simulator used 2.35 GB with 76 processes. `capped-run`'s memory
+   limit and time limit both fired and stopped their runs. This shows that
+   the scripts work on one Mac; it measures nothing to compare. Not yet: the
+   rest of this list.
 5. Create the tap repository `joshuanewton/homebrew-tap`.
 
 ## How a release updates the formula

@@ -10,7 +10,7 @@ test workers. The Mac stops responding.
 Agents also like fresh build folders: `-derivedDataPath /tmp/build-1234`. Each
 fresh folder is a full build from zero, and gigabytes that nobody deletes.
 
-## What we do
+## How it works
 
 1. **One build lock for `xcodebuild`, for your user account.** A small script
    named `xcodebuild` sits before `/usr/bin` in `PATH`. If Satellites is gone
@@ -33,18 +33,20 @@ with the real `xcodebuild` (`exec`), which keeps your umask. The slot frees when
 `heavy-slot` uses another descriptor (19), so a build inside a heavy slot
 keeps both.
 
-## Our numbers
+## Example numbers
 
-On a 10-core, 24 GB Mac, before the lock:
+These examples come from two Macs. Your numbers will differ.
+
+Example: on a 10-core, 24 GB Mac, before the lock:
 
 - Two parallel builds plus 6-10 simulators took the load to 349. Every remote
   session dropped.
 - One uncapped test run started 4-5 simulator clones and took the load to 1,008.
-- Even a run with 2 clones reached load 620-790. There we used 1 test worker
-  and 1 build slot.
+- Even a run with 2 clones reached load 620-790. On a Mac with this much RAM,
+  the defaults are 1 test worker and 1 build slot.
 
-On an 18-core, 64 GB Mac we use 3 build slots. Going from 1 to 2 test workers,
-same app, same commit:
+Example: on an 18-core, 64 GB Mac with 3 build slots (the default for 64 GB),
+going from 1 to 2 test workers, same app, same commit:
 
 | | 1 worker | 2 workers |
 |---|---|---|
@@ -54,9 +56,9 @@ same app, same commit:
 The load stayed at 40-70 and the memory guard stopped nothing. This compares
 1 and 2 test workers; it does not measure the lock itself.
 
-Builds wrote 50-90 GB a day to the disk before we shared build folders and
-cleaned them automatically (with the private scripts; `dev-cleanup` 0.1.0 only
-reports, see [Storage cleanup](07-storage-cleanup.md)).
+Example: on one Mac, builds wrote 50-90 GB a day to the disk, before shared
+build folders and automatic cleanup (with an earlier, unpublished version;
+`dev-cleanup` 0.1.0 only reports, see [Storage cleanup](07-storage-cleanup.md)).
 
 ## How to set it up
 

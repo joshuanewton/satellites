@@ -12,7 +12,7 @@ On a Mac with Xcode, most of the "System Data" in System Settings, Storage, is
 usually Xcode output: DerivedData, simulators and their runtimes, and test
 clones. Look there first: `du -sh ~/Library/Developer/*`.
 
-## What we do
+## How it works
 
 **The report, [`dev-cleanup`](../scripts/dev-cleanup), never deletes
 anything.** Run it when you want (`satellites cleanup`). For each item that
@@ -73,7 +73,11 @@ The checks behind every `would-delete` line:
   (`SourcePackages/checkouts`, which can hold local edits), or a symlink that
   resolves outside the item, gets a `report` line, not a `would-delete` line:
   you decide. Many build folders of apps with Swift packages hold checkouts,
-  so expect `report` lines for them.
+  so expect `report` lines for them. The check looks only a few levels deep:
+  a repository hidden deep inside build output can still get a
+  `would-delete` line (see Known limits in the
+  [CHANGELOG](../CHANGELOG.md)). That is one reason a delete goes to the
+  Trash.
 - **Never an Xcode archive.** Not a folder named `*.xcarchive` or `Archives`,
   and not a folder that holds an `.xcarchive` anywhere inside.
 - **Idle means nothing inside changed**, not only the folder's own date.
@@ -164,9 +168,9 @@ it before you delete things by hand, or from your own scripts.
 
 `dev-cleanup` lists old linked worktrees with their changed files, unpushed
 commits and ignored files. It calls git without optional locks, so it never
-blocks a job's git command. A person decides. Why: we wrote two versions of a
-tool that removed or emptied old worktrees. Six independent reviews found ways
-in which each version could lose work. Every finding was in the part that
+blocks a job's git command. A person decides. Why: two earlier versions of a
+tool removed or emptied old worktrees. Six independent reviews found ways in
+which each version could lose work. Every finding was in the part that
 deletes. Examples: `git worktree remove --force` deletes ignored files such as
 `.env` without a word; a write can land between the last check and the delete.
 The space at stake was small (about 5 GB). Losing work is not acceptable.
@@ -179,11 +183,12 @@ untracked files, but **not ignored files**. Copy any ignored file that you
 need (local config, secrets, data) before you remove the worktree, and check
 that the copy opens.
 
-## Our numbers
+## Example numbers
 
-Measured with the private scripts that dev-cleanup was rewritten from. Those
-deleted automatically, also test clones and Xcode's DerivedData. dev-cleanup
-0.1.0 only reports, and moves one listed folder to the Trash when you ask.
+Examples from one setup, with an earlier, unpublished version of dev-cleanup.
+That version deleted automatically, also test clones and Xcode's DerivedData.
+dev-cleanup 0.1.0 only reports, and moves one listed folder to the Trash when
+you ask. Your numbers will differ.
 
 - Builds wrote 50-90 GB a day. Build output alone was 40-80 GB a day.
 - Killed test runs left 299 GB of test clones in `XCTestDevices`.
@@ -218,8 +223,10 @@ deleted automatically, also test clones and Xcode's DerivedData. dev-cleanup
    --set testing delete <UDID>`, after a check; clean Xcode's own DerivedData
    in Xcode, or list it in `CLEANUP_DERIVED_ROOTS`.
 4. Empty the Trash when you are sure. Only then is the space free.
-5. Optional: an alert when free space is below 100 GB. Run the report more
-   often below 150 GB.
+5. Optional: an alert when free space is low. `satellites health` says
+   LOW-DISK below 15% free (at most 50 GB); the line follows the disk size
+   (see [Health check](09-health-check-and-logging.md)). Run the report more
+   often when free space is low.
 
 ## Pitfalls
 

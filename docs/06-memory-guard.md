@@ -13,7 +13,7 @@ Agents make this likely. They start test runs with no time limit and no memory
 limit. A mutation test or a fuzzer runs broken code on purpose; a broken loop
 grows without bound.
 
-## What we do
+## How it works
 
 **First, what none of this does: it does not limit the memory of an app that
 runs inside a simulator.** iOS apps and their test hosts in a simulator are
@@ -60,36 +60,37 @@ time limits short for test runs that host UI.
      --check` (which setup runs first) fails with exit 69.
 3. **The guard starts in observe mode.** It logs `WOULD STOP` lines and stops
    nothing. You switch it on after you have read its log.
-4. **A heap cap for Node.js** in agent jobs that run Node tools:
-   `NODE_OPTIONS=--max-old-space-size=8192`. A runaway then fails by itself
-   first.
+4. **A heap cap for Node.js** in agent jobs that run Node tools, for example
+   8 GB: `NODE_OPTIONS=--max-old-space-size=8192`. A runaway then fails by
+   itself first.
 5. **Mutation tests are off by default** and need an explicit opt-in.
 
-## Our numbers
+## Example numbers
 
-Measured with the private scripts that memguard and capped-run were rewritten
-from. That guard also stopped build tools by name; this one does not.
+Examples from an earlier, unpublished version of memguard and capped-run. That
+version also stopped build tools by name; 0.1.0 does not. Your numbers will
+differ.
 
 - A mutation test ran 6 broken copies of the code in parallel, with no limits.
   The processes grew to 32-84 GB each, about 10 GB every 7 s.
-- The Mac (24 GB) restarted six times in two days. The panic report said:
+- A 24 GB Mac restarted six times in two days. The panic report said:
   "watchdog timeout: no checkins from watchdogd in 90 seconds", with the
   compressor at 100% of its page limit.
 - Two of the six restarts happened during the diagnosis, when someone ran the
   test again to reproduce it.
-- In the 7 days after we added the memory guard and the run limits, and
-  switched mutation tests off by default: no restart from a runaway test
+- In the 7 days after the memory guard and the run limits were added, and
+  mutation tests were switched off by default: no restart from a runaway test
   process (one app, one Mac). That is one week on one Mac, not proof that a
   restart cannot happen.
 - Later, two Node.js processes of one agent job reached 22-23 GB before the
-  guard stopped them. That is why we cap the Node heap at 8 GB.
+  guard stopped them. That is the reason for the Node heap cap above.
 - The first version of the guard acted at 37.5% of RAM compressed. On a 64 GB
   Mac it stopped healthy 2 GB test apps at 26 GB compressed, while 41% of
-  memory was free. We moved the line to half of RAM.
+  memory was free. The line is now half of RAM.
 - The draft of the guard read memory with `top`. In a review, one `top` sample
   cost about 1.5 s of CPU: about 0.4 of a core, all day, for each guard and each
   capped run. The guard and capped-run now read the kernel's numbers directly:
-  one process scan costs a few milliseconds of CPU (4 ms on the 64 GB Mac with
+  one process scan costs a few milliseconds of CPU (4 ms on a 64 GB Mac with
   about 1,300 processes; a reviewer measured 6 ms on another Mac). Each check
   takes one scan.
 

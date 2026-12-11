@@ -2,13 +2,13 @@
 
 ## The problem
 
-The full test suite of a mature iOS app can take most of an hour: in the app
-that we measured, 36-69 minutes, by the number of test workers. Agents that run it
+The full test suite of a mature iOS app can take most of an hour: in one
+measured app, 36-69 minutes, by the number of test workers. Agents that run it
 after every small change hold a simulator and a build slot for an hour. The
 queue grows, and the feedback comes late. Agents that run only "the tests they
 think matter" miss broken callers elsewhere.
 
-## What we do
+## How it works
 
 Two test plans, and two moments to run tests:
 
@@ -46,9 +46,10 @@ Swift Testing suites (`import Testing`, `@Suite`, `@Test`) always run in the
 fast plan. The generator cannot skip them yet. It stops if a Swift Testing
 suite names a window type, unless you list the suite in `alwaysFast`.
 
-## Our numbers
+## Example numbers
 
-Measured on one app, on one 18-core, 64 GB Mac, with 2 test workers:
+Example: one app, on an 18-core, 64 GB Mac, with 2 test workers. Your numbers
+will differ.
 
 - Full plan: about 36 minutes. Fast plan: about 5 minutes.
 - The check for each change (one build, the fast plan, a few hosted classes):
