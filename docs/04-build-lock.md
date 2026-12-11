@@ -19,7 +19,8 @@ fresh folder is a full build from zero, and gigabytes that nobody deletes.
    `-version`, ...) never wait. The lock folder is in your home folder, so
    other user accounts on the Mac have their own lock.
 2. **A cap on test workers.** Every `test` and `test-without-building` run gets
-   at most 2 parallel test workers and one simulator destination at a time.
+   at most 2 parallel test workers (1 on a Mac with less than 32 GB of RAM;
+   `TEST_WORKERS_MAX` changes it) and one simulator destination at a time.
    Higher values from the caller are lowered.
 3. **One shared, reused build folder per checkout.** Pass
    `-derivedDataPath ~/.derived/<checkout>` every time. Never a fresh temp

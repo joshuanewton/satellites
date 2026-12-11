@@ -95,7 +95,7 @@ measures nothing to compare.
 | 1 | **Slim the simulators of agent jobs** with [simslim](https://github.com/MobAI-App/simslim): switch off the services that your tests do not use. | [01](docs/01-slim-simulators.md) |
 | 2 | **One disposable simulator per job.** Your own simulators are protected. | [02](docs/02-disposable-simulators.md) |
 | 3 | **Start heavy jobs by memory, not by count.** Builds, test runs and simulators wait for a slot. | [03](docs/03-heavy-job-queue.md) |
-| 4 | **One build lock for `xcodebuild`, and at most 2 test workers.** | [04](docs/04-build-lock.md) |
+| 4 | **One build lock for `xcodebuild`, and a cap on test workers (set by RAM).** | [04](docs/04-build-lock.md) |
 | 5 | **Test each change with a fast plan.** Run the full suite once, on the final commit. | [05](docs/05-fast-test-plan.md) |
 | 6 | **A memory guard, and a limit on every test run** (time, and memory of the job's registered process groups; not apps inside a simulator). | [06](docs/06-memory-guard.md) |
 

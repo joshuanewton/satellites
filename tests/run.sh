@@ -662,8 +662,15 @@ test_heavy_slot_and_build_lock() {
   HEAVY_WAIT_MAX=0 "$S/heavy-slot" -- true >"$T/out" 2>&1
   check "the slot is free after the build" is "$?" 0
 
-  "$S/xcodebuild-lock" test -scheme App -parallel-testing-worker-count 8 >"$T/out" 2>&1
+  TEST_WORKERS_MAX=2 "$S/xcodebuild-lock" test -scheme App -parallel-testing-worker-count 8 >"$T/out" 2>&1
   check "test runs get at most TEST_WORKERS_MAX workers" has "$STUB_STATE/calls" "test -scheme App -parallel-testing-worker-count 2 -maximum-concurrent-test-simulator-destinations 1"
+  local ramgb want
+  ramgb=$(($(/usr/sbin/sysctl -n hw.memsize) / 1073741824))
+  want=2
+  [ "$ramgb" -ge 32 ] || want=1
+  : >"$STUB_STATE/calls"
+  "$S/xcodebuild-lock" test -scheme App2 >"$T/out" 2>&1
+  check "without TEST_WORKERS_MAX the worker cap follows RAM (${ramgb} GB -> $want)" has "$STUB_STATE/calls" "test -scheme App2 -maximum-parallel-testing-workers $want "
 
   (umask 022 && "$S/heavy-slot" -- sh -c 'umask >"$0"' "$T/umask1")
   check "the command under heavy-slot keeps the caller's umask" is "$(cat "$T/umask1")" 0022
