@@ -37,8 +37,8 @@ The defaults follow RAM. These are the values to start with. The 16 GB and
 
 | RAM | Heavy slots, floor and ceiling (`HEAVY_MIN`, `HEAVY_MAX`) | Build slots (`BUILD_LOCK_SLOTS`) | Test workers (`TEST_WORKERS_MAX`) | memguard: one process / compressed |
 |---|---|---|---|---|
-| 16 GB | 1, 2 (default) | 1 (default) | set 1 | 5.3 GB / 8 GB |
-| 24 GB | 1, 2 (default) | 1 (default) | set 1 | 8 GB / 12 GB |
+| 16 GB | 1, 2 (default) | 1 (default) | 1 (default) | 5.3 GB / 8 GB |
+| 24 GB | 1, 2 (default) | 1 (default) | 1 (default) | 8 GB / 12 GB |
 | 32-48 GB | 2, 3 (default) | 1-2 (default) | 2 (default) | a third / half of RAM |
 | 64 GB | 2, 4 (default); we use 2, 6 | 3 (default) | 2 (default) | 21 GB / 32 GB |
 

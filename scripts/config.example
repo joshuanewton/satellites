@@ -34,7 +34,7 @@
 
 # Build lock. Default slots: 1 per 20 GB of RAM, from 1 to 4.
 # BUILD_LOCK_SLOTS=
-# TEST_WORKERS_MAX=2
+# TEST_WORKERS_MAX=2   (default: 1 below 32 GB of RAM, else 2)
 
 # Heavy-job slots. Defaults by RAM: below 32 GB 1 and 2; below 64 GB 2 and 3;
 # else 2 and 4. See docs/13-sizing-the-mac.md.

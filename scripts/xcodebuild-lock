@@ -25,7 +25,7 @@
 #
 # Settings (environment, or ~/.config/satellites/config):
 #   BUILD_LOCK_SLOTS     builds at once, 1 or more (default: 1 per 20 GB of RAM, from 1 to 4)
-#   TEST_WORKERS_MAX     parallel test runners per test run, 1-4 (default 2)
+#   TEST_WORKERS_MAX     parallel test runners per test run, 1-4 (default: 1 below 32 GB of RAM, else 2)
 #   BUILD_LOCK_WAIT_MAX  seconds to wait for a slot (default 14400 = 4 h)
 # A value that is not a whole number in its range stops the call (exit 64).
 #   BUILD_LOCK_DIR       lock folder (default ~/.cache/satellites/build-lock); absolute or ~/
@@ -56,7 +56,13 @@ if [ -z "$SLOTS" ]; then
 elif ! sat_isnum "$SLOTS" || [ "$SLOTS" -lt 1 ]; then
   sat_bad "BUILD_LOCK_SLOTS must be a whole number, 1 or more, not '$SLOTS'"
 fi
-WORKERS=${TEST_WORKERS_MAX:-2}
+WORKERS=${TEST_WORKERS_MAX:-}
+if [ -z "$WORKERS" ]; then
+  # Follows RAM: 1 below 32 GB (each worker is a booted simulator clone), else 2.
+  # 2 halved a 69-minute suite on a 64 GB Mac; more is untested, so set it yourself.
+  WORKERS=2
+  [ "$(sat_ram_gb)" -ge 32 ] || WORKERS=1
+fi
 case $WORKERS in 1 | 2 | 3 | 4) ;; *) sat_bad "TEST_WORKERS_MAX must be 1, 2, 3 or 4, not '$WORKERS'" ;; esac
 WAIT_MAX=${BUILD_LOCK_WAIT_MAX:-14400}
 sat_isnum "$WAIT_MAX" || sat_bad "BUILD_LOCK_WAIT_MAX must be a whole number of seconds, not '$WAIT_MAX'"
