@@ -1,0 +1,11 @@
+#!/bin/bash
+# Test stub for tmutil: logs the call and keeps a list of excluded paths.
+echo "tmutil $*" >>"$STUB_STATE/calls"
+list=$STUB_STATE/excluded
+touch "$list"
+case ${1:-} in
+  addexclusion) echo "$2" >>"$list" ;;
+  removeexclusion) grep -vxF "$2" "$list" >"$list.tmp"; mv "$list.tmp" "$list" ;;
+  isexcluded) if grep -qxF "$2" "$list"; then echo "[Excluded]    $2"; else echo "[Included]    $2"; fi ;;
+esac
+exit 0

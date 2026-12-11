@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""capped-run: run a command with a time limit and a memory limit.
+
+  capped-run [--time SECS] [--mem SIZE] [--grace SECS] [--keep-leftovers] -- command [args...]
+
+The command runs in its own process group, registered under a job id. A
+Satellites wrapper inside it (capped-run or job-sim) registers its own group
+under the same job, so the job is all of those groups. Every 2 seconds
+capped-run adds up the memory (physical footprint) of every process in them.
+It reads the numbers from the kernel (libproc), so a check costs a few
+milliseconds of CPU.
+  - Over --mem (for example 8G or 4096M): every group of the job gets TERM,
+    then KILL after --grace seconds. Exit 125.
+  - Over --time: the same. Exit 124.
+  - The memory of a process cannot be read 5 times in a row: the same, exit
+    125. A limit that cannot be checked is not a limit.
+  - TERM, INT or HUP to capped-run: the same; exit 128 + the signal number.
+  - When the command ends, its leftovers in the job's groups (test workers,
+    servers it started) get TERM, then KILL. --keep-leftovers turns this off.
+Otherwise the exit code is the command's own (128 + N when signal N ended it).
+Bad options: exit 2. --help: exit 0.
+
+An inner wrapper gets half of the outer grace (SATELLITES_GRACE), so it ends
+its own groups before the outer one kills them. The groups are registered for
+memguard while they run, so the memory guard may stop them under memory
+pressure. A heavy-slot slot that capped-run holds is passed on to the command.
+The command runs in a new session, without the terminal: use capped-run for
+jobs that need no keyboard input.
+
+Use it for every test run that an agent starts, and above all for tests that
+run broken code on purpose (mutation tests, fuzzers): a broken loop grows
+without bound.
+
+What it does not see: a process that starts its own process group (setsid)
+without a Satellites wrapper, for example the tool shells of some agent CLIs;
+wrap the test command itself, not only the agent. And no app inside a
+simulator: launchd_sim starts those, outside the job, so no memory limit of
+capped-run or memguard covers them. Only the time limit ends such a test run
+(the test runner that waits for the app is in the job).
+
+Defaults: --time 3600, --mem half of RAM, --grace 10.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+import satlib  # noqa: E402
+
+UNIT = {"K": 1 / 1024, "M": 1, "G": 1024, "T": 1048576}
+MAX_READ_FAILURES = 5
+
+
+def usage(msg=None):
+    if msg:
+        print(f"capped-run: {msg}", file=sys.stderr)
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+def size_mb(text):
+    m = re.match(r"^(\d+(?:\.\d+)?)([KMGT]?)B?$", text.strip().upper())
+    if not m:
+        return None
+    value = float(m.group(1)) * UNIT[m.group(2) or "M"]
+    return value if value > 0 and math.isfinite(value) else None
+
+
+def seconds(text, allow_zero=False):
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(value) or value < 0 or (value == 0 and not allow_zero):
+        return None
+    return value
+
+
+def ram_mb():
+    return satlib.sysctl_int("hw.memsize") // 1048576 or 16384
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    if "--" not in argv:
+        return usage()
+    i = argv.index("--")
+    opts, cmd = argv[:i], argv[i + 1:]
+    limit_s, limit_mb, grace, keep = 3600.0, ram_mb() / 2, 10.0, False
+    while opts:
+        o = opts.pop(0)
+        if o == "--keep-leftovers":
+            keep = True
+        elif o in ("--time", "--mem", "--grace") and opts:
+            v = opts.pop(0)
+            if o == "--mem":
+                limit_mb = size_mb(v)
+            elif o == "--time":
+                limit_s = seconds(v)
+            else:
+                grace = seconds(v, allow_zero=True)
+            if limit_mb is None or limit_s is None or grace is None:
+                return usage(f"{o} needs a positive, finite value, not '{v}' (sizes: for example 8G or 4096M)")
+        else:
+            return usage(f"unknown option or missing value: {o}")
+    if not cmd:
+        return usage("give a command after --")
+    try:
+        satlib.processes(os.getuid())
+    except (OSError, AttributeError) as e:
+        print(f"capped-run: cannot read process memory on this Mac ({e}); nothing ran", file=sys.stderr)
+        return 125
+    grace = satlib.inner_grace(grace)
+    job = satlib.job_id()
+    satlib.PRUNE_STALE = True  # a wrapper may remove records that are proven stale; a report never does
+    stopping = []
+
+    def on_signal(signum, _frame):
+        stopping.append(signum)
+
+    # Before the start: a signal that comes while the command starts must not orphan it.
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, on_signal)
+    try:
+        child = subprocess.Popen(cmd, start_new_session=True, pass_fds=satlib.lock_fds())
+    except OSError as e:
+        print(f"capped-run: cannot run {cmd[0]}: {e}", file=sys.stderr)
+        return 127
+    pgid = child.pid
+    satlib.register_group(pgid, f"capped-run {os.path.basename(cmd[0])}", job)
+
+    def job_groups(procs=None):
+        # Its own group counts only while the command is not reaped: until then its id stays ours.
+        own = {pgid} if child.returncode is None else set()
+        try:
+            return set(satlib.subtree_groups(job, procs)) | own
+        except OSError:
+            return own
+
+    def stop(why):
+        print(f"capped-run: stopping {os.path.basename(cmd[0])} (job {job}): {why}", file=sys.stderr)
+        satlib.end_groups(sorted(job_groups()), grace, child)
+
+    try:
+        start, failures = time.monotonic(), 0
+        while True:
+            if satlib.wait_ended(child, 2):  # never reaps: the registration goes first
+                break
+            if stopping:
+                stop(f"signal {stopping[0]}")
+                return 128 + stopping[0]
+            if time.monotonic() - start > limit_s:
+                stop(f"time limit of {limit_s:.0f}s")
+                return 124
+            try:
+                procs = satlib.processes(os.getuid())  # one snapshot for both the groups and their memory
+                mb = satlib.groups_footprint_mb(job_groups(procs), procs)
+                failures = 0
+            except OSError as e:
+                failures += 1
+                if failures < MAX_READ_FAILURES:
+                    continue
+                stop(f"memory could not be read {MAX_READ_FAILURES} times in a row ({e})")
+                return 125
+            if mb > limit_mb:
+                stop(f"memory limit: the job used {mb / 1024:.1f} GB, the limit is {limit_mb / 1024:.1f} GB")
+                return 125
+        if not keep:
+            satlib.end_groups(sorted(job_groups()), grace, child)  # leftovers of a finished command still run otherwise
+    finally:
+        satlib.unregister_group(pgid)
+        child.wait()  # reaped only now, after its registration is gone
+    rc = child.returncode
+    return 128 - rc if rc < 0 else rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

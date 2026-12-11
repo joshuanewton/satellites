@@ -1,0 +1,8 @@
+#!/bin/bash
+# Test stub for simslim: logs the call, changes nothing.
+echo "simslim $*" >>"$STUB_STATE/calls"
+case ${1:-} in
+  status) echo "slim: on" ;;
+  profiles) echo "widgets siri search" ;;
+esac
+exit 0

@@ -1,0 +1,73 @@
+# Instruments from the command line
+
+## The problem
+
+An agent reports "the settings screen feels slow" or "the app hangs on
+launch". Without numbers, nobody can tell if a fix helped. Agents cannot click
+in the Instruments app.
+
+## What we do
+
+Agents profile with `xcrun xctrace` on their own disposable simulator, and
+report numbers before and after the fix.
+
+1. Build the app and launch it on the simulator.
+2. Drive the app to the slow screen.
+3. **Attach** to the running app and record.
+4. Export the data as XML and read it.
+
+## Our numbers
+
+What worked and what did not on a simulator, with the Xcode version we used:
+
+| | Result |
+|---|---|
+| Time Profiler, call trees, hang data | worked, with function names and source lines |
+| Recording with `--launch` | the trace did not symbolicate |
+| Recording with `--attach` after launch | worked |
+| SwiftUI template | failed: "Hitches is not supported on this platform" |
+
+Raw recordings stay in the user temp folder after a run, 1-4 GB each.
+`dev-cleanup` reports `instruments*.ktrace` files there that are idle for an
+hour. It does not delete them (xctrace made them, not Satellites): delete them
+by hand when you are done with them.
+
+## How to set it up
+
+```sh
+# 1. Build and launch on the job's own simulator.
+xcodebuild build -scheme MyApp -destination "platform=iOS Simulator,id=$SIM_UDID" \
+  -derivedDataPath ~/.derived/myapp
+xcrun simctl install "$SIM_UDID" ~/.derived/myapp/Build/Products/Debug-iphonesimulator/MyApp.app
+xcrun simctl launch "$SIM_UDID" com.example.MyApp
+
+# 2. Drive the app to the slow screen (UI test, deep link, or by hand).
+
+# 3. Attach and record for 20 seconds.
+xcrun xctrace record --template 'Time Profiler' --device "$SIM_UDID" \
+  --attach MyApp --time-limit 20s --output slow-screen.trace
+
+# 4. List the tables, then export the one you need.
+xcrun xctrace export --input slow-screen.trace --toc > toc.xml
+xcrun xctrace export --input slow-screen.trace \
+  --xpath '/trace-toc/run[@number="1"]/data/table[@schema="time-profile"]' > time-profile.xml
+```
+
+Look in `toc.xml` for the table names that your Xcode version records (for
+example, a hangs table). `xcrun xctrace help` lists the commands of your
+version; newer versions add more.
+
+Brief for agents: "Profile with `xctrace` on your own simulator. Build and
+launch first, then use `--attach`. Drive the app to the slow screen before you
+record. Report numbers before and after. Label them as simulator numbers."
+
+## Pitfalls
+
+- **Simulator numbers are not device numbers.** A debug build on a simulator
+  on a busy Mac is slower in some places and faster in others. Compare before
+  and after on the same setup, and say so in the report.
+- **Use `--attach`, not `--launch`.** Launch traces did not symbolicate for us.
+- **The SwiftUI template did not work on the simulator.** Use Time Profiler,
+  or profile on a device.
+- **Clean up raw recordings.** They are large and stay in the temp folder.
+- **Never point the profiler at your own simulator.** Use the job's UDID.

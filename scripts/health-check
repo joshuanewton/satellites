@@ -1,0 +1,110 @@
+#!/bin/bash
+# health-check: a read-only health report. Run it before heavy work.
+# It changes nothing.
+#
+#   health-check        full report, then a verdict
+#   health-check -q     verdict line only
+#
+# Verdict and exit code:
+#   0 OK        start heavy work
+#   1 WAIT      the Mac is busy; wait, or queue the work (heavy-slot does this)
+#   2 STOP      the Mac is overloaded or the disk is nearly full; fix that first
+#   3 UNKNOWN   a required reading could not be read; treat it like STOP
+#   4 LOW-DISK  heavy work may start, but free disk space soon: waiting does
+#               not free disk (satellites cleanup shows what can go)
+#
+# Settings (environment, or ~/.config/satellites/config). A bad value: exit 64.
+#   HEALTH_WAIT_LOAD      1-minute load for WAIT (default: number of CPU cores)
+#   HEALTH_STOP_LOAD      1-minute load for STOP (default: 3 x cores)
+#   HEALTH_LOW_FREE_GB    free disk for LOW-DISK (default: 15% of the disk, at most 50)
+#   HEALTH_STOP_FREE_GB   free disk for STOP (default: 5% of the disk, at most 15)
+#   BUILD_LOCK_DIR        to show who holds the build slots
+#   Compressed memory: WAIT above a quarter of RAM, STOP above half of RAM
+#   (the same lines as heavy-slot and memguard).
+PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH
+export LC_ALL=C
+
+sat_here=$0
+while [ -L "$sat_here" ]; do
+  sat_link=$(readlink "$sat_here")
+  case $sat_link in /*) sat_here=$sat_link ;; *) sat_here=${sat_here%/*}/$sat_link ;; esac
+done
+# shellcheck source=scripts/lib/config.sh
+. "${sat_here%/*}/lib/config.sh" || exit 70
+sat_load_config
+
+quiet=0
+case ${1:-} in
+  '') ;;
+  -q) quiet=1 ;;
+  -h | --help) sat_help "$sat_here"; exit 0 ;;
+  *) echo "health-check: unknown option $1" >&2; exit 64 ;;
+esac
+say() { [ "$quiet" -eq 1 ] || echo "$@"; }
+gb() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1073741824 }'; }
+isdec() { case $1 in '' | *[!0-9.]* | *.*.*) return 1 ;; esac; }
+
+cores=$(sysctl -n hw.ncpu 2>/dev/null)
+ram=$(sysctl -n hw.memsize 2>/dev/null)
+comp=$(sysctl -n vm.compressor_bytes_used 2>/dev/null)
+load=$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}' | tr ',' '.')
+level=$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null)
+swap=$(sysctl -n vm.swapusage 2>/dev/null | awk '{print $6}')
+disk=$(df -g "$HOME" 2>/dev/null | awk 'NR==2 {print $2, $4}')
+total_gb=${disk% *} free_gb=${disk#* }
+
+missing=""
+sat_isnum "$cores" && [ "$cores" -gt 0 ] || { missing="$missing cores"; cores=1; }
+sat_isnum "$ram" && [ "$ram" -gt 0 ] || { missing="$missing RAM"; ram=0; }
+sat_isnum "$comp" || { missing="$missing compressed-memory"; comp=0; }
+isdec "$load" || { missing="$missing load"; load=0; }
+sat_isnum "$free_gb" && sat_isnum "$total_gb" || { missing="$missing free-disk"; free_gb=0 total_gb=0; }
+low_free=$((total_gb * 15 / 100)) stop_free=$((total_gb * 5 / 100))
+[ "$low_free" -le 50 ] || low_free=50
+[ "$stop_free" -le 15 ] || stop_free=15
+wait_load=${HEALTH_WAIT_LOAD:-$cores}
+stop_load=${HEALTH_STOP_LOAD:-$((cores * 3))}
+low_free=${HEALTH_LOW_FREE_GB:-$low_free} stop_free=${HEALTH_STOP_FREE_GB:-$stop_free}
+isdec "$wait_load" && isdec "$stop_load" || sat_bad "HEALTH_WAIT_LOAD and HEALTH_STOP_LOAD must be numbers"
+sat_isnum "$low_free" && sat_isnum "$stop_free" || sat_bad "HEALTH_LOW_FREE_GB and HEALTH_STOP_FREE_GB must be whole numbers of GB"
+case $level in 1) level=normal ;; 2) level=warning ;; 4) level=critical ;; *) level="unknown ($level)" ;; esac
+
+say "== load: $load (1 min) on $cores cores. WAIT above $wait_load, STOP above $stop_load"
+say "== memory: $(gb "$ram") GB RAM; compressed $(gb "$comp") GB (WAIT above $(gb $((ram / 4))), STOP above $(gb $((ram / 2)))); swap used ${swap:-unknown}; pressure $level"
+say "== disk: $free_gb GB free of $total_gb GB. LOW-DISK below $low_free, STOP below $stop_free"
+sims=$(ps -Ao comm= | grep -c '[l]aunchd_sim')
+say "== booted simulators: $sims"
+builds=$(ps -U "$(id -u)" -o pid=,etime=,args= | awk '{ n = split($3, p, "/") } p[n] == "xcodebuild" && / (build|build-for-testing|test|test-without-building|archive|analyze)( |$)/')
+say "== builds and test runs: $(printf '%s' "$builds" | grep -c .)"
+[ -z "$builds" ] || say "$(printf '%s\n' "$builds" | cut -c1-160)"
+lockdir=$(sat_path BUILD_LOCK_DIR "$SAT_STATE/build-lock") || exit 64
+for f in "$lockdir"/slot*.info; do
+  [ -f "$f" ] && [ -f "${f%.info}" ] || continue
+  # A slot is held while its lock file is locked; the info file can be old.
+  exec 17<"${f%.info}" || continue
+  sat_flock 17
+  rc=$?
+  exec 17<&-
+  [ "$rc" -ne 75 ] || say "   build slot held: $(cut -c1-140 "$f")"
+done
+say "== top CPU"
+[ "$quiet" -eq 1 ] || ps -Ao pcpu=,etime=,comm= -r | sed 's#  */.*/#  #' | head -6
+
+verdict=OK reasons=""
+add() { reasons="$reasons$1; "; }
+over() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a > b) }'; }
+if over "$load" "$stop_load"; then verdict=STOP; add "load $load"; elif over "$load" "$wait_load"; then verdict=WAIT; add "load $load"; fi
+if [ "$comp" -gt $((ram / 2)) ] || [ "$level" = critical ]; then
+  verdict=STOP; add "memory: compressed $(gb "$comp") GB, pressure $level"
+elif [ "$comp" -gt $((ram / 4)) ]; then
+  [ "$verdict" = STOP ] || verdict=WAIT; add "memory: compressed $(gb "$comp") GB"
+fi
+if [ "$free_gb" -lt "$stop_free" ]; then
+  verdict=STOP; add "disk: $free_gb GB free"
+elif [ "$free_gb" -lt "$low_free" ]; then
+  [ "$verdict" != OK ] || verdict=LOW-DISK
+  add "disk: $free_gb GB free; waiting does not free it: satellites cleanup"
+fi
+if [ -n "$missing" ]; then verdict=UNKNOWN; add "could not read:$missing"; fi
+echo "verdict: $verdict${reasons:+ (${reasons%; })}"
+case $verdict in OK) exit 0 ;; WAIT) exit 1 ;; STOP) exit 2 ;; LOW-DISK) exit 4 ;; *) exit 3 ;; esac

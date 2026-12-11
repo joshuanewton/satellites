@@ -1,0 +1,70 @@
+#!/bin/bash
+# active-work-gate: is developer work running right now?
+# Run it before you delete simulators or test clones by hand (the commands
+# that `satellites cleanup` prints), or from your own scripts. It changes nothing.
+#
+# Exit codes (and the last output line):
+#   0  gate_status=CLEAR      no build or test process runs; protected simulators are present
+#   10 gate_status=BUSY       a build or test process runs (or a booted simulator, see below)
+#   20 gate_status=UNCERTAIN  a check failed, a protected simulator is missing, or
+#                             PROTECTED_SIMS holds a bad entry. Treat it like BUSY:
+#                             delete nothing.
+#
+# Checks:
+#   - exact process names of your user in ACTIVE_WORK_PROCESSES (default:
+#     "xcodebuild xctest XCTestAgent"). Add "Xcode Simulator testmanagerd" for a
+#     stricter gate; on a Mac that runs agents all day such a gate rarely clears.
+#   - booted simulators: reported; they make the gate BUSY only with
+#     ACTIVE_WORK_BLOCK_ON_BOOTED=1.
+#   - every UDID in PROTECTED_SIMS must be listed exactly once and be available.
+#     A protected simulator that disappeared is a reason to delete nothing.
+# simctl gets 120 seconds; a hung simctl makes the gate UNCERTAIN.
+PATH=$PATH:/usr/bin:/bin:/usr/sbin:/sbin
+
+sat_here=$0
+while [ -L "$sat_here" ]; do
+  sat_link=$(readlink "$sat_here")
+  case $sat_link in /*) sat_here=$sat_link ;; *) sat_here=${sat_here%/*}/$sat_link ;; esac
+done
+# shellcheck source=scripts/lib/config.sh
+. "${sat_here%/*}/lib/config.sh" || { echo "gate_status=UNCERTAIN"; exit 20; }
+sat_load_config
+if ! sat_protected_sims; then
+  echo "gate_error=bad_protected_sims"
+  echo "gate_status=UNCERTAIN"
+  exit 20
+fi
+
+busy=0 uncertain=0
+for name in ${ACTIVE_WORK_PROCESSES:-xcodebuild xctest XCTestAgent}; do
+  pids=$(pgrep -x -U "$(id -u)" "$name")
+  case $? in
+    0) busy=1; echo "active_process=$name pids=$(echo "$pids" | tr '\n' ' ')" ;;
+    1) echo "process_clear=$name" ;;
+    *) uncertain=1; echo "gate_error=pgrep_failed name=$name" ;;
+  esac
+done
+
+if ! list=$(sat_timeout 120 xcrun simctl list devices 2>&1); then
+  uncertain=1
+  echo "gate_error=simctl_failed"
+else
+  booted=$(printf '%s\n' "$list" | grep -c '(Booted)')
+  echo "booted_simulators=$booted"
+  [ "$booted" -eq 0 ] || [ "${ACTIVE_WORK_BLOCK_ON_BOOTED:-0}" != 1 ] || busy=1
+  upper_list=$(printf '%s\n' "$list" | tr '[:lower:]' '[:upper:]')
+  for p in $SAT_PROTECTED; do
+    lines=$(printf '%s\n' "$upper_list" | grep -F "($p)")
+    if [ "$(printf '%s' "$lines" | grep -c .)" -ne 1 ] || printf '%s' "$lines" | grep -q 'UNAVAILABLE'; then
+      uncertain=1
+      echo "gate_error=protected_simulator_missing udid=$p"
+    else
+      echo "protected_simulator=$p state=$(printf '%s' "$lines" | sed -E 's/.*\) \(([A-Z ]+)\).*/\1/')"
+    fi
+  done
+fi
+
+if [ "$uncertain" -ne 0 ]; then echo "gate_status=UNCERTAIN"; exit 20; fi
+if [ "$busy" -ne 0 ]; then echo "gate_status=BUSY"; exit 10; fi
+echo "gate_status=CLEAR"
+exit 0

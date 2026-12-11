@@ -1,0 +1,298 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034 # SAT_* variables are used by the scripts that source this file
+# Shared by the Satellites shell scripts (bash 3.2). Source it; it runs nothing.
+#
+# The config file (~/.config/satellites/config, or $SATELLITES_CONFIG) is read
+# as data, never run. One KEY=value per line. Spaces around "=", quotes, a
+# trailing " # comment", "export " and Windows line ends are all accepted. An
+# unquoted value that is only a "# comment" is empty. A leading "~/" in a value
+# is your home folder. A line that is not KEY=value (for example the rest of a
+# list pasted over several lines), a quote that is not closed, text after the
+# closing quote of PROTECTED_SIMS (PROTECTED_SIMS="A","B" would lose B), or a
+# file that cannot be read (also one in a folder that cannot be searched) stops
+# the script (exit 64). satlib.py reads it the same way.
+# The environment wins over the file, except for PROTECTED_SIMS: the lists from
+# both places are joined, so an empty variable never switches protection off.
+
+SAT_LIB=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)
+
+sat_tilde() { # value -> the value with a leading "~/" (or a lone "~") replaced by $HOME
+  case $1 in
+    \~) printf '%s' "$HOME" ;;
+    \~/*) printf '%s/%s' "$HOME" "${1#\~/}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+SAT_CONFIG=$(sat_tilde "${SATELLITES_CONFIG:-$HOME/.config/satellites/config}")
+SAT_STATE=$(sat_tilde "${SATELLITES_STATE_DIR:-$HOME/.cache/satellites}")
+SAT_UUID_RE='^[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}$'
+SAT_PROTECTED=""
+
+sat_bad() { # message -> stops the script: exit 64
+  echo "${0##*/}: $*. Nothing was done." >&2
+  exit 64
+}
+
+sat_load_config() {
+  local line key value rest file_protected="" n=0 d
+  case $SAT_CONFIG in /*) ;; *) sat_bad "SATELLITES_CONFIG must be an absolute path, not '$SAT_CONFIG'" ;; esac
+  case $SAT_STATE in /*) ;; *) sat_bad "SATELLITES_STATE_DIR must be an absolute path, not '$SAT_STATE'" ;; esac
+  if [ ! -e "$SAT_CONFIG" ] && [ ! -L "$SAT_CONFIG" ]; then
+    # A symlink that points to nothing (the config, or a folder above it) may hide protections: stop.
+    d=$SAT_CONFIG
+    while [ -n "$d" ]; do
+      [ -L "$d" ] && [ ! -e "$d" ] && sat_bad "$d is a symlink to something that is not there, so the config cannot be read"
+      d=${d%/*}
+    done
+    # So may a folder above it that cannot be searched (-e is false then, also when the config is there).
+    d=${SAT_CONFIG%/*}
+    while [ -n "$d" ] && [ ! -e "$d" ]; do d=${d%/*}; done
+    [ -z "$d" ] || { [ -d "$d" ] && [ -x "$d" ]; } ||
+      sat_bad "$SAT_CONFIG cannot be read ($d is not a folder that you can search, so the config may be hidden)"
+    return 0
+  fi
+  [ -f "$SAT_CONFIG" ] && [ -r "$SAT_CONFIG" ] || sat_bad "$SAT_CONFIG cannot be read"
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    line=${line%$'\r'}
+    line=${line#"${line%%[![:space:]]*}"}
+    case $line in '' | '#'*) continue ;; esac
+    case $line in 'export '*) line=${line#export } && line=${line#"${line%%[![:space:]]*}"} ;; esac
+    case $line in *=*) ;; *) sat_bad "line $n of $SAT_CONFIG is not KEY=value (keep each value on one line)" ;; esac
+    key=${line%%=*} value=${line#*=}
+    key=${key%"${key##*[![:space:]]}"}
+    value=${value#"${value%%[![:space:]]*}"}
+    case $key in '' | [0-9]* | *[!A-Z0-9_]*) continue ;; esac
+    case $value in
+      \"*\"* | \'*\'*) ;;
+      \"* | \'*) sat_bad "line $n of $SAT_CONFIG: a quote is not closed (keep each value on one line)" ;;
+    esac
+    if [ "$key" = PROTECTED_SIMS ]; then
+      # A protection must never be dropped: PROTECTED_SIMS="A","B" stops, it never means only A.
+      case $value in \"*) rest=${value#\"*\"} ;; \'*) rest=${value#\'*\'} ;; *) rest="" ;; esac
+      # After the closing quote, only spaces and a " # comment" may follow.
+      case $rest in [![:space:]]*) rest=x ;; esac
+      case ${rest#"${rest%%[![:space:]]*}"} in
+        '' | '#'*) ;;
+        *) sat_bad "line $n of $SAT_CONFIG: PROTECTED_SIMS has text after its closing quote, which would be lost; put the whole list inside one pair of quotes, or use no quotes" ;;
+      esac
+    fi
+    case $value in
+      \"*) value=${value#\"} && value=${value%%\"*} ;;
+      \'*) value=${value#\'} && value=${value%%\'*} ;;
+      '#'*) value="" ;;
+      *) value=${value%%[[:space:]]#*} ;;
+    esac
+    value=${value%"${value##*[![:space:]]}"}
+    value=$(sat_tilde "$value")
+    if [ "$key" = PROTECTED_SIMS ]; then
+      file_protected="$file_protected,$value"
+    elif [ -z "${!key+set}" ]; then
+      export "$key=$value"
+    fi
+  done <"$SAT_CONFIG"
+  [ -z "$file_protected" ] || export PROTECTED_SIMS="${PROTECTED_SIMS:-}$file_protected"
+}
+
+# A path setting: prints it with "~/" expanded, or the default when unset.
+# A relative path is refused (message, return 64): use it as
+#   DIR=$(sat_path HEAVY_DIR "$SAT_STATE/heavy") || exit 64
+sat_path() { # KEY default
+  local v=${!1:-$2}
+  v=$(sat_tilde "$v")
+  case $v in
+    /*) printf '%s' "$v" ;;
+    *) echo "${0##*/}: $1 must be an absolute path (or start with ~/), not '$v'. Nothing was done." >&2; return 64 ;;
+  esac
+}
+
+# Sets SAT_PROTECTED to the protected UDIDs: upper case, space-separated.
+# PROTECTED_SIMS separates them with commas and/or spaces, on one line.
+# Returns 1 (after a message) for a line break, or an entry that is not one whole UDID.
+sat_protected_sims() {
+  local list item
+  SAT_PROTECTED=""
+  case ${PROTECTED_SIMS:-} in *$'\n'* | *$'\r'*)
+    echo "${0##*/}: PROTECTED_SIMS holds a line break; give the UDIDs on one line, separated by commas. Fix $SAT_CONFIG or the environment. Nothing was done." >&2
+    return 1 ;;
+  esac
+  list=$(printf '%s' "${PROTECTED_SIMS:-}" | tr '[:lower:]' '[:upper:]' | tr ',\t' '  ')
+  set -f
+  for item in $list; do
+    if ! [[ $item =~ $SAT_UUID_RE ]]; then
+      set +f
+      echo "${0##*/}: PROTECTED_SIMS holds '$item', which is not one whole simulator UDID. Fix $SAT_CONFIG or the environment. Nothing was done." >&2
+      return 1
+    fi
+    case " $SAT_PROTECTED " in *" $item "*) ;; *) SAT_PROTECTED="$SAT_PROTECTED $item" ;; esac
+  done
+  set +f
+  SAT_PROTECTED=${SAT_PROTECTED# }
+}
+
+sat_is_protected() { # UDID (any case) -> 0 when protected
+  local u
+  u=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
+  case " $SAT_PROTECTED " in *" $u "*) return 0 ;; esac
+  return 1
+}
+
+sat_job_prefix() { # prints JOB_SIM_PREFIX after a check; returns 1 when it is unsafe
+  local p=${JOB_SIM_PREFIX-job-sim-}
+  if ! [[ $p =~ ^[A-Za-z0-9._-]{3,30}$ ]]; then
+    echo "${0##*/}: JOB_SIM_PREFIX '$p' must be 3-30 letters, digits, '.', '_' or '-'. Nothing was done." >&2
+    return 1
+  fi
+  printf '%s' "$p"
+}
+
+sat_isnum() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
+
+sat_ram_gb() { # whole GB of RAM, 0 when unknown
+  local b
+  b=$(/usr/sbin/sysctl -n hw.memsize 2>/dev/null)
+  sat_isnum "$b" || b=0
+  echo $((b / 1073741824))
+}
+
+# Locks an open file descriptor with flock(2), through Python's fcntl module
+# (it works on every supported macOS; /usr/bin/lockf has no fd form on older
+# ones). The lock belongs to the open file, so the caller and every child that
+# inherits the descriptor hold it; it frees when the last of them closes it.
+# Returns 0 locked, 75 held by someone else, 69 when it cannot lock at all.
+sat_flock() { # fd
+  python3 -c 'import errno, fcntl, sys
+try:
+    fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError as e:
+    sys.exit(75 if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN) else 69)
+except Exception:
+    sys.exit(69)' "$1" 2>/dev/null
+  case $? in 0) return 0 ;; 75) return 75 ;; *) return 69 ;; esac
+}
+
+sat_flock_ok() { # 0 when locks work here (python3 with fcntl.flock)
+  local f rc
+  f=$(mktemp "${TMPDIR:-/tmp}/satellites-lock.XXXXXX") || return 1
+  exec 15>>"$f" || { rm -f "$f"; return 1; }
+  sat_flock 15
+  rc=$?
+  exec 15>&-
+  rm -f "$f"
+  [ "$rc" -eq 0 ]
+}
+
+# Runs a command with a time limit, in its own process group. At the limit the
+# group gets TERM, then KILL after the grace (exit 124). TERM, INT and HUP to
+# this helper do the same (exit 128 + the signal). Input and output pass
+# through. With --job LABEL the group is registered under SATELLITES_JOB_ID (a
+# new job id when there is none), like capped-run does: an outer capped-run or
+# job-sim then counts its memory and stops it, and memguard may act on it. A
+# registered group is waited for as a whole: when the command ends, the helper
+# waits (within the same time limit) until every other process of its group,
+# and of the groups registered inside it, has ended, and only then removes the
+# registration. So work that the command left running stays counted.
+sat_timeout() { # [--job LABEL] secs command...
+  local label=""
+  if [ "${1:-}" = --job ]; then label=$2 && shift 2; fi
+  python3 -c 'import os, signal, subprocess, sys, time
+sys.path.insert(0, sys.argv[1])
+import satlib
+label, secs, cmd = sys.argv[2], float(sys.argv[3]), sys.argv[4:]
+stopping = []
+for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(s, lambda signum, _frame: stopping.append(signum))
+grace = satlib.inner_grace(10.0)
+job = satlib.job_id() if label else ""
+satlib.PRUNE_STALE = True  # a wrapper may remove records that are proven stale; a report never does
+try:
+    p = subprocess.Popen(cmd, start_new_session=True, pass_fds=satlib.lock_fds())
+except OSError as e:
+    print(f"cannot run {cmd[0]}: {e}", file=sys.stderr)
+    sys.exit(127)
+if job:
+    satlib.register_group(p.pid, label, job)
+
+def group_left():
+    """True while the command, or (with --job) a process of its group or of a group registered inside it, runs."""
+    if not satlib.child_ended(p):
+        return True
+    if not job:
+        return False
+    try:
+        return satlib.group_alive(p.pid) or bool(satlib.live_job_groups(job))
+    except OSError:
+        return True
+
+deadline, rc, delay, noted = time.monotonic() + secs, None, 0.01, None
+try:
+    # The command is not reaped until its registration is gone: until then its group id stays ours.
+    while group_left():
+        if noted is None and satlib.child_ended(p):
+            noted = time.monotonic()
+        elif noted and time.monotonic() - noted > 30:
+            print(f"{cmd[0]} ended; waiting for what it left running in its group (the time limit of "
+                  f"{secs:g}s still applies)", file=sys.stderr)
+            noted = 0.0
+        if stopping or time.monotonic() > deadline:
+            ended = satlib.child_ended(p)
+            groups = set() if p.returncode is not None else {p.pid}
+            if job:
+                try:
+                    groups |= set(satlib.subtree_groups(job))
+                except OSError:
+                    pass
+            satlib.end_groups(sorted(groups), grace, p)
+            if stopping:
+                rc = 128 + stopping[0]
+            else:
+                what = f"what {cmd[0]} left running" if ended else cmd[0]
+                print(f"time limit of {secs:g}s: stopped {what}", file=sys.stderr)
+                rc = 124
+            break
+        time.sleep(delay)
+        delay = min(delay * 2, 0.2)
+finally:
+    if job:
+        satlib.unregister_group(p.pid)
+    code = p.wait()
+sys.exit(rc if rc is not None else 128 - code if code < 0 else code)' "$SAT_LIB" "$label" "$@"
+}
+
+# The simulator name from its device.plist (default device set), or "".
+sat_sim_name() { # UDID
+  local f="$HOME/Library/Developer/CoreSimulator/Devices/$1/device.plist"
+  [ -f "$f" ] || return 0
+  /usr/bin/plutil -extract name raw -o - "$f" 2>/dev/null
+}
+
+# The name that job-sim recorded when it created this simulator, or "" when
+# Satellites did not create it (no ownership record).
+sat_sim_record_name() { # UDID (upper case)
+  local f="$SAT_STATE/sims/$1"
+  [ -f "$f" ] && [ ! -L "$f" ] || return 0
+  sed -n 's/^name=//p' "$f" | head -1
+}
+
+# Logs (satlib.py has the same rule): a log that Satellites makes starts with
+# SAT_LOG_HEAD. Over the limit it moves to <file>.1, but only when Satellites
+# made it and <file>.1 is missing or made by Satellites too: a rotation never
+# replaces a file that Satellites did not make (such a log just grows).
+SAT_LOG_HEAD="# Satellites log file. Satellites may move it to <name>.1 when it is large."
+sat_log_ours() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(head -1 "$1" 2>/dev/null)" = "$SAT_LOG_HEAD" ]; }
+sat_log_prepare() { # file limit-bytes -> the file is there and may be appended to
+  local f=$1
+  mkdir -p "${f%/*}" || return 1
+  if [ -f "$f" ] && [ "$(stat -f %z "$f")" -gt "$2" ] && sat_log_ours "$f" &&
+    { { [ ! -e "$f.1" ] && [ ! -L "$f.1" ]; } || sat_log_ours "$f.1"; }; then
+    mv -f "$f" "$f.1"
+  fi
+  [ -e "$f" ] || [ -L "$f" ] || (set -C && echo "$SAT_LOG_HEAD" >"$f") 2>/dev/null
+  return 0
+}
+
+# Prints the comment block at the top of a script (its help), without "# ".
+sat_help() { # file
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$1"
+}

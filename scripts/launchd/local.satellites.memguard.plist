@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  memguard as a LaunchAgent: starts at login, restarts if it ever exits.
+  `satellites setup` installs it to ~/Library/LaunchAgents and fills in the
+  placeholders, among them the path of your config file. The mode argument is
+  dry-run (observe: log what it would stop, stop nothing) unless you ran
+  `satellites setup --apply-memguard`.
+  Remove: `satellites undo` (or launchctl bootout gui/$(id -u)/local.satellites.memguard).
+  ProcessType Interactive: launchd does not throttle it when the Mac is busy,
+  which is exactly when it must act.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.satellites.memguard</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__SCRIPTS__/memguard</string>
+    <string>--__MODE__</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>SATELLITES_CONFIG</key><string>__CONFIG__</string>
+    <key>SATELLITES_STATE_DIR</key><string>__STATE__</string>
+  </dict>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/satellites/memguard.err</string>
+</dict>
+</plist>

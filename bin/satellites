@@ -1,0 +1,49 @@
+#!/bin/zsh -f
+# satellites: one command for the Satellites scripts. It picks a script and
+# runs it; it has no logic of its own. It puts its own folder first in PATH for
+# the script, so that a command inside it (satellites capped-run -- satellites
+# ...) finds `satellites` also in a clone that is not in your PATH.
+#
+#   satellites setup [options]        install the user-level parts (see: satellites setup --help)
+#   satellites status                 read-only check: prerequisites, simulators, agents, locks
+#   satellites health [-q]            health-check: OK / WAIT / STOP before heavy work
+#   satellites cleanup [--json]       dev-cleanup: what you could delete; the report deletes nothing
+#   satellites cleanup delete <path>  move one folder that the report lists to the Trash (a dry run unless --apply)
+#   satellites undo [--apply]         remove what setup installed (a dry run unless --apply)
+#   satellites <script> [args...]     run one script: active-work-gate, capped-run,
+#                                     dev-cleanup, fast-test-plan, health-check,
+#                                     heavy-slot, job-sim, load-logger, memguard,
+#                                     simslim-guard, test-change, xcodebuild-lock
+#   satellites --version | help
+emulate -L zsh
+setopt no_unset
+
+self=${0:A}
+root=${SATELLITES_ROOT:-${self:h:h}}
+scripts=$root/scripts
+
+usage() { sed -n '2,17p' "$self" | sed 's/^# \{0,1\}//'; }
+
+typeset -U path
+path=("${self:h}" $path)
+export PATH
+
+if [[ ! -x $scripts/setup ]]; then
+  print -u2 "satellites: no scripts in $scripts (a broken install?)"
+  exit 70
+fi
+
+cmd=${1:-help}
+(( $# )) && shift
+case $cmd in
+  setup) exec "$scripts/setup" "$@" ;;
+  status) exec "$scripts/setup" --status "$@" ;;
+  undo) exec "$scripts/setup" --undo "$@" ;;
+  health) exec "$scripts/health-check" "$@" ;;
+  cleanup) exec "$scripts/dev-cleanup" "$@" ;;
+  active-work-gate|capped-run|dev-cleanup|fast-test-plan|health-check|heavy-slot|job-sim|load-logger|memguard|simslim-guard|test-change|xcodebuild-lock)
+    exec "$scripts/$cmd" "$@" ;;
+  --version|version) print "satellites $(<$root/VERSION)" ;;
+  help|-h|--help) usage ;;
+  *) print -u2 "satellites: unknown command '$cmd'"; usage >&2; exit 64 ;;
+esac

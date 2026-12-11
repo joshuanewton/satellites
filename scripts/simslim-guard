@@ -1,0 +1,85 @@
+#!/bin/bash
+# simslim-guard: a safety wrapper for simslim.
+#
+# simslim (third party, MIT, github.com/MobAI-App/simslim) switches off
+# simulator background services to save memory. Install it yourself
+# (brew install mobai-app/tap/simslim); Satellites does not include its code.
+# This guard lets only the safe commands through.
+#
+# Usage:
+#   simslim-guard profiles
+#   simslim-guard status <UDID>                     any simulator that is not protected
+#   simslim-guard off|measure <UDID>                simulators that job-sim created only
+#   simslim-guard on <UDID> [--except LIST] [--keep LIST]
+#                                                   simulators that job-sim created only
+#
+# Refused (exit 64):
+#   - every other command (watch, erase, delete, clone, disk-clean, ...);
+#   - a missing or partial UDID (it must be 8-4-4-4-12 hex digits);
+#   - any other option, or a second UDID;
+#   - any argument that contains a protected UDID, in any letter case;
+#   - on, off and measure for a simulator that job-sim did not record (see
+#     job-sim), whose name is not the recorded one or does not start with
+#     JOB_SIM_PREFIX (default "job-sim-"), or that is not in the default set;
+#   - a PROTECTED_SIMS entry that is not one whole UDID (fix the config first);
+#   - a run as root.
+#
+# Settings (environment, or ~/.config/satellites/config):
+#   SIMSLIM_BIN       path of the simslim binary (default: simslim on PATH)
+#   PROTECTED_SIMS    UDIDs that are never touched, separated by commas or spaces
+#   JOB_SIM_PREFIX    name prefix of disposable simulators (default job-sim-)
+
+sat_here=$0
+while [ -L "$sat_here" ]; do
+  sat_link=$(readlink "$sat_here")
+  case $sat_link in /*) sat_here=$sat_link ;; *) sat_here=${sat_here%/*}/$sat_link ;; esac
+done
+# shellcheck source=scripts/lib/config.sh
+. "${sat_here%/*}/lib/config.sh" || exit 70
+sat_load_config
+
+refuse() { echo "simslim-guard: $*" >&2; exit 64; }
+
+[ "$(id -u)" -ne 0 ] || refuse "never run simslim as root"
+sat_protected_sims || exit 64
+prefix=$(sat_job_prefix) || exit 64
+
+case ${1:-} in
+  profiles | on | off | status | measure) ;;
+  *) refuse "'${1:-}' is not allowed (only profiles, on, off, status, measure)" ;;
+esac
+
+# No argument may contain a protected UDID.
+for arg in "$@"; do
+  upper_arg=$(printf '%s' "$arg" | tr '[:lower:]' '[:upper:]')
+  for p in $SAT_PROTECTED; do
+    case $upper_arg in *"$p"*) refuse "the protected simulator $p is never touched" ;; esac
+  done
+done
+
+if [ "$1" = profiles ]; then
+  [ $# -eq 1 ] || refuse "'profiles' takes no arguments"
+else
+  udid=$(printf '%s' "${2:-}" | tr '[:lower:]' '[:upper:]')
+  [[ $udid =~ $SAT_UUID_RE ]] || refuse "give one whole simulator UDID right after '$1'"
+  if [ "$1" = on ]; then
+    rest=("${@:3}")
+    while [ ${#rest[@]} -gt 0 ]; do
+      case ${rest[0]} in --except | --keep) ;; *) refuse "'${rest[0]}' is not allowed (only --except LIST and --keep LIST)" ;; esac
+      [ ${#rest[@]} -ge 2 ] && [[ ${rest[1]} =~ ^[A-Za-z0-9._][A-Za-z0-9._,-]*$ ]] || refuse "${rest[0]} needs a list of names"
+      rest=("${rest[@]:2}")
+    done
+  else
+    [ $# -eq 2 ] || refuse "'$1' takes one UDID and no options"
+  fi
+  if [ "$1" != status ]; then
+    name=$(sat_sim_name "$udid")
+    [ -n "$name" ] || refuse "$udid is not a simulator in the default set"
+    case $name in "$prefix"*) ;; *) refuse "$udid is named '$name'; '$1' is only for disposable simulators (name starts with '$prefix')" ;; esac
+    [ "$(sat_sim_record_name "$udid")" = "$name" ] || refuse "job-sim has no record of $udid ($name); '$1' is only for simulators that job-sim created"
+  fi
+fi
+
+bin=${SIMSLIM_BIN:-$(command -v simslim)}
+[ -n "$bin" ] && [ -x "$bin" ] || { echo "simslim-guard: simslim not found. Install it with: brew install mobai-app/tap/simslim (or set SIMSLIM_BIN)" >&2; exit 127; }
+exec "$bin" "$@"

@@ -1,0 +1,43 @@
+name: Bug report
+description: A script did something wrong, or a page is wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. Please remove personal data before you paste anything:
+        home paths (use `$HOME`), simulator UDIDs (use `<UDID>`), host names,
+        bundle IDs and team IDs. For a security problem, do not open an issue:
+        see SECURITY.md.
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      description: The command that you ran, for example `satellites cleanup --only derived-data`.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output (with personal data removed)
+      render: text
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: "`satellites --version`, macOS (`sw_vers -productVersion`), Xcode (`xcodebuild -version`)"
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: I removed home paths, UDIDs, host names, bundle IDs and team IDs.
+          required: true

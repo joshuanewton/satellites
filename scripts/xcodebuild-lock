@@ -1,0 +1,161 @@
+#!/bin/bash
+# xcodebuild-lock: one build lock for every xcodebuild of your user account.
+#
+# `satellites setup --build-lock` installs a small "xcodebuild" that runs it in
+# ~/.local/share/satellites/bin, and puts that folder first in PATH (in
+# ~/.zshenv, ~/.zprofile and ~/.zshrc). Agents and terminals of this user share
+# BUILD_LOCK_SLOTS build slots. Other builds wait.
+#
+# What it does:
+#   - Heavy runs (build, test, archive, ...) wait for a free slot.
+#   - Info queries (-list, -showBuildSettings, -version, ...) never wait.
+#   - Every test run gets at most TEST_WORKERS_MAX parallel test runners and one
+#     simulator destination at a time. Higher values from the caller are lowered.
+#   - The lock (flock, taken through python3) is held by xcodebuild itself
+#     (fd 16, kept across exec), so the slot frees when xcodebuild and every
+#     child that inherited the file have exited. xcodebuild runs with your own
+#     umask.
+#   - Nested xcodebuild calls do not wait again (BUILD_LOCK_HELD is exported).
+#   - If the lock cannot be taken (no lock folder, no python3), nothing runs:
+#     exit 75 with the reason. BUILD_LOCK=0 bypasses the slots for one call.
+#   - A wait longer than BUILD_LOCK_WAIT_MAX ends with exit 75; nothing ran.
+# Not covered: `xcrun xcodebuild`, calls by absolute path, launchd jobs (their
+# PATH is /usr/bin:/bin:/usr/sbin:/sbin), Xcode's own builds, `swift build`,
+# and other user accounts (the lock folder is in your home folder).
+#
+# Settings (environment, or ~/.config/satellites/config):
+#   BUILD_LOCK_SLOTS     builds at once, 1 or more (default: 1 per 20 GB of RAM, from 1 to 4)
+#   TEST_WORKERS_MAX     parallel test runners per test run, 1-4 (default 2)
+#   BUILD_LOCK_WAIT_MAX  seconds to wait for a slot (default 14400 = 4 h)
+# A value that is not a whole number in its range stops the call (exit 64).
+#   BUILD_LOCK_DIR       lock folder (default ~/.cache/satellites/build-lock); absolute or ~/
+#   XCODEBUILD_REAL      the real xcodebuild (default /usr/bin/xcodebuild)
+#   BUILD_LOCK=0         bypass the slots for one call (the test cap still applies)
+
+sat_here=$0
+while [ -L "$sat_here" ]; do
+  sat_link=$(readlink "$sat_here")
+  case $sat_link in /*) sat_here=$sat_link ;; *) sat_here=${sat_here%/*}/$sat_link ;; esac
+done
+# shellcheck source=scripts/lib/config.sh
+. "${sat_here%/*}/lib/config.sh" || { echo "xcodebuild: Satellites build lock is broken (lib/config.sh missing); nothing ran" >&2; exit 75; }
+[ -n "${BUILD_LOCK_HELD:-}" ] || sat_load_config
+
+REAL=$(sat_path XCODEBUILD_REAL /usr/bin/xcodebuild) || exit 64
+LOCKDIR=$(sat_path BUILD_LOCK_DIR "$SAT_STATE/build-lock") || exit 64
+if [ "$REAL" -ef "$sat_here" ] || head -c 1024 "$REAL" 2>/dev/null | grep -q xcodebuild-lock; then
+  echo "xcodebuild-lock: XCODEBUILD_REAL points at the build lock itself" >&2
+  exit 64
+fi
+
+SLOTS=${BUILD_LOCK_SLOTS:-}
+if [ -z "$SLOTS" ]; then
+  SLOTS=$(($(sat_ram_gb) / 20))
+  [ "$SLOTS" -ge 1 ] || SLOTS=1
+  [ "$SLOTS" -le 4 ] || SLOTS=4
+elif ! sat_isnum "$SLOTS" || [ "$SLOTS" -lt 1 ]; then
+  sat_bad "BUILD_LOCK_SLOTS must be a whole number, 1 or more, not '$SLOTS'"
+fi
+WORKERS=${TEST_WORKERS_MAX:-2}
+case $WORKERS in 1 | 2 | 3 | 4) ;; *) sat_bad "TEST_WORKERS_MAX must be 1, 2, 3 or 4, not '$WORKERS'" ;; esac
+WAIT_MAX=${BUILD_LOCK_WAIT_MAX:-14400}
+sat_isnum "$WAIT_MAX" || sat_bad "BUILD_LOCK_WAIT_MAX must be a whole number of seconds, not '$WAIT_MAX'"
+
+# Cap the test runners. On a busy Mac one uncapped test run started 4-5
+# simulator clones at once and pushed the load past 1,000.
+is_test=0 has_workers=0 has_dests=0 skip="" action=""
+args=()
+for a in "$@"; do
+  if [ -n "$skip" ]; then
+    case $skip in
+      w) case $a in *[!0-9]* | '') ;; *) [ "$a" -gt "$WORKERS" ] && a=$WORKERS ;; esac ;;
+      d) case $a in *[!0-9]* | '') ;; *) [ "$a" -gt 1 ] && a=1 ;; esac ;;
+    esac
+    skip=""
+    args+=("$a")
+    continue
+  fi
+  case $a in
+    test | test-without-building) is_test=1 action=$a ;;
+    build | build-for-testing | archive | analyze | install | installsrc | clean | docbuild) action=${action:-$a} ;;
+    -parallel-testing-worker-count | -maximum-parallel-testing-workers) has_workers=1 skip=w ;;
+    -maximum-concurrent-test-simulator-destinations) has_dests=1 skip=d ;;
+    # Options that take a value, so that "-scheme test" is not read as an action.
+    -scheme | -project | -workspace | -target | -configuration | -destination | -sdk | -arch | \
+      -derivedDataPath | -resultBundlePath | -testPlan | -only-testing | -skip-testing | \
+      -xctestrun | -archivePath | -toolchain | -xcconfig | -jobs | -testLanguage | -testRegion | \
+      -only-test-configuration | -skip-test-configuration | -test-iterations | \
+      -destination-timeout | -clonedSourcePackagesDirPath | -exportPath | -exportOptionsPlist | \
+      -resultBundleVersion | -testProductsPath | -packageCachePath | -parallel-testing-enabled) skip=v ;;
+  esac
+  args+=("$a")
+done
+if [ "$is_test" -eq 1 ]; then
+  [ "$has_workers" -eq 1 ] || args+=(-maximum-parallel-testing-workers "$WORKERS")
+  [ "$has_dests" -eq 1 ] || args+=(-maximum-concurrent-test-simulator-destinations 1)
+fi
+[ ${#args[@]} -eq 0 ] || set -- "${args[@]}"
+
+if [ "${BUILD_LOCK:-1}" = 0 ] || [ -n "${BUILD_LOCK_HELD:-}" ]; then
+  exec "$REAL" "$@"
+fi
+
+# Info-only calls never build.
+for a in "$@"; do
+  case $a in
+    -list | -showsdks | -version | -showBuildSettings | -showdestinations | -showTestPlans | \
+      -help | -usage | -license | -checkFirstLaunchStatus | -runFirstLaunch | -find | -find-* | \
+      -importLocalizations | -exportArchive | -exportNotarizedApp | \
+      -downloadPlatform | -downloadAllPlatforms | -resolvePackageDependencies)
+      exec "$REAL" "$@" ;;
+  esac
+done
+
+no_lock() {
+  echo "xcodebuild: the Satellites build lock is unavailable ($1). Nothing ran." >&2
+  echo "xcodebuild: fix it (satellites status), or bypass the lock for one call with BUILD_LOCK=0." >&2
+  exit 75
+}
+(umask 077 && mkdir -p "$LOCKDIR") || no_lock "cannot make $LOCKDIR"
+export BUILD_LOCK_HELD=1
+begin=$(date +%s) said=0 last_said=$begin
+while :; do
+  n=1
+  while [ "$n" -le "$SLOTS" ]; do
+    exec 16>>"$LOCKDIR/slot$n" || no_lock "cannot open $LOCKDIR/slot$n"
+    sat_flock 16
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+      echo "pid $$ since $(date +%H:%M): xcodebuild ${action:-build} in ${PWD##*/}" >"$LOCKDIR/slot$n.info"
+      exec "$REAL" "$@" # $$ becomes xcodebuild; fd 16 keeps the slot until it exits
+    fi
+    exec 16>&-
+    [ "$rc" -eq 75 ] || no_lock "cannot lock $LOCKDIR/slot$n; python3 with fcntl is needed"
+    n=$((n + 1))
+  done
+  now=$(date +%s)
+  if [ $((now - begin)) -ge "$WAIT_MAX" ]; then
+    echo "xcodebuild: no build slot within ${WAIT_MAX}s. Nothing ran." >&2
+    exit 75
+  fi
+  if [ "$said" -eq 0 ]; then
+    # Every slot was busy a moment ago. Name the processes that hold a slot open now (an
+    # info file can be older than its holder); the info file says what the build is.
+    busy="" n=1
+    while [ "$n" -le "$SLOTS" ]; do
+      pids=$(/usr/sbin/lsof -t -- "$LOCKDIR/slot$n" 2>/dev/null | grep -vx "$$" | tr '\n' ',')
+      pids=${pids%,}
+      if [ -n "$pids" ]; then
+        busy="${busy}slot $n: pid $pids ($(cut -c1-120 "$LOCKDIR/slot$n.info" 2>/dev/null)); "
+      fi
+      n=$((n + 1))
+    done
+    echo "xcodebuild: waiting for a build slot ($SLOTS at a time). Busy: ${busy:-unknown}" >&2
+    echo "xcodebuild: this is normal. Do not retry or bypass it; run long builds in the background." >&2
+    said=1
+  elif [ $((now - last_said)) -ge 300 ]; then
+    echo "xcodebuild: still waiting ($((now - begin))s)" >&2
+    last_said=$now
+  fi
+  sleep 5
+done

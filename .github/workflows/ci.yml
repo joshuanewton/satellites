@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # An older macOS runner and the newest one. The scripts need macOS 14.5 or
+    # later (Xcode 16); the locks use Python's fcntl.flock. GitHub retires old
+    # runner images: check the labels before a release.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install shellcheck
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: command -v shellcheck || brew install shellcheck
+
+      - name: Lint (bash -n, zsh -n, Python 3.9 syntax, plutil, shellcheck)
+        run: tests/lint.sh
+
+      - name: Script tests (fake HOME, stubs, harmless processes; a skipped test fails)
+        timeout-minutes: 10
+        env:
+          CI: "true"
+        run: tests/run.sh

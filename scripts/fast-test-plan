@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""fast-test-plan: write or check a fast per-change test plan.
+
+The fast plan runs every logic test class of one test target and skips the
+classes that put a real view in a window ("hosted" UI tests). The full plan
+still runs everything; run it on the final commit only.
+
+A test class counts as hosted UI when any of these hold:
+  - its name contains "Hosted";
+  - it inherits (directly or not) from a class in "hostedBases", or from a
+    class or helper that counts as hosted;
+  - its body (or an extension of it) names a marker ("markers", default
+    UIWindow and UIHostingController) or a window helper: a file-level
+    function or type that names a marker or another window helper.
+
+It reads Swift as text, so it refuses rather than guesses:
+  - braces that do not balance (after comments and strings are removed);
+  - a class in "neverSkip" that the rule would skip (a shared helper now names
+    a window type: keep window code out of logic helpers, or split the helper);
+  - a name in "alwaysFast", "neverSkip", "hostedBases" or "externalTestBases"
+    that no longer exists or is no longer used;
+  - a class with test methods whose base class is unknown (it comes from
+    another module: add it to "externalTestBases", or to "hostedBases");
+  - a `class ...: ... XCTestCase` that it could not read;
+  - a Swift Testing suite (`import Testing`) that names a window type. Swift
+    Testing suites always run in the fast plan; the generator cannot skip
+    them yet. Move such tests to XCTest, or list the suite in "alwaysFast".
+
+It writes only a file that it made itself: each configuration of the fast
+plan is named "... (fast-test-plan)". It refuses to write over any other file,
+and never touches the full plan (compared by file identity, so another letter
+case of the same name does not get past the check).
+
+Usage:
+  fast-test-plan              rewrite the fast plan
+  fast-test-plan --check      exit 1 when the fast plan is out of date (use in CI)
+  fast-test-plan --list       print each class, its group and why
+  options: --root DIR (default: the current folder), --config FILE
+           (default: <root>/fast-test-plan.json)
+
+Config file (JSON; paths relative to the root):
+  {
+    "testsDir":    "MyAppTests",               folder with the test sources
+    "target":      "MyAppTests",               test target name in the plans (default: testsDir's name)
+    "fullPlan":    "MyApp.xctestplan",         runs every test; must skip nothing
+    "fastPlan":    "MyAppFast.xctestplan",     written by this script; inside the root,
+                                               a .xctestplan, never the full plan
+    "alwaysFast":  ["GoldenMasterTests"],      always in the fast plan
+    "neverSkip":   ["PriceMathTests"],         core logic: stop if the rule would skip it
+    "hostedBases": ["HostedTestCase"],         base classes of hosted UI tests (here or in another module)
+    "externalTestBases": ["SnapshotTestCase"], logic test base classes from another module
+    "markers":     ["UIWindow", "UIHostingController"],
+    "disableOtherTargets": true                other targets of the full plan are off in the fast plan
+  }
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import uuid
+from pathlib import Path
+
+# An attribute may hold one level of nested parentheses: @Suite(.tags(.fast)).
+MODIFIER = (r"(?:@\w+(?:\((?:[^()]|\([^()]*\))*\))?|public|internal|private|fileprivate|package|final|open|"
+            r"nonisolated|indirect|required|override|dynamic)")
+DECL = re.compile(
+    r"^(?:" + MODIFIER + r"\s+)*"
+    r"(class|struct|enum|extension|func|actor|protocol)\s+([A-Za-z_][A-Za-z0-9_]*)"
+    r"(?:\s*<[^{]*?>)?"
+    r"(?:\s*:\s*([^{]*))?"
+)
+XCTEST_SUBCLASS = re.compile(r"\bclass\s+([A-Za-z_][A-Za-z0-9_]*)[^{;]*:[^{;]*\bXCTestCase\b")
+MEMBER = re.compile(r"\b(?:func|var|let)\s+([A-Za-z_][A-Za-z0-9_]*)")
+MARK = " (fast-test-plan)"
+
+
+class RuleError(Exception):
+    pass
+
+
+def strip_comments_and_strings(text: str) -> str:
+    """Blank out comments and string text, keep the line structure.
+
+    Handles nested block comments, multi-line and raw strings (#"..."#), and
+    interpolation: code inside \\( ... ) stays code.
+    """
+    out: list[str] = []
+    n = len(text)
+
+    def blank(s: str) -> str:
+        return re.sub(r"[^\n]", " ", s)
+
+    def scan_code(i: int, stop_at_paren: bool) -> int:
+        depth = 0
+        while i < n:
+            c = text[i]
+            if text.startswith("//", i):
+                j = text.find("\n", i)
+                j = n if j == -1 else j
+                out.append(blank(text[i:j]))
+                i = j
+            elif text.startswith("/*", i):
+                level, j = 1, i + 2
+                while j < n and level:
+                    if text.startswith("/*", j):
+                        level, j = level + 1, j + 2
+                    elif text.startswith("*/", j):
+                        level, j = level - 1, j + 2
+                    else:
+                        j += 1
+                out.append(blank(text[i:j]))
+                i = j
+            elif c == '"' or (c == "#" and re.match(r'#+"', text[i:])):
+                i = scan_string(i)
+            elif stop_at_paren and c in "()":
+                if c == ")" and depth == 0:
+                    return i
+                depth += 1 if c == "(" else -1
+                out.append(c)
+                i += 1
+            else:
+                out.append(c)
+                i += 1
+        return i
+
+    def scan_string(i: int) -> int:
+        hashes = len(re.match(r"#*", text[i:]).group(0))
+        j = i + hashes
+        multi = text.startswith('"""', j)
+        quote = '"""' if multi else '"'
+        closer, escape = quote + "#" * hashes, "\\" + "#" * hashes
+        out.append(" " * (hashes + len(quote)))
+        j += len(quote)
+        while j < n:
+            if text.startswith(closer, j):
+                out.append(" " * len(closer))
+                return j + len(closer)
+            if text.startswith(escape + "(", j):
+                out.append(" " * (len(escape) + 1))
+                j = scan_code(j + len(escape) + 1, stop_at_paren=True)
+                if j < n:
+                    out.append(" ")
+                    j += 1
+                continue
+            if text.startswith(escape, j) and j + len(escape) < n:
+                seg = text[j: j + len(escape) + 1]
+                out.append(blank(seg))
+                j += len(seg)
+                continue
+            if not multi and text[j] == "\n":
+                return j  # an unterminated one-line string ends at the line end
+            out.append("\n" if text[j] == "\n" else " ")
+            j += 1
+        return j
+
+    scan_code(0, stop_at_paren=False)
+    return "".join(out)
+
+
+def top_level_blocks(text: str, path: str):
+    """[(kind, name, inherits, header_and_body)] for each top-level declaration."""
+    clean = strip_comments_and_strings(text)
+    if clean.count("{") != clean.count("}"):
+        raise RuleError(f"{path}: braces do not balance after removing comments and strings")
+    blocks, i, n, prev_end = [], 0, len(clean), 0
+    while i < n:
+        c = clean[i]
+        if c == "{":
+            lines = [l.strip() for l in clean[prev_end:i].splitlines() if l.strip()]
+            decl = next((m for k in range(len(lines)) if (m := DECL.match(" ".join(lines[k:])))), None)
+            d, j = 0, i
+            while j < n:
+                d += {"{": 1, "}": -1}.get(clean[j], 0)
+                if d == 0:
+                    break
+                j += 1
+            if j >= n:
+                raise RuleError(f"{path}: a top-level block never closes")
+            if decl:
+                inherits = [p.strip().split("<")[0].strip() for p in (decl.group(3) or "").split(" where")[0].split(",")]
+                blocks.append((decl.group(1), decl.group(2), [p for p in inherits if p], clean[prev_end: j + 1]))
+            i = prev_end = j + 1
+            continue
+        if c == ";":
+            prev_end = i + 1
+        i += 1
+    return blocks
+
+
+def extension_members(block: str):
+    """[(name, text)] for each top-level member of an extension block: a member's name
+    with its own text only. Local names inside a member's body are not members."""
+    start, end = block.find("{"), block.rfind("}")
+    inner = block[start + 1:end] if 0 <= start < end else ""
+    depth, depth_at = 0, []
+    for ch in inner:
+        depth_at.append(depth)
+        depth += {"{": 1, "}": -1, "(": 1, ")": -1}.get(ch, 0)
+    starts = [(m.start(), m.group(1)) for m in MEMBER.finditer(inner) if depth_at[m.start()] == 0]
+    return [(name, inner[pos: starts[k + 1][0] if k + 1 < len(starts) else len(inner)])
+            for k, (pos, name) in enumerate(starts)]
+
+
+def classify(root: Path, cfg: dict):
+    markers = re.compile(r"\b(" + "|".join(map(re.escape, cfg["markers"])) + r")\b")
+    hosted_bases = set(cfg["hostedBases"])
+    external = set(cfg["externalTestBases"])
+    classes: dict[str, dict] = {}
+    other: list[tuple[str, str]] = []
+    extensions: dict[str, list[str]] = {}
+    suites: dict[str, str] = {}
+    file_of: dict[str, str] = {}
+    declared_xctest: dict[str, str] = {}
+    tests_dir = root / cfg["testsDir"]
+    if not tests_dir.is_dir():
+        raise RuleError(f"no test folder at {tests_dir}")
+    for path in sorted(tests_dir.rglob("*.swift")):
+        rel = str(path.relative_to(root))
+        text = path.read_text(encoding="utf-8")
+        swift_testing = re.search(r"^\s*(?:@\w+\s+)*import\s+Testing\b", text, re.M) is not None
+        clean = strip_comments_and_strings(text)
+        for m in XCTEST_SUBCLASS.finditer(clean):
+            declared_xctest.setdefault(m.group(1), rel)
+        for kind, name, inherits, body in top_level_blocks(text, rel):
+            if swift_testing and kind != "extension" and re.search(r"@(Test|Suite)\b", body) and \
+                    "XCTestCase" not in inherits:
+                suites[name] = suites.get(name, "") + body
+                file_of.setdefault(name, rel)
+            elif kind == "class":
+                info = classes.setdefault(name, {"inherits": [], "body": ""})
+                info["inherits"] += inherits  # private helpers may share a name across files
+                info["body"] += body
+                file_of.setdefault(name, rel)
+            elif kind == "extension":
+                extensions.setdefault(name, []).append(body)
+            else:
+                other.append((name, body))
+
+    def is_test_case(name: str, seen=()) -> bool:
+        if name == "XCTestCase" or name in external or name in hosted_bases:
+            return True
+        info = classes.get(name)
+        return bool(info) and name not in seen and any(is_test_case(p, seen + (name,)) for p in info["inherits"])
+
+    def full_text(name: str) -> str:
+        return classes[name]["body"] + "".join(extensions.get(name, []))
+
+    unread = sorted(n for n in declared_xctest if n not in classes and n not in suites)
+    if unread:
+        raise RuleError("could not read these XCTestCase classes (an unusual declaration?): "
+                        + ", ".join(f"{n} ({declared_xctest[n]})" for n in unread))
+    unknown = []
+    for name, info in classes.items():
+        if not is_test_case(name) and re.search(r"\bfunc\s+test\w*\s*\(", info["body"]):
+            bases = [p for p in info["inherits"] if p not in classes]
+            if bases:
+                unknown.append(f"{name} (base {', '.join(bases)})")
+    if unknown:
+        raise RuleError("test classes with an unknown base class: " + "; ".join(sorted(unknown))
+                        + ". Add the base to externalTestBases (logic) or hostedBases (hosted UI).")
+
+    # Window helpers: non-test declarations that name a marker or another helper (to a fixed point).
+    # Members of extensions of other types (for example `extension XCTestCase { func host(...) }`)
+    # count one by one.
+    candidates = other + [(n, full_text(n)) for n in classes if not is_test_case(n)]
+    for ext_name, bodies in extensions.items():
+        if ext_name in classes and is_test_case(ext_name) and ext_name not in hosted_bases | external:
+            continue  # part of a test class: read with that class
+        for body in bodies:
+            candidates += extension_members(body)
+    helpers: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for name, body in candidates:
+            if name not in helpers and (markers.search(body) or any(re.search(rf"\b{re.escape(h)}\b", body) for h in helpers)):
+                helpers.add(name)
+                changed = True
+
+    def uses_window(text: str, self_name: str):
+        m = markers.search(text)
+        if m:
+            return f"uses {m.group(1)}"
+        hit = next((h for h in sorted(helpers) if h != self_name and re.search(rf"\b{re.escape(h)}\b", text)), None)
+        return f"uses window helper {hit}" if hit else None
+
+    def reason(name: str, seen=()):
+        if "Hosted" in name:
+            return "name says Hosted"
+        for parent in classes[name]["inherits"]:
+            if parent in hosted_bases:
+                return f"inherits {parent}"
+            if parent in helpers:
+                return f"inherits window helper {parent}"
+            if parent in classes and parent not in seen and is_test_case(parent):
+                r = reason(parent, seen + (name,))
+                if r:
+                    return f"inherits {parent} ({r})"
+        return uses_window(full_text(name), name)
+
+    groups: dict[str, tuple[str, str]] = {}
+    for name in classes:
+        if not is_test_case(name) or name in hosted_bases or name in external:
+            continue
+        if name in cfg["alwaysFast"]:
+            groups[name] = ("fast", "always fast")
+            continue
+        r = reason(name)
+        groups[name] = ("ui", r) if r else ("fast", "logic")
+    for name, body in suites.items():
+        r = uses_window(body + "".join(extensions.get(name, [])), name)
+        if r and name not in cfg["alwaysFast"]:
+            raise RuleError(f"Swift Testing suite {name} ({file_of[name]}) {r}. The generator cannot skip Swift "
+                            "Testing suites yet: move window tests to XCTest, or list the suite in alwaysFast.")
+        groups[name] = ("fast", "Swift Testing suite, always runs")
+
+    used_bases = {p for info in classes.values() for p in info["inherits"]}
+    missing = sorted(n for n in set(cfg["neverSkip"]) | set(cfg["alwaysFast"]) if n not in groups)
+    missing += sorted(n for n in hosted_bases | external if n not in classes and n not in used_bases)
+    if missing:
+        raise RuleError("names in the config no longer exist or are no longer used: " + ", ".join(missing))
+    drifted = sorted(n for n in cfg["neverSkip"] if groups[n][0] == "ui")
+    if drifted:
+        raise RuleError("the rule would skip core logic classes: " + "; ".join(f"{n} ({groups[n][1]})" for n in drifted)
+                        + ". A helper they use now names a window type.")
+    return groups, file_of
+
+
+def build_plan(full: dict, cfg: dict, skipped: list[str]) -> dict:
+    plan = json.loads(json.dumps(full))
+    for n, conf in enumerate(plan.get("configurations", [])):
+        # A stable id, derived from the full plan's, so a rewrite changes nothing.
+        conf["id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, "fast-test-plan:" + conf.get("id", str(n)))).upper()
+        conf["name"] = ("Fast" if n == 0 else f"{conf.get('name', 'Configuration')} Fast") + MARK
+    for t in plan["testTargets"]:
+        if t["target"]["name"] == cfg["target"]:
+            t["skippedTests"] = skipped
+        elif cfg["disableOtherTargets"]:
+            t["enabled"] = False
+    return plan
+
+
+def output_path(root: Path, cfg: dict) -> Path:
+    """The fast plan's path: a .xctestplan inside the root, not a symlink, not the full plan."""
+    rel = str(cfg["fastPlan"])
+    if not rel.endswith(".xctestplan") or os.path.isabs(rel) or ".." in Path(rel).parts:
+        raise RuleError(f"fastPlan '{rel}' must be a relative path to a .xctestplan file inside the root")
+    path = root / rel
+    parent = path.parent.resolve()
+    try:
+        parent.relative_to(root)
+    except ValueError:
+        raise RuleError(f"fastPlan '{rel}' leaves the root folder (through a symlink?)")
+    if path.is_symlink():
+        raise RuleError(f"fastPlan '{rel}' is a symlink; refusing to write through it")
+    out, full = parent / path.name, root / cfg["fullPlan"]
+    same_name = os.path.normcase(str(out)).lower() == os.path.normcase(str(full.resolve())).lower()
+    if same_name or (out.exists() and full.exists() and os.path.samefile(out, full)):
+        raise RuleError("fastPlan and fullPlan are the same file; the full plan is never rewritten")
+    return out
+
+
+def generated_by_us(plan) -> bool:
+    """True when every configuration carries the marker that build_plan writes."""
+    confs = plan.get("configurations") if isinstance(plan, dict) else None
+    return bool(confs) and all(isinstance(c, dict) and str(c.get("name", "")).endswith(MARK) for c in confs)
+
+
+def write_atomic(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def render(plan: dict) -> str:
+    # Xcode's own spacing, so that opening the plan in Xcode does not show a change.
+    return json.dumps(plan, indent=2, sort_keys=True, separators=(",", " : ")) + "\n"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("--root", type=Path, default=Path.cwd())
+    ap.add_argument("--config", type=Path)
+    args = ap.parse_args(argv)
+    root = args.root.resolve()
+    try:
+        cfg = json.loads((args.config or root / "fast-test-plan.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        print(f"fast-test-plan: cannot read the config: {e}", file=sys.stderr)
+        return 2
+    cfg.setdefault("target", Path(cfg.get("testsDir", "")).name)
+    cfg.setdefault("alwaysFast", [])
+    cfg.setdefault("neverSkip", [])
+    cfg.setdefault("hostedBases", [])
+    cfg.setdefault("externalTestBases", [])
+    cfg.setdefault("markers", ["UIWindow", "UIHostingController"])
+    cfg.setdefault("disableOtherTargets", True)
+    if not all(k in cfg for k in ("testsDir", "fullPlan", "fastPlan")):
+        print("fast-test-plan: the config needs testsDir, fullPlan and fastPlan", file=sys.stderr)
+        return 2
+    try:
+        fast_path = output_path(root, cfg)
+        groups, file_of = classify(root, cfg)
+        full = json.loads((root / cfg["fullPlan"]).read_text(encoding="utf-8"))
+        ours = [t for t in full.get("testTargets", []) if t["target"]["name"] == cfg["target"]]
+        if len(ours) != 1:
+            raise RuleError(f"{cfg['fullPlan']} must list the target {cfg['target']} once")
+        if ours[0].get("skippedTests") or ours[0].get("selectedTests") or ours[0].get("enabled") is False:
+            raise RuleError(f"{cfg['fullPlan']} must run every test of {cfg['target']}; it skips or selects tests")
+    except (RuleError, OSError, ValueError, KeyError) as e:
+        print(f"fast-test-plan: {e}", file=sys.stderr)
+        return 2
+
+    if args.list:
+        for name in sorted(groups, key=lambda k: (groups[k][0], k)):
+            print(f"{groups[name][0]:4}  {name}  ({groups[name][1]}; {file_of[name]})")
+        fast = sum(1 for g, _ in groups.values() if g == "fast")
+        print(f"\n{fast} fast classes, {len(groups) - fast} hosted UI classes")
+        return 0
+
+    skipped = sorted(n for n, (g, _) in groups.items() if g == "ui")
+    want = build_plan(full, cfg, skipped)
+    missing = object()  # a file that holds JSON null exists: it is not "missing"
+    try:
+        have = json.loads(fast_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        have = missing
+    except (OSError, ValueError) as e:
+        print(f"fast-test-plan: {fast_path.name} exists but cannot be read ({e}); not written", file=sys.stderr)
+        return 2
+    if have is not missing and not generated_by_us(have):
+        print(f"fast-test-plan: {fast_path.name} exists and was not made by fast-test-plan (no "
+              f"'{MARK.strip()}' in its configuration names). Move it away, or set another fastPlan.", file=sys.stderr)
+        return 2
+    old = {s for t in (have if isinstance(have, dict) else {}).get("testTargets", []) for s in t.get("skippedTests", [])}
+    added, removed = sorted(set(skipped) - old), sorted(old - set(skipped))
+    if args.check:
+        if have == want:
+            print(f"{fast_path.name} is up to date ({len(skipped)} hosted UI classes skipped).")
+            return 0
+        print(f"{fast_path.name} is out of date. Run fast-test-plan and commit the result.", file=sys.stderr)
+        for n in added:
+            print(f"  would skip: {n} ({groups[n][1]})", file=sys.stderr)
+        for n in removed:
+            print(f"  would run:  {n}", file=sys.stderr)
+        return 1
+    write_atomic(fast_path, render(want))
+    print(f"Wrote {fast_path.name}: {len(skipped)} hosted UI classes skipped.")
+    for n in added:
+        print(f"  now skipped: {n} ({groups[n][1]})")
+    for n in removed:
+        print(f"  now runs:    {n}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

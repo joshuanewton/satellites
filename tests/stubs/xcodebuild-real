@@ -1,0 +1,10 @@
+#!/bin/bash
+# Test stand-in for the real xcodebuild: logs its arguments, then sleeps STUB_SLEEP seconds.
+# With STUB_HOLD=<file> it holds on until that file exists (at most 120 s): a test
+# releases it by creating the file, so nothing depends on timing.
+echo "xcodebuild-real $*" >>"$STUB_STATE/calls"
+sleep "${STUB_SLEEP:-0}"
+if [ -n "${STUB_HOLD:-}" ]; then
+  n=0
+  while [ ! -e "$STUB_HOLD" ] && [ "$n" -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done
+fi

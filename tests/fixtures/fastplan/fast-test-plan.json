@@ -1,0 +1,10 @@
+{
+  "testsDir": "MyAppTests",
+  "fullPlan": "MyApp.xctestplan",
+  "fastPlan": "MyAppFast.xctestplan",
+  "alwaysFast": ["GoldenMasterTests"],
+  "neverSkip": ["PriceMathTests"],
+  "hostedBases": ["HostedTestCase"],
+  "externalTestBases": ["SnapshotTestCase"],
+  "markers": ["UIWindow", "UIHostingController"]
+}

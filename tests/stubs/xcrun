@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Test stub for xcrun: a fake `simctl` with a device list kept in $STUB_STATE/devices.json.
+
+Every call is logged to $STUB_STATE/calls. It never touches real simulators.
+Supported: simctl [--set testing] list [--json] devices [available], simctl list --json
+runtimes available, simctl list --json devicetypes, simctl create/shutdown/delete.
+STUB_CREATE_FAIL=1 or STUB_DELETE_FAIL=1 makes create or delete fail.
+STUB_CREATE_HOOK=<command> runs that command with the new UDID right after a
+create (a test uses it to change things while job-sim runs). A device with
+"isAvailable": false is listed like simctl lists a device whose runtime is
+gone: "(unavailable, ...)" in the text list, and not at all with "available".
+`xcresulttool get test-results summary` prints a summary: STUB_RESULT=pass (the
+default: 3 passed), fail (2 passed, 1 failed), skipped (every test skipped) or
+none (no output, as for a missing result bundle). Other xcrun tools print
+nothing and exit 0.
+"""
+
+import json
+import os
+import plistlib
+import sys
+import uuid
+
+state = os.environ["STUB_STATE"]
+home = os.environ["HOME"]
+os.makedirs(state, exist_ok=True)
+with open(os.path.join(state, "calls"), "a") as f:
+    f.write("xcrun " + " ".join(sys.argv[1:]) + "\n")
+path = os.path.join(state, "devices.json")
+try:
+    with open(path) as f:
+        devs = json.load(f)
+except (OSError, ValueError):
+    devs = {"default": [], "testing": []}
+
+
+def save():
+    with open(path, "w") as f:
+        json.dump(devs, f)
+
+
+args = sys.argv[1:]
+if args[:4] == ["xcresulttool", "get", "test-results", "summary"]:
+    kind = os.environ.get("STUB_RESULT", "pass")
+    counts = {"pass": (3, 3, 0, 0), "fail": (3, 2, 1, 0), "skipped": (2, 0, 0, 2)}.get(kind)
+    if counts is None:
+        sys.exit(1)
+    total, passed, failed, skipped = counts
+    summary = {"totalTestCount": total, "passedTests": passed, "failedTests": failed, "skippedTests": skipped,
+               "testFailures": [{"testName": "MathTests/testAdd()", "failureText": "XCTAssertEqual failed"}] * failed}
+    print(json.dumps(summary))
+    sys.exit(0)
+if not args or args[0] != "simctl":
+    sys.exit(0)
+args = args[1:]
+which = "default"
+if args[:2] == ["--set", "testing"]:
+    which, args = "testing", args[2:]
+RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-26-0"
+
+if args[:1] == ["list"]:
+    rest = args[1:]
+    as_json = "--json" in rest
+    rest = [a for a in rest if a != "--json"]
+    if rest[:1] == ["runtimes"]:
+        print(json.dumps({"runtimes": [{"identifier": RUNTIME, "version": "26.0", "isAvailable": True,
+                                        "supportedDeviceTypes": [{"identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17",
+                                                                  "name": "iPhone 17", "productFamily": "iPhone"}]}]}))
+    elif rest[:1] == ["devicetypes"]:
+        print(json.dumps({"devicetypes": []}))
+    elif as_json:
+        print(json.dumps({"devices": {RUNTIME: devs[which]}}))
+    else:
+        print("== Devices ==\n-- iOS 26.0 --")
+        for d in devs[which]:
+            if d.get("isAvailable", True) is False:
+                if "available" not in rest:
+                    print(f"    {d['name']} ({d['udid']}) ({d['state']}) (unavailable, runtime profile not found)")
+                continue
+            print(f"    {d['name']} ({d['udid']}) ({d['state']})")
+    sys.exit(0)
+if args[:1] == ["create"] and len(args) == 4:
+    if os.environ.get("STUB_CREATE_FAIL"):
+        sys.exit(1)
+    udid = str(uuid.uuid4()).upper()
+    devs["default"].append({"udid": udid, "name": args[1], "state": "Shutdown", "isAvailable": True})
+    save()
+    folder = os.path.join(home, "Library", "Developer", "CoreSimulator", "Devices", udid)
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "device.plist"), "wb") as f:
+        plistlib.dump({"name": args[1], "UDID": udid}, f)
+    if os.environ.get("STUB_CREATE_HOOK"):
+        import subprocess
+        subprocess.run([os.environ["STUB_CREATE_HOOK"], udid], check=False)
+    print(udid)
+    sys.exit(0)
+if args[:1] in (["shutdown"], ["delete"]) and len(args) == 2:
+    if args[0] == "delete" and os.environ.get("STUB_DELETE_FAIL"):
+        print("stub: delete failed", file=sys.stderr)
+        sys.exit(1)
+    u = args[1].upper()
+    found = [d for d in devs[which] if d["udid"].upper() == u]
+    if not found:
+        print(f"Invalid device: {args[1]}", file=sys.stderr)
+        sys.exit(1)
+    if args[0] == "delete":
+        devs[which] = [d for d in devs[which] if d["udid"].upper() != u]
+    else:
+        found[0]["state"] = "Shutdown"
+    save()
+    sys.exit(0)
+print(f"xcrun stub: unsupported: {' '.join(sys.argv[1:])}", file=sys.stderr)
+sys.exit(2)

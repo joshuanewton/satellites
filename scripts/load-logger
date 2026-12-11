@@ -1,0 +1,56 @@
+#!/bin/bash
+# load-logger: when the Mac is busy, write down what is running.
+# Run it every minute from launchd (`satellites setup` installs the LaunchAgent).
+# After a spike has passed, this log tells you what caused it.
+#
+# It writes only when the 1-minute load is above LOAD_LOG_THRESHOLD (default:
+# the number of CPU cores) or compressed memory is above a quarter of RAM.
+# Each entry: load, swap, compressed memory, booted simulators, and for your
+# own processes only: the top 15 by CPU, the build and test tools, and process
+# counts by name. It writes executable names, never command lines or paths,
+# so the log holds no file names, arguments or other users' processes.
+#
+# Settings (environment, or ~/.config/satellites/config):
+#   LOAD_LOG_THRESHOLD   1-minute load to log above (default: number of cores)
+#   LOAD_LOG_FILE        default ~/Library/Logs/satellites/load.log (a log that load-logger made
+#                        moves to .1 at 5 MB; never over a .1 that it did not make)
+PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH
+export LC_ALL=C
+umask 077
+
+sat_here=$0
+while [ -L "$sat_here" ]; do
+  sat_link=$(readlink "$sat_here")
+  case $sat_link in /*) sat_here=$sat_link ;; *) sat_here=${sat_here%/*}/$sat_link ;; esac
+done
+# shellcheck source=scripts/lib/config.sh
+. "${sat_here%/*}/lib/config.sh" || exit 70
+sat_load_config
+
+LOG=$(sat_path LOAD_LOG_FILE "$HOME/Library/Logs/satellites/load.log") || exit 64
+cores=$(sysctl -n hw.ncpu)
+load=$(sysctl -n vm.loadavg | awk '{print $2}' | tr ',' '.')
+comp=$(sysctl -n vm.compressor_bytes_used)
+ram=$(sysctl -n hw.memsize)
+threshold=${LOAD_LOG_THRESHOLD:-$cores}
+sat_isnum "$threshold" || sat_bad "LOAD_LOG_THRESHOLD must be a whole number, not '$threshold'"
+# The load has decimals: compare it as a number (10.9 is above 10).
+case $load in '' | *[!0-9.]*) load_ok=1 ;; *) LC_ALL=C awk -v l="$load" -v t="$threshold" 'BEGIN { exit !(l <= t) }'; load_ok=$? ;; esac
+if [ "$load_ok" -eq 0 ] && sat_isnum "$comp" && sat_isnum "$ram" && [ "$comp" -le $((ram / 4)) ]; then
+  exit 0
+fi
+mkdir -p "$(dirname "$LOG")"
+sat_log_prepare "$LOG" 5000000
+me=$(id -u)
+names() { sed -E 's#^( *[0-9]+ +[0-9]+ +[^ ]+ +[^ ]+ +[^ ]+ +).*/#\1#'; }
+{
+  echo "=== $(date '+%F %T') load $(sysctl -n vm.loadavg) swap=$(sysctl -n vm.swapusage | awk '{print $6}')" \
+    "compressed_gb=$((comp / 1073741824)) sims=$(ps -Ao comm= | grep -c '[l]aunchd_sim')"
+  echo "-- your top processes by CPU (pid ppid elapsed cpu% rss_kb name)"
+  ps -U "$me" -o pid=,ppid=,etime=,pcpu=,rss=,comm= -r | head -15 | names
+  echo "-- your build and test tools"
+  ps -U "$me" -o pid=,ppid=,etime=,pcpu=,rss=,comm= | names |
+    awk '$6 ~ /^(xcodebuild|xctest|XCTestAgent|swift-frontend|swift-build|swift-test|simctl|ibtoold|actool)$/' | head -15
+  echo "-- your process counts by name"
+  ps -U "$me" -o comm= | sed 's#.*/##' | sort | uniq -c | sort -rn | head -8
+} >>"$LOG" 2>&1

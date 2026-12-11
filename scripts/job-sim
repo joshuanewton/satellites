@@ -1,0 +1,505 @@
+#!/usr/bin/env python3
+"""job-sim: one disposable simulator per job.
+
+  job-sim create <name>                    create "<prefix><name>-<random>", record it, print its UDID
+  job-sim run <name> [--slim] [--time SECS] -- cmd
+                                           create, optionally slim, run cmd with
+                                           SIM_UDID set, then always delete it
+  job-sim delete <UDID> [--dry-run|--apply]
+                                           delete one simulator that job-sim created,
+                                           after the checks of the cleanup report;
+                                           without --apply: a dry run
+  job-sim reap                             report only: leftovers of a job-sim run that
+                                           was killed (kill -9, a crash), the processes
+                                           of their job that still run, and the command
+                                           that deletes each simulator by hand
+  job-sim list                             the simulators that job-sim created
+
+Rules:
+  - job-sim records every simulator it creates (UDID, name, job, and the
+    job-sim process that runs it) in ~/.cache/satellites/sims. Only a recorded
+    simulator is ever slimmed or deleted by Satellites; a simulator
+    with the prefix but no record is only reported.
+  - The simulator gets the newest available iOS runtime (or JOB_SIM_RUNTIME).
+  - Its name starts with JOB_SIM_PREFIX and ends with a random part, so no two
+    jobs ever share a name.
+  - delete takes one whole UDID only (never "all"), refuses a protected UDID in
+    any letter case, a simulator without a record, a simulator whose name is
+    not the recorded one, and a simulator whose job still runs (its job-sim,
+    or a registered process group of its job) or cannot be checked (the
+    process list or the group records cannot be read). It runs the checks of
+    the cleanup report again (satellites cleanup, simulators): it refuses a
+    simulator that is not Shutdown (it never shuts one down), one in which
+    something changed during the last CLEANUP_SIM_IDLE_DAYS (2), and one that
+    is in use (a process has a file open in its folder, or names its UDID).
+    It reads PROTECTED_SIMS again right before the delete. A config file that
+    cannot be read, or that is a symlink to nothing, keeps the simulator.
+  - Every shutdown and delete that job-sim makes, on every path (the end of
+    a run, after slimming, after a failed record), comes right after a new
+    read of PROTECTED_SIMS.
+  - run starts the command in its own process group, registered for memguard
+    under one job id (wrappers inside it join the same job), with a time
+    limit. At the end, at the limit, or on TERM, INT or HUP, every proven
+    process group of the job gets TERM, then KILL after JOB_SIM_GRACE seconds.
+    Only when every registered group of the job is proven gone is the
+    simulator shut down and deleted. Otherwise it is kept, with its record,
+    and job-sim says so (`job-sim reap` lists it).
+  - reap only reports in 0.1.0. It never stops a process and never deletes.
+  - Every simctl call has a time limit and runs in its own process group.
+  - It never runs `simctl delete unavailable`, `erase` or `shutdown all`, and
+    it never signals processes outside the job's registered process groups.
+
+Exit codes: run: the command's own (124 at the time limit, 128 + N after
+signal N, 127 when it cannot start); 70 when the command passed but the
+simulator was kept or could not be deleted; 2 usage; 64 bad settings; 1 other
+errors.
+
+Settings (environment, or ~/.config/satellites/config):
+  JOB_SIM_PREFIX        name prefix (default "job-sim-"; 3-30 characters)
+  JOB_SIM_RUNTIME       runtime identifier, "newest" (default) or "oldest"
+  JOB_SIM_DEVICE_TYPE   device type identifier (default: newest iPhone the runtime supports)
+  JOB_SIM_TIMEOUT       seconds per simctl call (default 120)
+  JOB_SIM_TIME_LIMIT    seconds a job may run (default 21600 = 6 h; --time overrides)
+  JOB_SIM_GRACE         seconds between TERM and KILL (default 10; an inner wrapper gets less)
+  JOB_SIM_SLIM          1 = slim the simulator with simslim-guard (default 0)
+  JOB_SIM_SLIM_EXCEPT   simslim service groups to keep on, comma-separated
+  JOB_SIM_SLIM_KEEP     single services to keep on, comma-separated
+  JOB_SIM_SLIM_TIMEOUT  seconds per simslim call (default 150)
+  CLEANUP_SIM_IDLE_DAYS days that `delete` needs a simulator to be idle (default 2; the report's setting)
+  PROTECTED_SIMS        UDIDs that are never touched, separated by commas or spaces
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import shlex
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, "lib"))
+import satlib  # noqa: E402
+
+UUID_RE = re.compile(r"^[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}$")
+NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,49}$")
+TEARDOWN_FAILED = 70
+
+satlib.load_config()
+ENV = os.environ.get
+PREFIX = satlib.job_prefix()
+PROTECTED = satlib.protected_sims()
+TIMEOUT = satlib.number("JOB_SIM_TIMEOUT", 120, minimum=1)
+SAT = shlex.quote(satlib.satellites_command())  # for the commands that job-sim prints: a path may hold spaces
+SLIM_TIMEOUT = satlib.number("JOB_SIM_SLIM_TIMEOUT", 150, minimum=1)
+TIME_LIMIT = satlib.number("JOB_SIM_TIME_LIMIT", 21600, minimum=1)
+GRACE = satlib.number("JOB_SIM_GRACE", 10, minimum=0, allow_zero=True)
+
+
+def say(msg):
+    print(f"job-sim: {msg}", file=sys.stderr)
+
+
+def still_unprotected(udid):
+    """Read PROTECTED_SIMS again (the config file may have changed). False keeps the simulator."""
+    try:
+        now = satlib.current_protected()
+    except ValueError as e:
+        say(f"cannot read the protected simulators again ({e}); {udid} is kept")
+        return False
+    if udid.upper() in now:
+        say(f"{udid} is protected now; it is kept")
+        return False
+    return True
+
+
+def run(cmd, timeout):
+    """Run cmd in its own process group. On timeout: TERM the group, then KILL. -> (rc, stdout)."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        satlib.end_groups([p.pid], 10, p)
+        try:
+            p.communicate(timeout=5)  # bounded: a process that left the group may still hold the pipes
+        except subprocess.TimeoutExpired:
+            for f in (p.stdout, p.stderr):
+                f.close()
+        say(f"cut short after {timeout:.0f}s: {' '.join(cmd[:4])}")
+        return 124, ""
+    if p.returncode != 0 and err.strip():
+        say(err.strip().splitlines()[-1])
+    return p.returncode, out
+
+
+def simctl_json(*what):
+    rc, out = run(["xcrun", "simctl", "list", "--json", *what], TIMEOUT)
+    if rc != 0:
+        raise SystemExit("job-sim: simctl list failed")
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise SystemExit("job-sim: simctl list gave no JSON")
+
+
+def devices():
+    """{udid_upper: (name, state)} for every simulator in the default set."""
+    found = {}
+    for devs in simctl_json("devices")["devices"].values():
+        for d in devs:
+            found[d["udid"].upper()] = (d["name"], d["state"])
+    return found
+
+
+def check_udid(udid):
+    if not UUID_RE.match(udid or ""):
+        raise SystemExit(f"job-sim: '{udid}' is not one whole UDID")
+    if udid.upper() in PROTECTED:
+        raise SystemExit(f"job-sim: {udid} is a protected simulator")
+
+
+def version_key(rt):
+    return tuple(int(x) for x in re.findall(r"\d+", rt.get("version", "0")))
+
+
+def pick_runtime_and_type():
+    runtimes = [r for r in simctl_json("runtimes", "available")["runtimes"]
+                if r.get("isAvailable", True) and "SimRuntime.iOS-" in r.get("identifier", "")]
+    if not runtimes:
+        raise SystemExit("job-sim: no available iOS simulator runtime")
+    want = ENV("JOB_SIM_RUNTIME", "newest")
+    if want in ("newest", "oldest"):
+        rt = sorted(runtimes, key=version_key)[-1 if want == "newest" else 0]
+    else:
+        rt = next((r for r in runtimes if r["identifier"] == want), None)
+        if rt is None:
+            raise SystemExit(f"job-sim: runtime {want} is not available")
+    dtype = ENV("JOB_SIM_DEVICE_TYPE", "")
+    if not dtype:
+        types = rt.get("supportedDeviceTypes") or simctl_json("devicetypes")["devicetypes"]
+        iphones = [t for t in types if t.get("productFamily") == "iPhone" or t.get("name", "").startswith("iPhone")]
+        if not iphones:
+            raise SystemExit("job-sim: no iPhone device type found; set JOB_SIM_DEVICE_TYPE")
+        # The list ends with the newest models; an "SE" model there is the small, old screen size.
+        dtype = ([t for t in iphones if " SE" not in t.get("name", "")] or iphones)[-1]["identifier"]
+    return rt["identifier"], dtype
+
+
+def create(name, job="", owner=None):
+    """-> (udid, full name). The name is unique: prefix + name + random part. The simulator is recorded."""
+    if not NAME_RE.match(name):
+        raise SystemExit("job-sim: the name may hold only letters, digits, '.', '_' and '-' (50 at most), "
+                         "and must not start with '.' or '-'")
+    full = f"{PREFIX}{name}-{secrets.token_hex(3)}"
+    runtime, dtype = pick_runtime_and_type()
+    rc, out = run(["xcrun", "simctl", "create", full, dtype, runtime], TIMEOUT)
+    udid = out.strip()
+    if rc != 0 or not UUID_RE.match(udid) or udid.upper() in PROTECTED:
+        raise SystemExit(f"job-sim: simctl create gave no usable answer for {full}. If a simulator with that "
+                         "name exists now, it has no record: delete it by hand in Xcode, after a check.")
+    try:
+        satlib.write_sim_record(udid, full, job, owner)
+    except OSError as e:
+        if not still_unprotected(udid):
+            raise SystemExit(f"job-sim: cannot record {full} ({e}); it is kept, without a record")
+        run(["xcrun", "simctl", "delete", udid], TIMEOUT)
+        raise SystemExit(f"job-sim: cannot record {full} ({e}); deleted it again")
+    say(f"created {full} ({udid}) on {runtime.rsplit('.', 1)[-1]}")
+    return udid, full
+
+
+def slim(udid):
+    """Switch off unused services with simslim-guard. Never fatal: on failure, the simulator stays stock."""
+    guard = os.path.join(HERE, "simslim-guard")
+    args = [guard, "on", udid]
+    if ENV("JOB_SIM_SLIM_EXCEPT"):
+        args += ["--except", ENV("JOB_SIM_SLIM_EXCEPT")]
+    if ENV("JOB_SIM_SLIM_KEEP"):
+        args += ["--keep", ENV("JOB_SIM_SLIM_KEEP")]
+    rc, _ = run(args, SLIM_TIMEOUT)
+    if rc != 0:
+        say(f"slimming failed (exit {rc}); switching the services back on")
+        run([guard, "off", udid], SLIM_TIMEOUT)
+    rc, out = run([guard, "status", udid], min(SLIM_TIMEOUT, 60))
+    say(f"slim status: {out.strip().splitlines()[0] if out.strip() else 'unknown'}")
+    if still_unprotected(udid):
+        run(["xcrun", "simctl", "shutdown", udid], TIMEOUT)  # leave it as create left it
+
+
+def live_groups(job):
+    """The registered process groups of this job that still have live members (proven or not);
+    None when the process list or the group records cannot be read (unknown, never "none")."""
+    if not satlib.JOB_RE.match(job or ""):
+        return []
+    try:
+        return satlib.live_job_groups(job)
+    except OSError:
+        return None
+
+
+def report_checks(udid, state):
+    """The checks of the cleanup report for one simulator (dev-cleanup, simulators): Shutdown,
+    nothing changed in its folder for CLEANUP_SIM_IDLE_DAYS, not in use. -> why not, or None."""
+    if state != "Shutdown":
+        return f"it is {state}, not Shutdown; job-sim delete never shuts a simulator down (look at it first)"
+    days = satlib.number("CLEANUP_SIM_IDLE_DAYS", 2, minimum=0.01)
+    path = os.path.join(os.path.realpath(satlib.DEVICES), udid.upper())
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            why = satlib.quiet_since(path, days * 86400, max_depth=8)[0]
+        else:
+            why = "no device folder"
+    except OSError as e:
+        why = f"cannot read: {e.strerror}"
+    if why:
+        return f"{why} (it must be idle {days:g} days: CLEANUP_SIM_IDLE_DAYS)"
+    try:
+        if satlib.InUse(asked=True).uses([path], udid):
+            return "in use (a process has a file open in its folder, or names its UDID)"
+    except satlib.ScanFailed as e:
+        return f"the in-use check failed ({e})"
+    return None
+
+
+def delete(udid, apply, owner_ok=False):
+    """Delete one recorded simulator. By hand (owner_ok False): only after the checks of the
+    cleanup report. At the end of its own run (owner_ok True): shut it down first if needed.
+    -> 0 deleted (or gone), 1 failed or refused."""
+    check_udid(udid)
+    rec = satlib.read_sim_record(udid)
+    if rec is None:
+        say(f"refusing {udid}: job-sim has no record of it (Satellites deletes only the simulators it created)")
+        return 1
+    if not owner_ok and satlib.owner_alive(rec):
+        say(f"refusing {udid}: its job still runs (job-sim pid {rec.get('owner_pid')})")
+        return 1
+    if not owner_ok:
+        left = live_groups(rec.get("job", ""))
+        if left is None or left:
+            say(f"refusing {udid}: processes of its job may still run (process groups: "
+                f"{', '.join(map(str, left)) if left else 'the process list or the group records cannot be read'}). "
+                f"Stop them first; this lists them: {SAT} job-sim reap")
+            return 1
+    known = devices().get(udid.upper())
+    if known is None:
+        if apply:
+            satlib.remove_sim_record(udid)
+            say(f"{udid} does not exist; its record is removed")
+        else:
+            say(f"{udid} does not exist; --apply would remove its record")
+        return 0
+    name, state = known
+    if name != rec["name"] or not name.startswith(PREFIX):
+        say(f"refusing {udid}: its name is now '{name}', not the recorded '{rec['name']}'")
+        return 1
+    if not owner_ok:
+        why = report_checks(udid, state)
+        if why:
+            say(f"refusing {name} ({udid}): {why}")
+            return 1
+    if not apply:
+        print(f"would delete {name} ({udid}, {state}). Run again with --apply to delete it.")
+        return 0
+    if state != "Shutdown":
+        if not still_unprotected(udid):
+            return 1
+        rc, _ = run(["xcrun", "simctl", "shutdown", udid], TIMEOUT)
+        if rc != 0 and devices().get(udid.upper(), ("", ""))[1] != "Shutdown":
+            say(f"could not shut down {name} ({udid}); it is kept. This lists it: {SAT} job-sim reap")
+            return 1
+    if not still_unprotected(udid):
+        return 1
+    rc, _ = run(["xcrun", "simctl", "delete", udid], TIMEOUT)
+    if rc != 0:
+        say(f"could not delete {name} ({udid}). This retries: {SAT} job-sim delete {udid} --apply")
+        return 1
+    satlib.remove_sim_record(udid)
+    say(f"deleted {name} ({udid})")
+    return 0
+
+
+def stop_job(job, extra=(), child=None, grace=GRACE):
+    """TERM, then KILL, every proven process group of the job (and `extra`, the groups that this
+    job-sim started itself). True only when they are gone and no registered group of the job,
+    proven or not, has a live member left."""
+    try:
+        groups = set(satlib.subtree_groups(job)) | set(extra)
+    except OSError:
+        satlib.end_groups(sorted(extra), grace, child)
+        return False  # without a process list nothing is proven
+    if not satlib.end_groups(sorted(groups), grace, child):
+        return False
+    return live_groups(job) == []
+
+
+def run_job(name, cmd, do_slim, limit):
+    if not cmd:
+        raise SystemExit("job-sim: give a command after --")
+    grace = satlib.inner_grace(GRACE)
+    job = satlib.job_id()
+    satlib.PRUNE_STALE = True  # a wrapper may remove records that are proven stale; a report never does
+    stopping = []
+
+    def on_signal(signum, _frame):
+        stopping.append(signum)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, on_signal)
+    udid, full = create(name, job, os.getpid())
+    child = None
+    rc = None
+    try:
+        if do_slim and not stopping:
+            slim(udid)
+        if stopping:
+            say("stopped before the job started")
+            rc = 128 + stopping[0]
+        else:
+            try:
+                child = subprocess.Popen(cmd, env=dict(os.environ, SIM_UDID=udid), start_new_session=True,
+                                         pass_fds=satlib.lock_fds())
+            except OSError as e:
+                say(f"cannot run {cmd[0]}: {e}")
+                rc = 127
+                return rc
+            satlib.register_group(child.pid, f"job-sim {name}", job)
+            deadline = time.monotonic() + limit
+            while True:
+                if satlib.wait_ended(child, 1):  # never reaps: the registration goes first
+                    break
+                if stopping:
+                    say(f"got signal {stopping[0]}; stopping the job's process groups")
+                    rc = 128 + stopping[0]
+                    break
+                if time.monotonic() > deadline:
+                    say(f"the job ran longer than {limit:.0f}s; stopping its process groups")
+                    rc = 124
+                    break
+    finally:
+        # The command's own group counts only while it is not reaped: until then its id stays ours.
+        gone = stop_job(job, [child.pid] if child is not None and child.returncode is None else [], child, grace)
+        if child is not None:
+            satlib.unregister_group(child.pid)
+            try:
+                code = child.wait(timeout=30)  # reaped only now, after its registration is gone
+                if rc is None:
+                    rc = 128 - code if code < 0 else code  # killed by a signal: exit 128 + signal number
+            except subprocess.TimeoutExpired:
+                gone = False
+        if rc is None:
+            rc = 1
+        if not gone:
+            say(f"not every process group of the job is proven gone; {full} ({udid}) and its record are kept. "
+                f"This lists them: {SAT} job-sim reap")
+            torn_down = False
+        else:
+            torn_down = delete(udid, apply=True, owner_ok=True) == 0
+        if not torn_down:
+            say(f"teardown failed: {full} ({udid}) was not deleted")
+            if rc == 0:
+                rc = TEARDOWN_FAILED
+    return rc
+
+
+def reap():
+    """Report only: leftovers of job-sim runs whose job-sim process is gone. Stops and deletes nothing."""
+    found = 0
+    devs = None
+    for udid, rec in sorted(satlib.sim_records().items()):
+        if not rec.get("owner_pid") or satlib.owner_alive(rec):
+            continue  # made by `job-sim create`, or its job still runs
+        found += 1
+        job = rec.get("job", "")
+        if udid in PROTECTED:
+            print(f"leftover {rec['name']} ({udid}): protected now, so never deleted by Satellites")
+            continue
+        left = live_groups(job)
+        print(f"leftover {rec['name']} ({udid}) of job {job or '?'}")
+        if left is None:
+            print("  its job's processes cannot be checked (the process list or the group records cannot be read)")
+        elif left:
+            print(f"  processes of its job still run, in process group(s) {', '.join(map(str, left))}: "
+                  "stop them by hand first (check them with: ps -axo pid,pgid,command)")
+        if devs is None:
+            try:
+                devs = devices()
+            except SystemExit:
+                devs = {}
+        state = devs.get(udid, ("", "gone"))[1]
+        if state not in ("Shutdown", "gone"):
+            print(f"  it is {state}: shut it down by hand first, after a check (xcrun simctl shutdown {udid})")
+        print(f"  delete it by hand, when it has been idle CLEANUP_SIM_IDLE_DAYS: {SAT} job-sim delete {udid} --apply")
+    if not found:
+        print("no leftovers")
+    return 0
+
+
+def list_sims():
+    recs = satlib.sim_records()
+    devs = devices()
+    for u, (n, s) in sorted(devs.items(), key=lambda kv: kv[1][0]):
+        rec = recs.get(u)
+        if rec is None and not n.startswith(PREFIX):
+            continue
+        if rec is None:
+            whose = "NO RECORD: not deleted by Satellites"
+        elif rec.get("owner_pid"):
+            whose = "job runs" if satlib.owner_alive(rec) else "LEFTOVER (job-sim reap)"
+        else:
+            whose = "made by job-sim create"
+        print(f"{u}  {s:9}  {n}  ({whose})")
+    for u in sorted(set(recs) - set(devs)):
+        print(f"{u}  gone       {recs[u]['name']}  (record only)")
+    return 0
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if argv else 2
+    cmd, rest = argv[0], argv[1:]
+    mode_ok = set(rest[1:]) <= {"--dry-run", "--apply"} and len(rest[1:]) <= 1
+    if cmd == "create" and len(rest) == 1:
+        print(create(rest[0])[0])
+        return 0
+    if cmd == "delete" and rest and mode_ok:
+        return delete(rest[0], apply="--apply" in rest)
+    if cmd == "reap" and rest == ["--apply"]:
+        say("reap only reports in 0.1.0; it never stops or deletes. Delete one leftover by hand: "
+            "job-sim delete <UDID> --apply")
+        return 2
+    if cmd == "reap" and rest in ([], ["--dry-run"]):
+        return reap()
+    if cmd == "list" and not rest:
+        return list_sims()
+    if cmd == "run" and "--" in rest:
+        i = rest.index("--")
+        opts, limit = rest[1:i], TIME_LIMIT
+        do_slim = ENV("JOB_SIM_SLIM") == "1"
+        ok = i >= 1 and bool(NAME_RE.match(rest[0]))
+        if i >= 1 and not ok:
+            say(f"'{rest[0]}' is not a job name (letters, digits, '.', '_', '-'; not starting with '-' or '.')")
+        while ok and opts:
+            o = opts.pop(0)
+            if o == "--slim":
+                do_slim = True
+            elif o == "--time" and opts:
+                try:
+                    limit = float(opts.pop(0))
+                except ValueError:
+                    ok = False
+                ok = ok and 0 < limit < float("inf")
+            else:
+                ok = False
+        if ok:
+            return run_job(rest[0], rest[i + 1:], do_slim, limit)
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,69 @@
+# Satellites config file.
+#
+# `satellites setup` copies this file to ~/.config/satellites/config. Edit it
+# there. Every Satellites script reads it. An environment variable that is
+# already set wins over the value in this file, except PROTECTED_SIMS: the
+# lists from both places are joined. (Set SATELLITES_CONFIG to use another file.)
+#
+# Format: one KEY=value per line. Quotes, spaces around "=", "export " and a
+# trailing "# comment" are accepted; a value that is only a "# comment" is
+# empty. Lines that start with "#" are comments. Any other line without "="
+# stops the scripts (exit 64): keep each value on one line. The file is read
+# as data. It is never run as a shell script. A path may start with "~/" (your
+# home folder); a relative path stops the scripts.
+#
+# The LaunchAgents read this file (setup gives them its path). They do not
+# see the variables of your shell, so keep your settings here.
+
+# Simulators that no Satellites script may ever touch: your own simulators,
+# for example the one where you are signed in to your accounts. Whole UDIDs
+# (xcrun simctl list devices), separated by commas or spaces, on one line.
+# `satellites setup --protect-existing` lists every simulator and can add them
+# all. A wrong entry stops the scripts, so a typo never switches the protection
+# off. This binds the Satellites scripts only: an agent's own simctl or
+# xcodebuild call does not read it (use your agent CLI's deny rules for that).
+# PROTECTED_SIMS=
+
+# Name prefix of disposable simulators (3-30 characters). job-sim creates them
+# with this prefix and records each one by UDID. simslim-guard and dev-cleanup
+# act only on recorded simulators; the prefix alone is never enough.
+# JOB_SIM_PREFIX=job-sim-
+
+# Path of the simslim binary (third party: github.com/MobAI-App/simslim).
+# SIMSLIM_BIN=
+
+# Build lock. Default slots: 1 per 20 GB of RAM, from 1 to 4.
+# BUILD_LOCK_SLOTS=
+# TEST_WORKERS_MAX=2
+
+# Heavy-job slots. Defaults by RAM: below 32 GB 1 and 2; below 64 GB 2 and 3;
+# else 2 and 4. See docs/13-sizing-the-mac.md.
+# HEAVY_MIN=
+# HEAVY_MAX=
+# HEAVY_GAP=600
+
+# Shared build folders, one per checkout (test-change makes them). Default
+# ~/.derived. dev-cleanup suggests deleting idle ones (the report deletes
+# nothing; `satellites cleanup delete` moves one to the Trash;
+# CLEANUP_SHARED_DERIVED_IDLE_HOURS) only if setup or test-change made this
+# folder (a .satellites-root file in it).
+# DERIVED_DATA_ROOT=
+
+# dev-cleanup (report only in 0.1.0): more build-output folders whose idle
+# build folders get a would-delete line (for example
+# ~/Library/Developer/Xcode/DerivedData); folders with .xcresult bundles that it
+# only reports; repos whose linked worktrees it reports. Comma-separated.
+# CLEANUP_DERIVED_ROOTS=
+# CLEANUP_RESULT_ROOTS=
+# CLEANUP_REPOS=
+
+# memguard: a command that gets one argument, the alert text. Use it to send
+# yourself a push message or an email. More process names whose groups are
+# never stopped: they add to the default list (Xcode, Simulator, terminals,
+# tmux, sshd), never replace it.
+# MEMGUARD_ALERT_CMD=
+# MEMGUARD_PROTECT_NAMES=
+
+# health-check: free disk lines in GB (defaults scale with the disk size).
+# HEALTH_LOW_FREE_GB=
+# HEALTH_STOP_FREE_GB=

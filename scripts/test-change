@@ -1,0 +1,171 @@
+#!/bin/bash
+# test-change: the per-change test check. Target: under 10 minutes.
+#
+#   test-change --sim <UDID> --scheme NAME [options] [HostedClass ...]
+#
+# 1. If fast-test-plan.json exists: checks that the fast plan is up to date.
+# 2. One build-for-testing of the scheme (catches broken callers anywhere).
+# 3. Runs the fast plan: every logic test, plus the always-fast classes.
+# 4. Runs the hosted UI classes you name (the ones near your change) from the
+#    full plan. The fast plan skips those classes, so naming them under the
+#    fast plan would run zero tests and still "pass".
+# Each run must pass at least one test and fail none, or the exit code is 1.
+# A run in which every test was skipped is a failure too.
+#
+# Needs Xcode 16 or later (it reads results with `xcresulttool get test-results`).
+# Run the full plan only on the final commit, on the newest and the oldest iOS
+# you support (job-sim with JOB_SIM_RUNTIME=oldest gives you the second one).
+#
+# Options (or the environment variables in brackets):
+#   --sim UDID           simulator to test on; never a protected one (required)
+#   --workspace PATH     or --project PATH [TEST_CHANGE_WORKSPACE / TEST_CHANGE_PROJECT]
+#   --scheme NAME        [TEST_CHANGE_SCHEME] (required)
+#   --fast-plan NAME     [TEST_CHANGE_FAST_PLAN, default: <scheme>Fast]
+#   --full-plan NAME     [TEST_CHANGE_FULL_PLAN, default: <scheme>]
+#   --target NAME        test target of the hosted classes [TEST_CHANGE_TARGET, default: <scheme>Tests]
+#   --derived-data DIR   build folder, reused between runs [default:
+#                        $DERIVED_DATA_ROOT/<folder name>-<hash of the full path>,
+#                        DERIVED_DATA_ROOT=~/.derived]
+#   --workers N          parallel test runners, 1-4 (default 2)
+#   --no-build           reuse the last build-for-testing in the build folder
+# Time limits: TEST_CHANGE_BUILD_TIMEOUT for the build, TEST_CHANGE_TEST_TIMEOUT
+# for each test run (seconds, default 3600 each). At a limit the run fails.
+# The build and each test run get their own process group, registered under
+# the job of an outer capped-run or job-sim (or a new job): the outer wrapper
+# counts their memory and stops them, and memguard may act on them. Each step
+# ends only when every process of its group has ended (within its time limit),
+# not only xcodebuild: what xcodebuild leaves running stays counted.
+# Results and logs go to <build folder>/test-change-runs/run-<time>-<pid>, with
+# a .satellites-run file that says "running", then "complete" when test-change
+# ends. test-change never deletes results: it prints how much space the older
+# run folders use. Delete the ones you no longer need by hand
+# (`satellites cleanup` lists the complete, idle ones).
+set -o pipefail
+
+sat_here=$0
+while [ -L "$sat_here" ]; do
+  sat_link=$(readlink "$sat_here")
+  case $sat_link in /*) sat_here=$sat_link ;; *) sat_here=${sat_here%/*}/$sat_link ;; esac
+done
+# shellcheck source=scripts/lib/config.sh
+. "${sat_here%/*}/lib/config.sh" || exit 70
+sat_load_config
+sat_protected_sims || exit 64
+
+usage() { sat_help "$sat_here" >&2; exit 2; }
+need() { [ "$2" -ge 2 ] || { echo "test-change: $1 needs a value" >&2; exit 2; }; }
+SIM="" WORKERS=2 BUILD=1 CLASSES=()
+CONTAINER=() SCHEME=${TEST_CHANGE_SCHEME:-}
+[ -n "${TEST_CHANGE_WORKSPACE:-}" ] && CONTAINER=(-workspace "$TEST_CHANGE_WORKSPACE")
+[ -n "${TEST_CHANGE_PROJECT:-}" ] && CONTAINER=(-project "$TEST_CHANGE_PROJECT")
+FAST=${TEST_CHANGE_FAST_PLAN:-} FULL=${TEST_CHANGE_FULL_PLAN:-} TARGET=${TEST_CHANGE_TARGET:-}
+DD=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --sim) need "$1" $#; SIM=$2; shift 2 ;;
+    --workspace) need "$1" $#; CONTAINER=(-workspace "$2"); shift 2 ;;
+    --project) need "$1" $#; CONTAINER=(-project "$2"); shift 2 ;;
+    --scheme) need "$1" $#; SCHEME=$2; shift 2 ;;
+    --fast-plan) need "$1" $#; FAST=$2; shift 2 ;;
+    --full-plan) need "$1" $#; FULL=$2; shift 2 ;;
+    --target) need "$1" $#; TARGET=$2; shift 2 ;;
+    --derived-data) need "$1" $#; DD=$2; shift 2 ;;
+    --workers) need "$1" $#; WORKERS=$2; shift 2 ;;
+    --no-build) BUILD=0; shift ;;
+    -h | --help) usage ;;
+    -*) echo "test-change: unknown option $1" >&2; usage ;;
+    *) CLASSES+=("$1"); shift ;;
+  esac
+done
+[ -n "$SCHEME" ] || { echo "test-change: --scheme is required" >&2; exit 2; }
+case $WORKERS in 1 | 2 | 3 | 4) ;; *) echo "test-change: --workers must be 1, 2, 3 or 4" >&2; exit 2 ;; esac
+FAST=${FAST:-${SCHEME}Fast} FULL=${FULL:-$SCHEME} TARGET=${TARGET:-${SCHEME}Tests}
+if [ -z "$DD" ]; then
+  key=$(pwd -P | shasum -a 256 | cut -c1-8)
+  shared=$(sat_path DERIVED_DATA_ROOT "$HOME/.derived") || exit 64
+  # A shared build folder that test-change makes carries the ownership file that dev-cleanup looks for.
+  if [ ! -d "$shared" ]; then
+    mkdir -p "$shared" && echo "made by satellites test-change; dev-cleanup may delete idle build folders in here" >"$shared/.satellites-root"
+  fi
+  DD=$shared/${PWD##*/}-$key
+fi
+BUILD_TIMEOUT=${TEST_CHANGE_BUILD_TIMEOUT:-3600} TEST_TIMEOUT=${TEST_CHANGE_TEST_TIMEOUT:-3600}
+sat_isnum "$BUILD_TIMEOUT" && [ "$BUILD_TIMEOUT" -gt 0 ] || sat_bad "TEST_CHANGE_BUILD_TIMEOUT must be a whole number of seconds"
+sat_isnum "$TEST_TIMEOUT" && [ "$TEST_TIMEOUT" -gt 0 ] || sat_bad "TEST_CHANGE_TEST_TIMEOUT must be a whole number of seconds"
+upper_sim=$(printf '%s' "$SIM" | tr '[:lower:]' '[:upper:]')
+[[ $upper_sim =~ $SAT_UUID_RE ]] || { echo "test-change: --sim <UDID> is required (one whole UDID)" >&2; exit 2; }
+! sat_is_protected "$upper_sim" || { echo "test-change: refusing a protected simulator" >&2; exit 2; }
+for c in ${CLASSES[@]+"${CLASSES[@]}"}; do
+  case $c in */* | *[!A-Za-z0-9_]*) echo "test-change: '$c' is not a test class name" >&2; exit 2 ;; esac
+done
+
+if [ -f fast-test-plan.json ]; then
+  "${sat_here%/*}/fast-test-plan" --check || exit 1
+fi
+
+DEST="platform=iOS Simulator,id=$SIM"
+RUNS="$DD/test-change-runs"
+RUN="$RUNS/run-$(date +%Y%m%d-%H%M%S)-$$"
+mkdir -p "$RUN" || exit 1
+echo "running $$" >"$RUN/.satellites-run"
+trap 'echo complete >"$RUN/.satellites-run"' EXIT
+START=$SECONDS
+
+# Older results are never deleted here: report how much space they use.
+n=0
+for d in "$RUNS"/run-[0-9]*-[0-9]*; do
+  [ -d "$d" ] && [ ! -L "$d" ] && [ "$d" != "$RUN" ] && n=$((n + 1))
+done
+if [ "$n" -gt 0 ]; then
+  kb=$(du -sk "$RUNS" 2>/dev/null | cut -f1)
+  echo "older results: $n run folders, $(( ${kb:-0} / 1024 )) MB in $RUNS (never deleted by test-change; satellites cleanup lists the idle ones)"
+fi
+
+if [ "$BUILD" -eq 1 ]; then
+  echo "build-for-testing..."
+  if ! sat_timeout --job "test-change build" "$BUILD_TIMEOUT" xcodebuild build-for-testing ${CONTAINER[@]+"${CONTAINER[@]}"} -scheme "$SCHEME" \
+    -destination "$DEST" -derivedDataPath "$DD" >"$RUN/build.log" 2>&1; then
+    echo "build failed: $RUN/build.log" >&2
+    tail -20 "$RUN/build.log" >&2
+    exit 1
+  fi
+fi
+
+status=0
+run() { # run <label> <plan> [xcodebuild args...]
+  local label=$1 plan=$2 rb code summary ok t0=$SECONDS
+  shift 2
+  rb="$RUN/$label.xcresult"
+  sat_timeout --job "test-change $label" "$TEST_TIMEOUT" xcodebuild test-without-building ${CONTAINER[@]+"${CONTAINER[@]}"} -scheme "$SCHEME" \
+    -testPlan "$plan" -destination "$DEST" -derivedDataPath "$DD" -resultBundlePath "$rb" \
+    -maximum-parallel-testing-workers "$WORKERS" "$@" >"$RUN/$label.log" 2>&1
+  code=$?
+  # Zero tests, or only skipped tests, is a failure: a wrong plan or class name must not look like a pass.
+  summary=$(sat_timeout 120 xcrun xcresulttool get test-results summary --path "$rb" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+total, failed = d.get("totalTestCount") or 0, d.get("failedTests") or 0
+passed, skipped = d.get("passedTests") or 0, d.get("skippedTests") or 0
+print(f"{total} tests, {passed} passed, {failed} failed, {skipped} skipped")
+for f in d.get("testFailures", [])[:20]:
+    print("   FAIL", f.get("testName"), "|", (f.get("failureText") or "")[:200].replace("\n", " "))
+sys.exit(0 if passed > 0 and failed == 0 else 1)')
+  ok=$?
+  echo "$label: ${summary:-no result (Xcode 16 or later is needed to read it)} ($(((SECONDS - t0) / 60)) min $(((SECONDS - t0) % 60)) s)"
+  if [ "$code" -ne 0 ] || [ "$ok" -ne 0 ]; then
+    status=1
+    echo "  FAILED (xcodebuild exit $code). Log: $RUN/$label.log  Result: $rb"
+  fi
+}
+
+run fast "$FAST"
+for c in ${CLASSES[@]+"${CLASSES[@]}"}; do
+  run "hosted-$c" "$FULL" "-only-testing:$TARGET/$c"
+done
+total=$((SECONDS - START))
+echo "total $((total / 60)) min $((total % 60)) s"
+[ "$total" -le 600 ] || echo "test-change: over the 10-minute budget. Move slow classes out of the fast plan, or split them."
+exit $status

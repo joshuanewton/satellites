@@ -1,0 +1,21 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.py]
+indent_size = 4
+
+[{scripts/capped-run,scripts/dev-cleanup,scripts/fast-test-plan,scripts/job-sim,scripts/memguard,tests/stubs/xcrun}]
+indent_size = 4
+
+[*.md]
+trim_trailing_whitespace = false
+
+[*.rb]
+indent_size = 2

@@ -1,0 +1,10 @@
+#!/bin/bash
+# Test stub for launchctl: logs the call and keeps a list of "loaded" labels.
+echo "launchctl $*" >>"$STUB_STATE/calls"
+loaded=$STUB_STATE/loaded
+touch "$loaded"
+case ${1:-} in
+  bootstrap) label=$(/usr/bin/plutil -extract Label raw -o - "$3") && echo "$label" >>"$loaded" ;;
+  bootout) label=${2##*/}; grep -vx "$label" "$loaded" >"$loaded.tmp"; mv "$loaded.tmp" "$loaded" ;;
+  print) grep -qx "${2##*/}" "$loaded" ;;
+esac

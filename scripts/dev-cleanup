@@ -1,0 +1,801 @@
+#!/usr/bin/env python3
+"""dev-cleanup: report what you could delete to free disk space from Xcode build output.
+
+  dev-cleanup [--dry-run] [--only CATEGORY[,CATEGORY...]] [--json | --log FILE]
+  dev-cleanup delete PATH [--dry-run | --apply]
+
+The report never deletes anything. For each item that Satellites made, that
+is idle and that nothing uses, it prints a "would-delete" line, and below it
+the exact command that deletes the item by hand. Check the item, then run that
+command yourself if you agree. Automatic cleanup comes in a later version.
+--dry-run is accepted and changes nothing; --apply is refused (exit 2). --log
+appends the report to FILE instead of printing it (a log that dev-cleanup made
+moves to FILE.1 at 5 MB; it never replaces a FILE.1 that it did not make).
+
+--json prints one JSON object instead of the text, for agents:
+  {"version": 1, "free_gb": 83.2, "complete": true, "stopped": null, "items": [...]}
+One item for each line of the report, with: kind, path_or_udid, name,
+size_bytes (null when not measured), last_used (the newest change that the
+check saw, ISO 8601 in UTC, or null), reason, safe_to_delete, why_not and
+delete_command. kind is derived-data, results, instruments, test-clone,
+simulator, simulator-record (a record whose simulator is gone), worktree, or
+root and repo (a setting to look at). Only an item with a would-delete line,
+and the record of a simulator that is gone (not a protected one), is
+safe_to_delete; never an item whose command would refuse (a folder that
+cannot go to the Trash, a simulator whose name lacks JOB_SIM_PREFIX). Only those
+items get a delete_command, a list of arguments. Its first argument is the
+absolute path of this install's `satellites` command (SAT below), so it also
+works from a clone that is not in PATH:
+  [SAT, "cleanup", "delete", PATH, "--apply"]       for a folder
+  [SAT, "job-sim", "delete", UDID, "--apply"]       for a simulator
+Each such command runs all the checks again before it acts. Every other
+item has why_not, and its delete_command is null. "complete" is false when the
+time budget ran out; "stopped" holds the reason when the run stopped (exit 20).
+
+delete moves one folder that the report lists with a would-delete line to your
+Trash (~/.Trash), and nothing else. It runs the same checks again for that one
+PATH (its root, its markers, what it holds, idle, in use). It accepts PATH only
+exactly as the report prints it. Without --apply it is a dry run. The move is
+one rename on the same disk, to a new name in the Trash ("<name> <date>
+<time>"); it prints that name, and the command that puts the folder back
+(that command refuses, and moves nothing, while something is at the old path
+again: it never puts the folder inside a new one). If
+the Trash is missing, or on another disk than the folder, it refuses (exit 1)
+and moves nothing. The space comes free when you empty the Trash. A simulator
+is deleted only with `satellites job-sim delete <UDID> --apply` (simctl
+delete, after the same checks as the report).
+
+The rule: only what Satellites created, or what you listed for it, gets a
+"would-delete" line. Everything else is reported ("report" lines) for a
+person to decide.
+
+Categories:
+  derived-data  would-delete: folders in your build-folder roots, idle
+                CLEANUP_SHARED_DERIVED_IDLE_HOURS (72). A root counts when
+                `satellites setup` or test-change created it (DERIVED_DATA_ROOT,
+                default ~/.derived, with a .satellites-root file inside) or when
+                you list it in CLEANUP_DERIVED_ROOTS. Xcode's own DerivedData
+                folder is reported only, unless you list it there (then idle
+                CLEANUP_DERIVED_IDLE_HOURS, 24).
+  test-results  would-delete: test-change run folders that test-change marked
+                complete, idle CLEANUP_RESULTS_IDLE_DAYS (3). Report only:
+                .xcresult bundles (up to 3 levels deep) in CLEANUP_RESULT_ROOTS.
+  simulators    would-delete: simulators that job-sim recorded when it created
+                them (by UDID, with the recorded name), Shutdown, idle
+                CLEANUP_SIM_IDLE_DAYS (2), whose job no longer runs. The command
+                is `satellites job-sim delete <UDID> --apply`, which checks all
+                of that again. Report only: simulators with the JOB_SIM_PREFIX
+                name but no record, and leftovers of a killed job that are still
+                booted (`satellites job-sim reap` lists those).
+  test-clones   report only: simulator clones that parallel test runs leave in
+                ~/Library/Developer/XCTestDevices.
+  instruments   report only: raw Instruments recordings (instruments*.ktrace)
+                in the user temp folder.
+  worktrees     report only: linked git worktrees of the repos in CLEANUP_REPOS
+                that are idle CLEANUP_WORKTREE_IDLE_DAYS (14).
+
+The checks behind every would-delete line:
+  - Roots must be absolute folders (a relative setting stops the run: exit
+    64). Never your home folder or a folder above it, never a broad folder
+    (Library, Documents, Desktop, Downloads, Developer, ...; compared by file
+    identity, so another letter case does not get past it), never a git
+    checkout. A root's name is taken literally, never as a pattern.
+  - Only direct children of the roots. Real folders only: no symlinks, nothing
+    on another disk than the root. Each item, and each test-change-runs
+    folder, must be inside its root by its real path: a symlink is never
+    followed.
+  - A build folder must be Xcode DerivedData: an "info.plist" with a
+    WorkspacePath, or "Build/Intermediates.noindex" (exact letter case), and no
+    source code at its top (.git, Package.swift, an Xcode project), also when
+    its name is one of Xcode's cache folders. Never an Xcode archive: a folder
+    named *.xcarchive or Archives, or one that holds an .xcarchive.
+  - What it holds: an item that holds a git repository (.git) anywhere
+    inside, Swift package checkouts (SourcePackages/checkouts, which can hold
+    local edits), or a symlink that resolves outside the item, is reported
+    only ("report" line, never safe_to_delete): a person decides.
+  - Idle: no file inside changed during the idle time (not only the folder date).
+  - In use: a process has a file open inside it (lsof), or a process command
+    line names it (ps), read after the walk, in any letter case. An item in
+    use is kept. If ps or lsof fails, the run stops (exit 20) and suggests
+    nothing more. For `delete`, the command line of dev-cleanup itself and of
+    the processes that started it (a shell, a wrapper) do not count: they name
+    the folder only to ask for the delete.
+  - Simulators: also no registered process group of their job may still run.
+  - One time budget for the whole run: about CLEANUP_BUDGET_SECS (900)
+    seconds. The step that runs when it ends (one folder walk, one lsof, one
+    git call) can take up to two more minutes.
+
+Exit codes: 0 done; 1 delete refused or failed (nothing was moved);
+2 usage (also for --apply without delete); 20 stopped (see the last line);
+64 bad settings.
+"""
+
+from __future__ import annotations
+
+import datetime
+import glob
+import json
+import os
+import plistlib
+import shlex
+import stat
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, "lib"))
+import satlib  # noqa: E402
+
+satlib.load_config()
+ENV = os.environ.get
+HOME = os.path.realpath(os.path.expanduser("~"))
+DEV = os.path.join(HOME, "Library", "Developer")
+XCODE_DD = os.path.join(DEV, "Xcode", "DerivedData")
+UUID_RE = satlib.UUID_RE
+CATEGORIES = ["derived-data", "test-results", "instruments", "test-clones", "simulators", "worktrees"]
+KIND = {"derived-data": "derived-data", "test-results": "results", "instruments": "instruments",
+        "test-clones": "test-clone", "simulators": "simulator", "worktrees": "worktree"}
+HOUR = 3600
+ROOT_MARK = ".satellites-root"
+RUN_MARK = ".satellites-run"
+XCODE_CACHES = {"ModuleCache.noindex", "SDKStatCaches.noindex", "SymbolCache.noindex", "CompilationCache.noindex"}
+SAT = satlib.satellites_command()
+SAT_SHOWN = shlex.quote(SAT)  # in a printed command: the path may hold spaces
+NOT_LISTED = "not created by satellites setup and not in CLEANUP_DERIVED_ROOTS, so never deleted"
+NOT_LISTED_PATH = ("the report does not list it. dev-cleanup delete takes only a folder with a would-delete line, "
+                   f"exactly as the report prints it; a simulator: {SAT_SHOWN} job-sim delete <UDID> --apply")
+
+
+class Stop(Exception):
+    """Stop the whole run: nothing more may be suggested."""
+
+
+class Budget(Exception):
+    """The time budget is spent: end the run normally."""
+
+
+identity = satlib.identity
+
+
+def iso(seconds):
+    """A file time as ISO 8601 in UTC, or None."""
+    if seconds is None:
+        return None
+    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).isoformat(timespec="seconds") \
+        .replace("+00:00", "Z")
+
+
+def is_archive(name):
+    return name.lower().endswith(".xcarchive") or name.lower() == "archives"
+
+
+def derived_markers(path):
+    """None when the folder is Xcode DerivedData (exact names), else why it is left alone."""
+    name = os.path.basename(path)
+    if is_archive(name):
+        return "an Xcode archive folder; never deleted"
+    names = set(os.listdir(path))
+    lower = {n.lower() for n in names}
+    if lower & {".git", "package.swift"} or any(n.endswith((".xcodeproj", ".xcworkspace")) for n in lower):
+        return "holds source code (.git, Package.swift or an Xcode project); never deleted"
+    if name in XCODE_CACHES:
+        return None
+    if "info.plist" in names:
+        try:
+            with open(os.path.join(path, "info.plist"), "rb") as f:
+                if isinstance(plistlib.load(f).get("WorkspacePath"), str):
+                    return None
+        except (OSError, ValueError, AttributeError, plistlib.InvalidFileException):
+            pass
+    if "Build" in names and "Intermediates.noindex" in os.listdir(os.path.join(path, "Build")):
+        return None
+    return "not Xcode DerivedData (no info.plist with WorkspacePath, no Build/Intermediates.noindex)"
+
+
+HELD = "; a person decides"  # the end of a reason that makes an item report-only
+
+
+def ownership(item):
+    """For the walk of a would-delete candidate: why an entry inside `item` makes it report-only."""
+    def inspect(folder, name, st):
+        rel = os.path.relpath(os.path.join(folder, name), item)
+        if name.lower() == ".git":
+            return f"holds a git repository ({rel}){HELD}"
+        if name.lower() == "checkouts" and os.path.basename(folder).lower() == "sourcepackages":
+            return f"holds Swift package checkouts ({rel}), which can hold local edits{HELD}"
+        if stat.S_ISLNK(st.st_mode):
+            target = os.path.realpath(os.path.join(folder, name))
+            if target != item and not target.startswith(item + os.sep):
+                return f"holds a symlink that resolves outside it ({rel}){HELD}"
+        if name.lower().endswith(".xcarchive") and stat.S_ISDIR(st.st_mode):
+            return "holds an Xcode archive; never deleted"
+        return None
+    return inspect
+
+
+def archives(folder, name, st):
+    """For the walk of a report-only item: an Xcode archive inside is never suggested."""
+    if name.lower().endswith(".xcarchive") and stat.S_ISDIR(st.st_mode):
+        return "holds an Xcode archive; never deleted"
+    return None
+
+
+def run_markers(path):
+    """None for a test-change run folder that test-change marked complete."""
+    mark = os.path.join(path, RUN_MARK)
+    if not os.path.isfile(mark) or os.path.islink(mark):
+        return "not marked as a test-change run"
+    with open(mark, encoding="utf-8", errors="replace") as f:
+        first = f.readline().strip()
+    return None if first == "complete" else "a test-change run that did not finish (it may still run)"
+
+
+def result_markers(path):
+    return None if os.path.isfile(os.path.join(path, "Info.plist")) else "not a result bundle (no Info.plist)"
+
+
+def job_runs(rec):
+    """Why the job of a recorded simulator may still run (its job-sim, or a registered process group
+    of its job), or None. The same rule as `job-sim delete`."""
+    if satlib.owner_alive(rec):
+        return "its job still runs"
+    job = rec.get("job", "")
+    if not satlib.JOB_RE.match(job):
+        return None
+    try:
+        left = satlib.live_job_groups(job)
+    except OSError:
+        return "its job's processes cannot be checked (the process list or the group records cannot be read)"
+    return f"processes of its job still run (process groups {', '.join(map(str, left))})" if left else None
+
+
+class Reporter:
+    def __init__(self, collect=False, sizes=True, asked=False):
+        self.suggested = 0
+        self.items = [] if collect else None  # collect: the items for --json and delete, nothing printed
+        self.sizes = sizes
+        self.asked = asked  # dev-cleanup delete: its own command line (and its parents') names the path
+        self.last_change = None
+        self.deadline = time.monotonic() + satlib.number("CLEANUP_BUDGET_SECS", 900, minimum=1)
+        self.inuse = None
+        self.never = satlib.never_ids()  # the home folder, every folder above it, the broad folders
+
+    def left(self, cap):
+        """Seconds for the next subprocess: at most cap, at least 5."""
+        return max(5.0, min(cap, self.deadline - time.monotonic()))
+
+    def check_budget(self):
+        if time.monotonic() > self.deadline:
+            raise Budget()
+
+    # ---- what runs right now ----
+    def scan(self):
+        """One listing of every open file and every command line. Fails closed."""
+        try:
+            self.inuse = satlib.InUse(asked=self.asked)
+        except satlib.ScanFailed as e:
+            raise Stop(str(e))
+
+    def in_use(self, paths, udid=None):
+        return self.inuse.uses(paths, udid)
+
+    # ---- facts about one item ----
+    def busy(self, path, seconds, max_depth=99, owned=False, folder=True):
+        """None when nothing inside changed for `seconds` and it holds no Xcode archive, else why not.
+        owned (a would-delete candidate): also why not when it holds a git repository, Swift package
+        checkouts or a symlink that resolves outside it (such a reason ends with HELD). folder=False
+        (a simulator's folder): only the idle check, the same one that `job-sim delete` runs. Never
+        follows symlinks or leaves the disk. last_change: the newest change that it saw."""
+        self.last_change = None
+        inspect = None if not folder else ownership(os.path.realpath(path)) if owned else archives
+        why, self.last_change = satlib.quiet_since(path, seconds, max_depth, tick=self.check_budget, inspect=inspect)
+        return why
+
+    def size(self, path):
+        """Bytes (du), -1 when du fails, None when sizes are off."""
+        if not self.sizes:
+            return None
+        try:
+            out = subprocess.run(["/usr/bin/du", "-skx", path], capture_output=True, text=True,
+                                 timeout=self.left(120)).stdout
+            return int(out.split()[0]) * 1024
+        except (subprocess.SubprocessError, OSError, ValueError, IndexError):
+            return -1
+
+    def emit(self, action, cat, label, why, size=None, *, key, name, what, seen="", why_not=None,
+             command=None, hand=None, last_used=None, kind=None):
+        """One line of the report: the text line (with the by-hand command under a would-delete line),
+        or, when collecting, one item. Only an item with a command is safe to delete; the command
+        checks everything again."""
+        if hand:
+            self.suggested += 1
+        if self.items is None:
+            shown = "" if size is None else "?GB" if size < 0 else f"{size / 1073741824:.1f}GB"
+            print(f"{action:12} {cat:12} {shown:>8} {label} ({why})", flush=True)
+            if hand:
+                print(f"{'':12} {'':12} {'':>8} by hand: {hand}", flush=True)
+            return
+        self.items.append({
+            "kind": kind or KIND[cat], "path_or_udid": key, "name": name,
+            "size_bytes": size if size is not None and size >= 0 else None, "last_used": iso(last_used),
+            "reason": what + (f"; {seen}" if seen else ""), "safe_to_delete": command is not None,
+            "why_not": None if command else (why_not or why), "delete_command": command})
+
+    def safe_root(self, cat, root):
+        """The real path of a root whose children may get would-delete lines, or None."""
+        if not root or not os.path.isdir(root):
+            return None
+        real = os.path.realpath(root)
+        facts = dict(key=real, name=os.path.basename(real), what=f"a folder that the {cat} check looks in", kind="root")
+        try:
+            if identity(real) in self.never:
+                self.emit("refused", cat, real, "your home folder, a folder above it, or a broad folder", **facts)
+                return None
+        except OSError:
+            return None
+        if os.path.lexists(os.path.join(real, ".git")):
+            self.emit("refused", cat, real, "a git checkout", **facts)
+            return None
+        return real
+
+    def folder_children(self, cat, root, idle_s, pattern="*", depth=1, is_file=False, markers=None,
+                        report_only=None, what="", only=None, inside=None):
+        """Report idle, unused direct children (or matches up to `depth` levels) of root: with a
+        would-delete line and its command, or with report_only: a report line. `what` says what the
+        items are (for --json). With `only`, look at that one path and skip every other one. With
+        `inside` (a real path), root must lie inside that registered root by its real path."""
+        raw = root
+        root = self.safe_root(cat, root)
+        if root is None:
+            return
+        if inside is not None and not root.startswith(inside + os.sep):
+            self.emit("keep", cat, raw, f"its real path {root} is outside the root {inside}; a symlink is never followed",
+                      key=raw, name=os.path.basename(raw), what=f"a folder that the {cat} check looks in", kind="root")
+            return
+        root_dev = os.lstat(root).st_dev
+        idle = []
+        hours = f"idle {idle_s / HOUR:.0f}h"
+        for depth_n in range(1, depth + 1):
+            # glob.escape: a root such as "dd [x]" is a name, not a pattern that matches "dd x".
+            for path in sorted(glob.glob(os.path.join(glob.escape(root), *(["*"] * (depth_n - 1)), pattern))):
+                if only is not None and path != only:
+                    continue
+                self.check_budget()
+                self.last_change = None
+                facts = dict(key=path, name=os.path.basename(path), what=what)
+                try:
+                    st = os.lstat(path)
+                    real_ok = os.path.realpath(path) == path and not stat.S_ISLNK(st.st_mode)
+                    kind_ok = stat.S_ISREG(st.st_mode) if is_file else stat.S_ISDIR(st.st_mode)
+                    if not (real_ok and kind_ok and path.startswith(root + os.sep)):
+                        continue
+                    if st.st_dev != root_dev:
+                        self.emit("keep", cat, path, "on another disk", **facts)
+                        continue
+                    not_ours = markers(path) if markers else None
+                    # A report needs no full walk: two levels are enough to see recent use.
+                    why = not_ours or self.busy(path, idle_s, max_depth=2 if report_only else 99,
+                                                owned=not report_only)
+                    if why:
+                        self.emit("report" if why.endswith(HELD) else "keep", cat, path, why,
+                                  last_used=self.last_change, **facts)
+                    else:
+                        idle.append((path, self.last_change))
+                except OSError as e:
+                    self.emit("keep", cat, path, f"cannot read: {e.strerror}", **facts)
+        if not idle:
+            return
+        self.scan()  # after the walk, so that the listing is as fresh as it can be
+        for path, last in idle:
+            facts = dict(key=path, name=os.path.basename(path), what=what, last_used=last)
+            aliases = {path, os.path.join(raw, os.path.relpath(path, root))}
+            if self.in_use(aliases):
+                self.emit("keep", cat, path, "in use", seen=hours, **facts)
+            elif report_only:
+                self.emit("report", cat, path, f"{hours}; {report_only}", self.size(path),
+                          seen=f"{hours}, not in use", why_not=report_only, **facts)
+            else:
+                why = f"{hours}, not in use"
+                try:
+                    satlib.trash_for(path)  # `cleanup delete` refuses what cannot go to the Trash
+                except satlib.TrashError as e:
+                    self.emit("keep", cat, path, f"{e}; cleanup delete moves a folder only to the Trash",
+                              seen=why, **facts)
+                    continue
+                command = [SAT, "cleanup", "delete", path, "--apply"]
+                self.emit("would-delete", cat, path, why, self.size(path), seen=why,
+                          hand=" ".join(shlex.quote(a) for a in command), command=command, **facts)
+
+    # ---- simulators ----
+    def sim_list(self, testing=False):
+        args = ["xcrun", "simctl"] + (["--set", "testing"] if testing else []) + ["list", "--json", "devices"]
+        try:
+            r = subprocess.run(args, capture_output=True, text=True, timeout=self.left(120))
+            data = json.loads(r.stdout) if r.returncode == 0 else None
+        except (subprocess.SubprocessError, OSError, ValueError):
+            data = None
+        if data is None:
+            raise Stop("simctl list failed")
+        return {d["udid"].upper(): d for devs in data["devices"].values() for d in devs}
+
+    def clones(self, idle_s):
+        """Report only: parallel-test clones are made by Xcode, not by Satellites."""
+        folder = os.path.join(DEV, "XCTestDevices")
+        for udid, dev in sorted(self.sim_list(testing=True).items()):
+            self.check_budget()
+            path = os.path.join(folder, udid)
+            if udid in PROTECTED or not UUID_RE.match(udid) or dev.get("state") != "Shutdown":
+                continue
+            try:
+                self.last_change = None
+                why = self.busy(path, idle_s, max_depth=8, folder=False) if os.path.isdir(path) else "no folder"
+            except OSError as e:
+                why = f"cannot read: {e.strerror}"
+            if not why:
+                hours = f"Shutdown, idle {idle_s / HOUR:.0f}h"
+                self.emit("report", "test-clones", f"{dev.get('name')} {udid}",
+                          f"{hours}; made by Xcode, not by Satellites. By hand, "
+                          f"after a check: xcrun simctl --set testing delete {udid}", self.size(path),
+                          key=udid, name=dev.get("name"), what="a parallel-test clone in XCTestDevices",
+                          seen=hours, why_not="made by Xcode, not by Satellites, so never deleted by Satellites",
+                          last_used=self.last_change)
+
+    def sims(self, idle_s):
+        cat = "simulators"
+        prefix = satlib.job_prefix()
+        recs = satlib.sim_records()
+        devs = self.sim_list()
+        for udid, dev in sorted(devs.items()):
+            if udid not in recs and udid not in PROTECTED and dev.get("name", "").startswith(prefix):
+                self.emit("report", cat, f"{dev.get('name')} {udid}",
+                          "has the job-sim prefix but no job-sim record; never deleted by Satellites",
+                          key=udid, name=dev.get("name"), what="a simulator with the job-sim name prefix")
+        for udid in sorted(set(recs) - set(devs)):
+            # The command only removes the record; job-sim delete checks the job again.
+            facts = dict(key=udid, name=recs[udid]["name"], kind="simulator-record",
+                         what="the job-sim record of a simulator that is gone; the command removes the record only")
+            if udid in PROTECTED:  # job-sim delete refuses a protected UDID, also when the simulator is gone
+                self.emit("keep", cat, f"{recs[udid]['name']} {udid}", "protected", **facts)
+                continue
+            running = job_runs(recs[udid])
+            command = [SAT, "job-sim", "delete", udid, "--apply"]
+            self.emit("forget", cat, f"{recs[udid]['name']} {udid}", "recorded, but the simulator is gone; "
+                      f"remove the record with: {' '.join(shlex.quote(a) for a in command)}",
+                      why_not=running, command=None if running else command, **facts)
+        idle = []
+        folder = os.path.join(DEV, "CoreSimulator", "Devices")
+        what = "a simulator that job-sim created and recorded"
+        for udid, rec in sorted(recs.items()):
+            dev = devs.get(udid)
+            if dev is None:
+                continue
+            self.check_budget()
+            label = f"{dev.get('name')} {udid}"
+            path = os.path.join(folder, udid)
+            facts = dict(key=udid, name=dev.get("name"), what=what)
+            if udid in PROTECTED:
+                self.emit("keep", cat, label, "protected", **facts)
+            elif dev.get("name") != rec["name"]:
+                self.emit("keep", cat, label, f"its name is no longer the recorded '{rec['name']}'", **facts)
+            elif not dev.get("name", "").startswith(prefix):
+                self.emit("keep", cat, label, f"its name does not start with JOB_SIM_PREFIX '{prefix}' "
+                          "(job-sim delete refuses it)", **facts)
+            elif (runs := job_runs(rec)):
+                self.emit("keep", cat, label, runs if satlib.owner_alive(rec) else f"{runs}; see: {SAT_SHOWN} job-sim reap",
+                          **facts)
+            elif dev.get("state") != "Shutdown":
+                if rec.get("owner_pid"):
+                    self.emit("attention", cat, label, f"{dev.get('state')}, left by a job-sim run that was "
+                              f"killed; see: {SAT_SHOWN} job-sim reap", **facts)
+                else:
+                    self.emit("keep", cat, label, dev.get("state", "unknown state"), **facts)
+            else:
+                try:
+                    self.last_change = None
+                    busy = self.busy(path, idle_s, max_depth=8, folder=False) \
+                        if os.path.isdir(path) and not os.path.islink(path) else "no device folder"
+                except OSError as e:
+                    busy = f"cannot read: {e.strerror}"
+                if busy:
+                    self.emit("keep", cat, label, busy, last_used=self.last_change, **facts)
+                else:
+                    idle.append((udid, label, path, dev.get("name"), self.last_change))
+        if not idle:
+            return
+        self.scan()
+        for udid, label, path, name, last in idle:
+            facts = dict(key=udid, name=name, what=what, last_used=last)
+            if self.in_use([path], udid):
+                self.emit("keep", cat, label, "in use", **facts)
+            else:
+                why = f"recorded by job-sim, Shutdown, idle {idle_s / HOUR:.0f}h"
+                command = [SAT, "job-sim", "delete", udid, "--apply"]
+                self.emit("would-delete", cat, label, why, self.size(path), seen=why,
+                          hand=" ".join(shlex.quote(a) for a in command), command=command, **facts)
+
+    # ---- worktrees (report only) ----
+    def git(self, where, *args):
+        """stdout of one git call, without optional locks, with a time limit. None on failure."""
+        try:
+            r = subprocess.run(["git", "--no-optional-locks", "-C", where, *args], capture_output=True, text=True,
+                               timeout=self.left(60))
+        except (subprocess.SubprocessError, OSError):
+            return None
+        return r.stdout if r.returncode == 0 else None
+
+    def worktrees(self, idle_days):
+        what = "a linked worktree of a repo in CLEANUP_REPOS"
+        for repo in satlib.path_list("CLEANUP_REPOS"):
+            self.check_budget()
+            out = self.git(repo, "worktree", "list", "--porcelain")
+            if out is None:
+                self.emit("attention", "worktrees", repo, "not a git repository, or git timed out",
+                          key=repo, name=os.path.basename(repo), what="a repo in CLEANUP_REPOS", kind="repo")
+                continue
+            entries = [dict(line.split(" ", 1) if " " in line else (line, "") for line in block.splitlines())
+                       for block in out.strip().split("\n\n") if block.strip()]
+            for e in entries[1:]:  # the first entry is the main worktree
+                self.check_budget()
+                wt = e.get("worktree", "")
+                facts = dict(key=wt, name=os.path.basename(wt), what=what)
+                gitdir = (self.git(wt, "rev-parse", "--git-dir") or "").strip()
+                if not gitdir:
+                    self.emit("attention", "worktrees", wt, "not a usable worktree (run git worktree prune?)", **facts)
+                    continue
+                gitdir = os.path.join(wt, gitdir)
+                st = self.git(wt, "status", "--porcelain", "--ignored")
+                if st is None:
+                    self.emit("attention", "worktrees", wt, "git status failed or timed out", **facts)
+                    continue
+                changed = [line[3:].split(" -> ")[-1].strip('"') for line in st.splitlines() if not line.startswith("!!")]
+                ignored = sum(1 for line in st.splitlines() if line.startswith("!!"))
+                # Last use: git activity (index, HEAD) and the dates of the changed files.
+                candidates = [wt, os.path.join(gitdir, "index"), os.path.join(gitdir, "HEAD")]
+                candidates += [os.path.join(wt, p) for p in changed]
+                stamps = [os.lstat(p).st_mtime for p in candidates if os.path.lexists(p)]
+                days = (time.time() - max(stamps)) / 86400 if stamps else 0
+                if days < idle_days:
+                    continue
+                unpushed = (self.git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes") or "?").strip()
+                why = (f"idle {days:.0f} days, branch {e.get('branch', 'detached').replace('refs/heads/', '')}, "
+                       f"{len(changed)} changed, {unpushed} unpushed commits, {ignored} ignored files or folders"
+                       f"{', locked' if 'locked' in e else ''}")
+                self.emit("old", "worktrees", wt, why, self.size(wt), seen=why,
+                          why_not="a worktree can hold work that exists nowhere else; a person decides",
+                          last_used=max(stamps) if stamps else None, **facts)
+
+
+def open_log(path):
+    f = satlib.log_open(satlib.tilde(path), 5_000_000)
+    sys.stdout = sys.stderr = f
+    print(f"=== {time.strftime('%Y-%m-%d %H:%M:%S')}")
+
+
+def derived_roots(idle):
+    """[(root, idle seconds, owned)]: owned roots may be cleaned, the others are only reported."""
+    listed = satlib.path_list("CLEANUP_DERIVED_ROOTS")
+    shared = satlib.path_setting("DERIVED_DATA_ROOT", "~/.derived")
+    listed_ids = set()
+    for r in listed:
+        try:
+            listed_ids.add(identity(r))
+        except OSError:
+            pass
+
+    def owned(r):
+        try:
+            return identity(r) in listed_ids or os.path.isfile(os.path.join(r, ROOT_MARK))
+        except OSError:
+            return False
+
+    shared_s = idle["CLEANUP_SHARED_DERIVED_IDLE_HOURS"] * HOUR
+    xcode_s = idle["CLEANUP_DERIVED_IDLE_HOURS"] * HOUR
+    out, seen = [], set()
+    for r in [shared] + listed + [XCODE_DD]:
+        try:
+            key = identity(r)
+        except OSError:
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        same_as_xcode = os.path.isdir(XCODE_DD) and os.path.samefile(r, XCODE_DD)
+        out.append((r, xcode_s if same_as_xcode else shared_s, owned(r)))
+    return out
+
+
+def settings():
+    """Read and check every setting before anything runs (a bad one: exit 64). -> the idle times."""
+    satlib.refuse_root()
+    global PROTECTED
+    PROTECTED = satlib.protected_sims()
+    satlib.job_prefix()
+    idle = {k: satlib.number(k, d, minimum=0.01) for k, d in (
+        ("CLEANUP_DERIVED_IDLE_HOURS", 24), ("CLEANUP_SHARED_DERIVED_IDLE_HOURS", 72), ("CLEANUP_RESULTS_IDLE_DAYS", 3),
+        ("CLEANUP_CLONE_IDLE_HOURS", 6), ("CLEANUP_SIM_IDLE_DAYS", 2), ("CLEANUP_WORKTREE_IDLE_DAYS", 14))}
+    # Check every path setting before anything runs: a relative one stops the run (exit 64).
+    satlib.path_list("CLEANUP_RESULT_ROOTS")
+    satlib.path_list("CLEANUP_REPOS")
+    return idle
+
+
+def derived(c, roots, only=None):
+    for r, secs, owned in roots:
+        what = ("a folder in a build-folder root that Satellites made or that you listed" if owned
+                else "a folder in a build-folder root that Satellites did not make")
+        c.folder_children("derived-data", r, secs, markers=derived_markers, report_only=None if owned else NOT_LISTED,
+                          what=what, only=only)
+
+
+def results(c, roots, secs, only=None):
+    for r, _, _ in roots:
+        base = c.safe_root("test-results", r)
+        if base is None:
+            continue
+        # Only <root>/<real folder>/test-change-runs: never through a symlink, never outside the root.
+        for runs in sorted(glob.glob(os.path.join(glob.escape(base), "*", "test-change-runs"))):
+            if os.path.islink(os.path.dirname(runs)) or os.path.islink(runs):
+                c.emit("keep", "test-results", runs, "reached through a symlink; never followed", key=runs,
+                       name=os.path.basename(runs), what="a test-change-runs folder", kind="root")
+                continue
+            c.folder_children("test-results", runs, secs, pattern="run-*", markers=run_markers,
+                              what="a folder in a test-change-runs folder", only=only, inside=base)
+    for r in satlib.path_list("CLEANUP_RESULT_ROOTS"):
+        c.folder_children("test-results", r, secs, pattern="*.xcresult", depth=3, markers=result_markers,
+                          report_only="not made by test-change, so never deleted",
+                          what="a result bundle in CLEANUP_RESULT_ROOTS", only=only)
+
+
+def delete(path, apply):
+    """dev-cleanup delete: move one folder that the report lists with a would-delete line to the
+    Trash. It runs the report's own checks again, for that one path, and moves it only if every one
+    of them passes."""
+    def refuse(why):
+        print(f"dev-cleanup: refusing {path}: {why}. Nothing was moved or deleted.", file=sys.stderr)
+        return 1
+
+    idle = settings()
+    if not os.path.isabs(path) or os.path.realpath(path) != path:
+        return refuse("give the absolute path exactly as the report prints it (no symlink, no trailing /)")
+    try:
+        before = os.lstat(path)
+    except OSError as e:
+        return refuse(f"cannot read it ({e.strerror})")
+    c = Reporter(collect=True, sizes=not apply, asked=True)  # no du between the in-use check and the delete
+    roots = derived_roots(idle)
+    try:
+        derived(c, roots, only=path)
+        results(c, roots, idle["CLEANUP_RESULTS_IDLE_DAYS"] * 24 * HOUR, only=path)
+    except Stop as e:
+        return refuse(f"the in-use check failed ({e})")
+    except Budget:
+        return refuse("the time budget ran out before the checks ended")
+    mine = [i for i in c.items if i["path_or_udid"] == path]
+    no = [i["why_not"] for i in mine if not i["safe_to_delete"]]
+    if no or not mine:
+        return refuse(no[0] if no else NOT_LISTED_PATH)
+    try:
+        now = os.lstat(path)
+        broad = identity(path) in c.never
+    except OSError as e:
+        return refuse(f"cannot read it ({e.strerror})")
+    if broad:
+        return refuse("your home folder, a folder above it, or a broad folder")
+    if (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino) or not stat.S_ISDIR(now.st_mode):
+        return refuse("it changed during the checks")
+    if not apply:
+        size = mine[0]["size_bytes"]
+        shown = "" if size is None else f", {size / 1073741824:.1f}GB"
+        try:
+            satlib.trash_folder()
+        except satlib.TrashError as e:
+            return refuse(str(e))
+        print(f"would move {path} to the Trash ({mine[0]['reason']}{shown}). Run again with --apply to move it.")
+        return 0
+    try:
+        dest = satlib.move_to_trash(path)
+    except satlib.TrashError as e:
+        return refuse(str(e))
+    except OSError as e:
+        return refuse(f"the move to the Trash failed ({e.strerror})")
+    back, note = shlex.quote(path), shlex.quote(f"not put back: {path} exists again; move it aside first")
+    print(f"moved {path} to the Trash: {dest}")
+    # A plain mv into a path that exists again (a build made it anew) would put the folder inside it.
+    print(f"To put it back: if [ -e {back} ] || [ -L {back} ]; then echo {note} >&2; false; "
+          f"else mv {shlex.quote(dest)} {back}; fi")
+    print("That command refuses, and moves nothing, while something is at the old path again (a build may "
+          "make it anew): move that aside first.")
+    print("The space comes free when you empty the Trash.")
+    return 0
+
+
+def main(argv):
+    if argv[:1] == ["delete"]:
+        rest = argv[1:]
+        if len(rest) in (1, 2) and set(rest[1:]) <= {"--dry-run", "--apply"} and not rest[0].startswith("-"):
+            return delete(rest[0], "--apply" in rest)
+        print(__doc__, file=sys.stderr)
+        return 2
+    only, args, log, as_json = list(CATEGORIES), list(argv), None, False
+    while args:
+        a = args.pop(0)
+        if a == "--apply":
+            print("dev-cleanup: the report has no --apply; it deletes nothing. Move one folder that it lists to "
+                  f"the Trash with: {SAT_SHOWN} cleanup delete PATH --apply (it checks the folder again). Automatic "
+                  "cleanup comes in a later version.", file=sys.stderr)
+            return 2
+        elif a == "--dry-run":
+            pass
+        elif a == "--json":
+            as_json = True
+        elif a == "--only" and args:
+            only = args.pop(0).split(",")
+        elif a == "--log" and args:
+            log = args.pop(0)
+        elif a in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        else:
+            print(__doc__, file=sys.stderr)
+            return 2
+    if not set(only) <= set(CATEGORIES):
+        print(__doc__, file=sys.stderr)
+        return 2
+    if as_json and log:
+        print("dev-cleanup: --json prints to stdout; it does not go with --log", file=sys.stderr)
+        return 2
+    idle = settings()
+    if log:
+        open_log(log)
+    c = Reporter(collect=as_json)
+    roots = derived_roots(idle)
+    disk = os.statvfs(HOME)
+    free_gb = disk.f_bavail * disk.f_frsize / 1e9
+    if not as_json:
+        print(f"dev-cleanup: report only, nothing is deleted; {free_gb:.0f} GB free")
+    results_s = idle["CLEANUP_RESULTS_IDLE_DAYS"] * 24 * HOUR
+
+    def instruments():
+        tmp = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True,
+                             timeout=10).stdout.strip()
+        c.folder_children("instruments", tmp, HOUR, pattern="instruments*.ktrace", is_file=True,
+                          report_only="made by xctrace, so never deleted; delete it by hand",
+                          what="an Instruments recording in the user temp folder")
+
+    steps = {
+        "derived-data": lambda: derived(c, roots),
+        "test-results": lambda: results(c, roots, results_s),
+        "instruments": instruments,
+        "test-clones": lambda: c.clones(idle["CLEANUP_CLONE_IDLE_HOURS"] * HOUR),
+        "simulators": lambda: c.sims(idle["CLEANUP_SIM_IDLE_DAYS"] * 24 * HOUR),
+        "worktrees": lambda: c.worktrees(idle["CLEANUP_WORKTREE_IDLE_DAYS"]),
+    }
+    stopped, complete = None, True
+    try:
+        for cat in CATEGORIES:
+            if cat in only:
+                steps[cat]()
+    except Stop as e:
+        stopped, complete = str(e), False
+    except Budget:
+        complete = False
+    if as_json:
+        print(json.dumps({"version": 1, "free_gb": round(free_gb, 1), "complete": complete, "stopped": stopped,
+                          "items": c.items}, indent=2))
+        return 20 if stopped else 0
+    if stopped:
+        print(f"dev-cleanup: STOPPED: {stopped}")
+        return 20
+    if not complete:
+        print("dev-cleanup: the time budget is spent; the rest waits for the next run")
+    print(f"dev-cleanup: done; nothing was deleted. {c.suggested} item(s) could be deleted by hand, with the "
+          "command under each would-delete line (a folder goes to the Trash). Automatic cleanup comes in a later "
+          "version.")
+    return 0
+
+
+PROTECTED: set = set()
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

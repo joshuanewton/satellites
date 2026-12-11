@@ -1,0 +1,75 @@
+# Contributing
+
+Thank you for helping. Issues and pull requests are welcome.
+
+## What helps most
+
+- **Measurements.** A number from your own Mac (model, RAM, cores, Xcode
+  version, what ran, before and after) is worth more than an opinion. Use the
+  "Share a measurement" issue form.
+- **Fixes for the scripts**, with a test that fails without the fix.
+- **Corrections** where a page is wrong or out of date for a new macOS or Xcode.
+
+## Before you open a pull request
+
+Run the checks. Both must pass:
+
+```sh
+tests/lint.sh     # bash -n, zsh -n, Python 3.9 syntax, plutil; shellcheck if installed
+tests/run.sh      # the script tests, about three minutes; each test has its own time limits
+```
+
+On a macOS that has `timeout`, you can also bound the whole run:
+`timeout 600 tests/run.sh`. Run one `tests/run.sh` at a time: the in-use
+checks look at every process on the Mac. CI runs the same checks, plus
+shellcheck, on macOS.
+
+## Rules for scripts
+
+- Keep each script small and readable. One job per script. The `satellites`
+  command only picks a script; it holds no logic.
+- Shell scripts run on the stock `/bin/bash` (3.2). The `satellites` command is
+  zsh. Python scripts run on Python 3.9 or later, standard library only.
+- Settings come from environment variables or `~/.config/satellites/config`,
+  through `scripts/lib/config.sh` or `scripts/lib/satlib.py`. A bad value of a
+  safety setting stops the script (exit 64). It never switches a rule off.
+- **Satellites stops or deletes only what Satellites itself started, created
+  or recorded**, or what the user listed for it. Everything else is reported.
+  If a feature cannot be made safe that simply, make it report-only.
+- Anything that deletes must default to a dry run, must carry an ownership
+  record (a record file, a marker file, a manifest line), must check right
+  before the delete that the item is not in use, and must never touch a
+  protected simulator. A folder is never removed: it is moved to the user's
+  Trash (`satlib.move_to_trash`), so a wrong choice can be undone.
+- A process group is signalled only while it is proven to be the one that a
+  wrapper started (`satlib.end_groups` checks this right before each signal).
+  A wrapper reaps its command only after it has removed the registration.
+- Anything that stops processes must stop only process groups that a
+  Satellites wrapper registered. It must observe by default.
+- No network calls and no telemetry.
+- **Test with a fake `HOME`, stub commands and harmless processes only.** Never
+  test a deleting or stopping change on a Mac with real work on it. The stubs
+  are in `tests/stubs`; add a case to `tests/run.sh`.
+
+## Rules for pages
+
+- Start from an iOS developer's day: Xcode builds, simulators, test runs.
+- Plain, short sentences (in the style of ASD-STE100 Simplified Technical
+  English). One instruction per sentence. No hype.
+- Each page: the problem, what we do, the numbers, how to set it up, pitfalls.
+- Give numbers with their unit, what was measured, and on what (one app, one
+  Mac). Say when something is an estimate.
+- No personal data: no names, email addresses, home paths, host names,
+  simulator UDIDs, team IDs or bundle IDs from your own setup. Use `$HOME`,
+  `<UDID>` and `MyApp`. Remove them from logs before you paste logs in an issue.
+
+## Pull requests
+
+1. Fork the repository and make a branch.
+2. Make one change per pull request.
+3. Say what you changed, why, and how you tested it.
+4. Add a line to [CHANGELOG.md](CHANGELOG.md) under "Unreleased".
+
+By contributing you agree that your contribution is licensed under the MIT
+license of this project, and you agree to follow the
+[Code of Conduct](CODE_OF_CONDUCT.md).

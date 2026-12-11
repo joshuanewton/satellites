@@ -1,0 +1,1034 @@
+"""Shared code for the Satellites Python scripts. Standard library only, Python 3.9+.
+
+- load_config(): reads ~/.config/satellites/config as data (never runs it).
+- protected_sims(), job_prefix(), number(): validated settings. A bad value
+  stops the script (exit 64) instead of switching a safety rule off.
+- processes(), groups_footprint_mb(): process facts from libproc, without
+  spawning `top` or `ps` (one full sample costs a few milliseconds).
+- job_id(), register_group() and friends: the process groups that Satellites
+  wrappers started, each with the job it belongs to. memguard and the wrappers
+  stop only those groups, and only while the record proves that the group is
+  still the same one.
+- write_sim_record() and friends: the simulators that job-sim created. Only
+  recorded simulators are ever slimmed or deleted.
+- quiet_since(), InUse: the idle and in-use checks of dev-cleanup's report, also
+  used by `job-sim delete`.
+- move_to_trash(): every folder that Satellites deletes goes to the user's Trash.
+- broad_reason(), log_open(): folders that are never a root; logs that are
+  rotated only when Satellites made them.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import errno
+import math
+import os
+import plistlib
+import re
+import secrets
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+UUID_RE = re.compile(r"^[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}$")
+KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+HOME = os.path.expanduser("~")
+
+
+def tilde(value):
+    """A leading "~/" (or a lone "~") becomes the home folder."""
+    return HOME + value[1:] if value == "~" or value.startswith("~/") else value
+
+
+CONFIG = tilde(os.environ.get("SATELLITES_CONFIG") or os.path.join(HOME, ".config", "satellites", "config"))
+STATE = tilde(os.environ.get("SATELLITES_STATE_DIR") or os.path.join(HOME, ".cache", "satellites"))
+GROUPS_DIR = os.path.join(STATE, "groups")
+SIMS_DIR = os.path.join(STATE, "sims")
+JOB_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}(\.[A-Za-z0-9_-]{1,40}){0,15}$")
+DEVICES = os.path.join(HOME, "Library", "Developer", "CoreSimulator", "Devices")
+CLONES = os.path.join(HOME, "Library", "Developer", "XCTestDevices")
+HEAVY_SLOT_FD = 19
+
+
+def bad_setting(msg):
+    print(f"{os.path.basename(sys.argv[0])}: {msg}. Nothing was done.", file=sys.stderr)
+    raise SystemExit(64)
+
+
+def parse_value(value, whole=""):
+    """One config value: surrounding spaces, quotes and a trailing ' # comment' removed; "~/" expanded.
+    An unquoted value that is only a comment is empty. Raises ValueError for a quote that is not closed,
+    and (with whole, the key's name) for text after the closing quote that is not a ' # comment': that
+    text would be lost without a word."""
+    value = value.strip()
+    if value[:1] in ("'", '"'):
+        end = value.find(value[0], 1)
+        if end < 0:
+            raise ValueError("a quote is not closed (keep each value on one line)")
+        rest = value[end + 1:]
+        if whole and rest and not re.match(r"\s+#", rest):
+            raise ValueError(f"{whole} has text after its closing quote ({rest[:40]}), which would be lost; "
+                             "put the whole list inside one pair of quotes, or use no quotes")
+        return tilde(value[1:end])
+    if value.startswith("#"):
+        return ""
+    return tilde(re.split(r"\s#", value, maxsplit=1)[0].strip())
+
+
+# The PROTECTED_SIMS of the environment when this process started, before the config file joined it.
+_START_PROTECTED = os.environ.get("PROTECTED_SIMS", "")
+_config_seen = False
+
+
+def broken_link(path):
+    """The first symlink on the way to path (path itself, or a folder above it) that points to
+    nothing, or None."""
+    while True:
+        if os.path.islink(path) and not os.path.exists(path):
+            return path
+        up = os.path.dirname(path)
+        if up == path:
+            return None
+        path = up
+
+
+def read_config():
+    """[(key, value)] of the config file; [] when there is none. Raises ValueError when the file
+    exists but cannot be read, when it (or a folder above it) is a symlink that points to nothing
+    (that config may hold protections: keep everything), or when it holds a line that is not
+    KEY=value (a list pasted over several lines must not lose its other lines without a word)."""
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        broken = broken_link(CONFIG)
+        if broken:
+            raise ValueError(f"{broken} is a symlink to something that is not there, so the config cannot be read")
+        if _config_seen:
+            raise ValueError(f"{CONFIG} was there and is gone now")
+        return []
+    except (OSError, ValueError) as e:
+        raise ValueError(f"{CONFIG} cannot be read ({e})")
+    pairs = []
+    for n, line in enumerate(text.split("\n"), 1):
+        line = line.rstrip("\r").strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        key, sep, value = line.partition("=")
+        if not sep:
+            raise ValueError(f"line {n} of {CONFIG} is not KEY=value (keep each value on one line)")
+        key = key.strip()
+        if not KEY_RE.match(key):
+            continue
+        try:
+            # A protection must never be dropped: PROTECTED_SIMS="A","B" stops, it never means only A.
+            pairs.append((key, parse_value(value, whole=key if key == "PROTECTED_SIMS" else "")))
+        except ValueError as e:
+            raise ValueError(f"line {n} of {CONFIG}: {e}")
+    return pairs
+
+
+def load_config():
+    """Put KEY=value lines of the config file into os.environ. The environment wins,
+    except for PROTECTED_SIMS: the lists from both places are joined, so an empty
+    variable can never switch the protection off. A file that exists but cannot be
+    read, or a bad line, stops the script (exit 64)."""
+    global _config_seen
+    try:
+        pairs = read_config()
+    except ValueError as e:
+        bad_setting(str(e))
+    _config_seen = _config_seen or os.path.exists(CONFIG)
+    for key, value in pairs:
+        if key == "PROTECTED_SIMS":
+            os.environ[key] = ",".join(p for p in (os.environ.get(key, ""), value) if p)
+        else:
+            os.environ.setdefault(key, value)
+
+
+def path_setting(key, default=""):
+    """A path setting with "~/" expanded; "" when unset and no default. Relative: exit 64."""
+    value = tilde((os.environ.get(key) or default).strip())
+    if value and not os.path.isabs(value):
+        bad_setting(f"{key} must be an absolute path (or start with ~/), not '{value}'")
+    return value
+
+
+def path_list(key, default=""):
+    """A comma-separated list of path settings, each checked like path_setting."""
+    out = []
+    for item in (os.environ.get(key) or default).split(","):
+        item = tilde(item.strip())
+        if item and not os.path.isabs(item):
+            bad_setting(f"{key} entry '{item}' must be an absolute path (or start with ~/)")
+        if item:
+            out.append(item)
+    return out
+
+
+def parse_protected(value):
+    """The UDIDs of a PROTECTED_SIMS value, upper case: separated by commas and/or spaces, on one
+    line. Raises ValueError for a line break or for an entry that is not one whole UDID."""
+    if "\n" in value or "\r" in value:
+        raise ValueError("PROTECTED_SIMS holds a line break; give the UDIDs on one line, separated by commas")
+    found = set()
+    for item in re.split(r"[,\s]+", value.upper()):
+        if item and not UUID_RE.match(item):
+            raise ValueError(f"PROTECTED_SIMS holds '{item}', which is not one whole simulator UDID")
+        if item:
+            found.add(item)
+    return found
+
+
+def protected_sims():
+    """The protected UDIDs, upper case. A bad entry stops the script (exit 64)."""
+    try:
+        return parse_protected(os.environ.get("PROTECTED_SIMS", ""))
+    except ValueError as e:
+        bad_setting(f"{e} (fix {CONFIG} or the environment)")
+
+
+def current_protected():
+    """PROTECTED_SIMS read again now: the environment as this process got it, plus the config
+    file as it is now. Raises ValueError when the file cannot be read or holds a bad line or entry."""
+    values = [_START_PROTECTED] + [v for k, v in read_config() if k == "PROTECTED_SIMS"]
+    return parse_protected(",".join(v for v in values if v))
+
+
+def job_prefix():
+    prefix = os.environ.get("JOB_SIM_PREFIX", "job-sim-")
+    if not re.match(r"^[A-Za-z0-9._-]{3,30}$", prefix):
+        bad_setting(f"JOB_SIM_PREFIX '{prefix}' must be 3-30 letters, digits, '.', '_' or '-'")
+    return prefix
+
+
+def number(key, default, minimum=0.0, integer=False, allow_zero=False):
+    """A setting that must be a finite number above `minimum` (and not 0, unless allowed)."""
+    raw = os.environ.get(key, "")
+    text = raw.strip() or str(default)
+    try:
+        value = float(text)
+    except ValueError:
+        bad_setting(f"{key} must be a number, not '{raw}'")
+    if not math.isfinite(value) or value < minimum or (value == 0 and not allow_zero):
+        bad_setting(f"{key} must be a finite number above {minimum:g}, not '{raw}'")
+    if integer:
+        if value != int(value):
+            bad_setting(f"{key} must be a whole number, not '{raw}'")
+        return int(value)
+    return value
+
+
+def refuse_root():
+    if os.geteuid() == 0:
+        print(f"{os.path.basename(sys.argv[0])}: never run this as root", file=sys.stderr)
+        raise SystemExit(64)
+
+
+def satellites_command():
+    """The absolute path of the `satellites` command of this install (bin/satellites next to the
+    scripts folder), for the commands that Satellites prints: they work from a clone that is not
+    in PATH. "satellites" when there is no such file."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    cmd = os.path.join(root, "bin", "satellites")
+    return cmd if os.path.isfile(cmd) and os.access(cmd, os.X_OK) else "satellites"
+
+
+# ---------------------------------------------------------------- simulators
+
+def device_name(udid):
+    """(name, kind) of a simulator from its device.plist; kind is 'device', 'clone' or None."""
+    for base, kind in ((DEVICES, "device"), (CLONES, "clone")):
+        path = os.path.join(base, udid, "device.plist")
+        try:
+            with open(path, "rb") as f:
+                return str(plistlib.load(f).get("name", "")), kind
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            continue
+    return "", None
+
+
+# ---------------------------------------------------------------- processes
+
+class _BSDInfo(ctypes.Structure):
+    _fields_ = [("flags", ctypes.c_uint32), ("status", ctypes.c_uint32), ("xstatus", ctypes.c_uint32),
+                ("pid", ctypes.c_uint32), ("ppid", ctypes.c_uint32), ("uid", ctypes.c_uint32),
+                ("gid", ctypes.c_uint32), ("ruid", ctypes.c_uint32), ("rgid", ctypes.c_uint32),
+                ("svuid", ctypes.c_uint32), ("svgid", ctypes.c_uint32), ("rfu1", ctypes.c_uint32),
+                ("comm", ctypes.c_char * 16), ("name", ctypes.c_char * 32), ("nfiles", ctypes.c_uint32),
+                ("pgid", ctypes.c_uint32), ("pjobc", ctypes.c_uint32), ("tdev", ctypes.c_uint32),
+                ("tpgid", ctypes.c_uint32), ("nice", ctypes.c_int32), ("start_sec", ctypes.c_uint64),
+                ("start_usec", ctypes.c_uint64)]
+
+
+class _RusageV0(ctypes.Structure):
+    _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [(n, ctypes.c_uint64) for n in (
+        "user_time", "system_time", "pkg_idle_wkups", "interrupt_wkups", "pageins", "wired_size",
+        "resident_size", "phys_footprint", "proc_start_abstime", "proc_exit_abstime")]
+
+
+_PROC_PIDTBSDINFO = 3
+_SZOMB = 5
+_lib = None
+
+
+def _libproc():
+    global _lib
+    if _lib is None:
+        _lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    return _lib
+
+
+class Proc:
+    __slots__ = ("pid", "ppid", "pgid", "uid", "name", "start", "mb", "zombie")
+
+    def __init__(self, pid, ppid, pgid, uid, name, start, mb, zombie=False):
+        self.pid, self.ppid, self.pgid, self.uid, self.name, self.start, self.mb = pid, ppid, pgid, uid, name, start, mb
+        self.zombie = zombie
+
+    def __repr__(self):
+        return f"Proc({self.pid}, pgid {self.pgid}, {self.name}, {self.mb:.0f} MB)"
+
+
+def proc_info(pid):
+    """Proc for one pid (mb -1 when its memory cannot be read), or None when it is gone."""
+    lib = _libproc()
+    info = _BSDInfo()
+    if lib.proc_pidinfo(pid, _PROC_PIDTBSDINFO, ctypes.c_uint64(0), ctypes.byref(info),
+                        ctypes.sizeof(info)) != ctypes.sizeof(info):
+        return None
+    zombie = info.status == _SZOMB
+    ru = _RusageV0()
+    if zombie:
+        mb = 0.0  # a zombie holds no memory
+    elif lib.proc_pid_rusage(pid, 0, ctypes.byref(ru)) == 0:
+        mb = ru.phys_footprint / 1048576
+    elif ctypes.get_errno() == errno.ESRCH:
+        return None  # it ended between the two reads
+    else:
+        mb = -1.0
+    name = (info.name or info.comm).decode("utf-8", "replace")
+    return Proc(pid, info.ppid, info.pgid, info.uid, name, (info.start_sec, info.start_usec), mb, zombie)
+
+
+def processes(uid=None):
+    """Every process (of one uid, if given). Raises OSError when the list cannot be read."""
+    lib = _libproc()
+    n = lib.proc_listallpids(None, 0)
+    if n <= 0:
+        raise OSError("proc_listallpids failed")
+    buf = (ctypes.c_int * (n + 256))()
+    n = lib.proc_listallpids(buf, ctypes.sizeof(buf))
+    if n <= 0:
+        raise OSError("proc_listallpids failed")
+    out = []
+    for pid in buf[:n]:
+        p = proc_info(pid) if pid > 0 else None
+        if p is not None and (uid is None or p.uid == uid):
+            out.append(p)
+    return out
+
+
+def groups_footprint_mb(pgids, procs=None):
+    """Memory (physical footprint) of every process in these groups, in MB, from one
+    snapshot (taken now unless given). Raises OSError when the memory of a live
+    member cannot be read: a limit that cannot be checked must not read as 0."""
+    total = 0.0
+    for p in processes(os.getuid()) if procs is None else procs:
+        if p.pgid in pgids:
+            if p.mb < 0:
+                raise OSError(f"the memory of pid {p.pid} ({p.name}) cannot be read")
+            total += p.mb
+    return total
+
+
+def sysctl_int(name, default=0):
+    """An integer sysctl value (sysctlbyname, no subprocess), or `default` when it cannot be read."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    buf = ctypes.c_uint64(0)
+    size = ctypes.c_size_t(ctypes.sizeof(buf))
+    if libc.sysctlbyname(name.encode(), ctypes.byref(buf), ctypes.byref(size), None, ctypes.c_size_t(0)) != 0:
+        return default
+    return buf.value & (0xFFFFFFFF if size.value == 4 else 0xFFFFFFFFFFFFFFFF)
+
+
+class _Timeval(ctypes.Structure):
+    _fields_ = [("sec", ctypes.c_int64), ("usec", ctypes.c_int32)]
+
+
+def boot_time():
+    """When the Mac started (kern.boottime, whole seconds), or None when it cannot be read."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    tv = _Timeval()
+    size = ctypes.c_size_t(ctypes.sizeof(tv))
+    if libc.sysctlbyname(b"kern.boottime", ctypes.byref(tv), ctypes.byref(size), None, ctypes.c_size_t(0)) != 0:
+        return None
+    return int(tv.sec) or None
+
+
+def proc_args(pid):
+    """The argument list of a process (KERN_PROCARGS2), or None when it cannot be read.
+
+    The buffer holds argc, the executable path, NUL padding up to the next
+    8-byte boundary, the argc arguments, then the environment. Exactly argc
+    arguments are read from that boundary, so the environment is never read
+    and empty arguments (an empty argv[0] too) are kept. A layout that does not
+    match, or no arguments at all, gives None: callers must treat that as
+    unknown, never as "names nothing"."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    size = ctypes.c_size_t(0)
+    if libc.sysctl(mib, 3, None, ctypes.byref(size), None, ctypes.c_size_t(0)) != 0 or size.value < 4:
+        return None
+    buf = ctypes.create_string_buffer(size.value)
+    if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, ctypes.c_size_t(0)) != 0:
+        return None
+    raw = buf.raw[:size.value]
+    argc = int.from_bytes(raw[:4], sys.byteorder)
+    end = raw.find(b"\0", 4)  # the end of the executable path
+    if end < 0 or argc <= 0:
+        return None
+    start = 4 + ((end - 4 + 1 + 7) & ~7)
+    if raw[end:start].strip(b"\0"):
+        return None
+    parts = raw[start:].split(b"\0", argc)
+    if len(parts) <= argc:
+        return None  # fewer than argc complete arguments
+    return [p.decode("utf-8", "replace") for p in parts[:argc]]
+
+
+def lock_fds():
+    """Lock descriptors that a child must keep (the heavy-slot slot), if this process holds one."""
+    if os.environ.get("HEAVY_SLOT_HELD"):
+        try:
+            os.fstat(HEAVY_SLOT_FD)
+            return [HEAVY_SLOT_FD]
+        except OSError:
+            pass
+    return []
+
+
+# ---------------------------------------------------------------- jobs and registered process groups
+#
+# A job id is a path: the outermost wrapper (capped-run or job-sim) makes a
+# random id, and each wrapper inside it adds a part ("a1b2c3.d4e5f6"). The
+# first part is the job. A wrapper's subtree is its own id and every id below
+# it. SATELLITES_JOB_ID passes the id to the command; SATELLITES_GRACE passes a
+# shorter grace, so an inner wrapper always ends before the outer one kills it.
+
+def job_id():
+    """This wrapper's own job id (inside the job it inherited, if any). Sets SATELLITES_JOB_ID.
+    Each part has 64 random bits, so two jobs never share an id by chance."""
+    parent = os.environ.get("SATELLITES_JOB_ID", "")
+    own = (parent + "." if JOB_RE.match(parent) and parent.count(".") < 15 else "") + secrets.token_hex(8)
+    os.environ["SATELLITES_JOB_ID"] = own
+    return own
+
+
+def job_root(job):
+    return job.split(".", 1)[0]
+
+
+def in_subtree(job, top):
+    return job == top or job.startswith(top + ".")
+
+
+def inner_grace(grace):
+    """The grace for this wrapper (never longer than the one it inherited); sets a shorter one for the command."""
+    try:
+        inherited = float(os.environ.get("SATELLITES_GRACE", ""))
+    except ValueError:
+        inherited = None
+    if inherited is not None and math.isfinite(inherited) and inherited >= 0:
+        grace = min(grace, inherited)
+    os.environ["SATELLITES_GRACE"] = f"{grace / 2:g}"
+    return grace
+
+
+def register_group(pgid, label, job):
+    """Record that a Satellites wrapper started this process group for this job: the start
+    time of its leader (the process whose pid is the group id), the boot time, and the
+    wrapper itself (its pid and start time). The wrapper must not reap the leader before it
+    removes this record (unregister_group): while the record and the wrapper are there, the
+    leader's pid, and so the group id, cannot belong to anyone else. -> True when recorded."""
+    p = proc_info(pgid)
+    me = proc_info(os.getpid())
+    if p is None:
+        return False
+    owner = f"{me.pid}:{me.start[0]}.{me.start[1]}" if me else "-"
+    try:
+        os.makedirs(STATE, mode=0o700, exist_ok=True)
+        os.makedirs(GROUPS_DIR, mode=0o700, exist_ok=True)
+        tmp = os.path.join(GROUPS_DIR, f".{pgid}.{os.getpid()}")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(f"{p.start[0]} {p.start[1]} {boot_time() or '?'} {job} {owner} "
+                    f"{re.sub(r'[^A-Za-z0-9._ -]', '_', label)[:80]}\n")
+        os.replace(tmp, os.path.join(GROUPS_DIR, str(pgid)))
+        return True
+    except OSError:
+        return False
+
+
+def unregister_group(pgid):
+    try:
+        os.remove(os.path.join(GROUPS_DIR, str(pgid)))
+    except OSError:
+        pass
+
+
+RECORD_MIN_AGE = 10.0  # seconds: a younger record may be newer than the process snapshot
+BOOT_SLACK = 120  # seconds: kern.boottime moves a little when the clock is set
+OWNER_RE = re.compile(r"^(\d+):(\d+\.\d+)$")
+# A record, exactly as register_group writes it: one line, "<start sec> <start usec> <boot or ?> <job>
+# <owner pid:start or -> <label>". A record of an older version has no owner field.
+RECORD_RE = re.compile(r"(\d{1,20}) (\d{1,10}) (\d{1,20}|\?) (\S{1,700}) (\d{1,10}:\d{1,20}\.\d{1,10}|-) ([A-Za-z0-9._ -]{0,80})\n")
+OLD_RECORD_RE = re.compile(r"(\d{1,20}) (\d{1,10}) (\d{1,20}|\?) (\S{1,700}) ([A-Za-z0-9._ -]{0,80})\n")
+PGID_NAME_RE = re.compile(r"[1-9][0-9]{0,9}")
+# A record that is proven stale is removed only by a command that may stop or delete (a wrapper, or
+# memguard --apply), which sets this to True. A report (memguard without --apply, cleanup, job-sim reap,
+# list or delete) never removes a file.
+PRUNE_STALE = False
+
+
+def _owner_alive(owner):
+    """True while the wrapper that wrote a record still runs (same pid, same start time)."""
+    m = OWNER_RE.match(owner or "")
+    if not m:
+        return False
+    p = proc_info(int(m.group(1)))
+    return p is not None and not p.zombie and f"{p.start[0]}.{p.start[1]}" == m.group(2)
+
+
+def _records():
+    """[(pgid, (sec, usec, boot, job, owner, label), record, ident, age)] for the files in GROUPS_DIR that
+    are records in Satellites' own format: a regular file of this user, named by a process group id,
+    that holds exactly one record line. Any other file there is skipped, and never removed. ident: the
+    file's device, inode and modification time. Raises OSError when the folder, or a file in it, cannot be
+    read: then the registered groups are unknown, never "none"."""
+    try:
+        names = os.listdir(GROUPS_DIR)
+    except FileNotFoundError:
+        if broken_link(GROUPS_DIR):
+            raise OSError(errno.ENOENT, "it is a symlink to something that is not there", GROUPS_DIR)
+        return []
+    out, now = [], time.time()
+    for name in names:
+        if not PGID_NAME_RE.fullmatch(name):
+            continue
+        path = os.path.join(GROUPS_DIR, name)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            continue  # removed since the listing
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                continue  # a symlink: register_group never makes one
+            raise
+        try:
+            st = os.fstat(fd)
+            ours = stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_size <= 4096
+            data = os.read(fd, 4096) if ours else b""
+        finally:
+            os.close(fd)
+        try:
+            text = data.decode("ascii")
+        except UnicodeDecodeError:
+            continue
+        m = RECORD_RE.fullmatch(text)
+        old = None if m else OLD_RECORD_RE.fullmatch(text)
+        if m:
+            fields = m.groups()
+        elif old:
+            sec, usec, rec_boot, job, label = old.groups()
+            fields = (sec, usec, rec_boot, job, "", label)
+        else:
+            continue
+        if JOB_RE.match(fields[3]):
+            out.append((int(name), fields, text.strip(), (st.st_dev, st.st_ino, st.st_mtime_ns), now - st.st_mtime))
+    return out
+
+
+def _prune(pgid, ident):
+    """Remove one record that is proven stale: only when PRUNE_STALE is set (a report never removes a
+    file), and only while the file is still the one that was read."""
+    if not PRUNE_STALE:
+        return
+    path = os.path.join(GROUPS_DIR, str(pgid))
+    try:
+        st = os.lstat(path)
+        if (st.st_dev, st.st_ino, st.st_mtime_ns) == ident:
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def _classify(procs):
+    """({pgid: (job, label, record)} proven, {pgid: (job, label, why)} unproven) for the registered
+    groups that have live members. `record` is the record's text: a group stays the same group only
+    while its record is the same. Raises OSError when the records cannot be read."""
+    by_pid = {p.pid: p for p in procs}
+    members = {p.pgid for p in procs if not p.zombie}
+    boot = boot_time()
+    proven, unproven = {}, {}
+    for pgid, (sec, usec, rec_boot, job, owner, label), record, ident, age in _records():
+        leader = by_pid.get(pgid)  # live processes only: libproc does not list a zombie
+        same_boot = boot is not None and rec_boot.isdigit() and abs(int(rec_boot) - boot) <= BOOT_SLACK
+        if leader is not None and f"{leader.start[0]} {leader.start[1]}" != f"{sec} {usec}":
+            if age > RECORD_MIN_AGE:
+                _prune(pgid, ident)  # the pid was reused: the recorded group is gone
+        elif pgid not in members:
+            if age > RECORD_MIN_AGE:
+                _prune(pgid, ident)  # no member left
+        elif same_boot and leader is not None and leader.pgid == pgid:
+            proven[pgid] = (job, label, record)
+        elif same_boot and leader is None and _owner_alive(owner):
+            # The leader ended, but the wrapper that started it has not reaped it yet.
+            proven[pgid] = (job, label, record)
+        else:
+            why = ("the boot time cannot be read" if boot is None else "recorded in another boot" if not same_boot
+                   else "its leader left the group" if leader is not None
+                   else "its leader is gone, so the group id may belong to someone else")
+            unproven[pgid] = (job, label, why)
+    return proven, unproven
+
+
+def group_records(procs):
+    """({pgid: (job, label)}, {pgid: (job, label, why)}) for the registered groups that have live members.
+
+    The first dict holds the groups that are proven to be the ones that a
+    wrapper started: same boot, and either the leader (the process whose pid
+    is the group id) is alive with the recorded start time, or the leader
+    ended and the wrapper that registered it still runs (a wrapper reaps its
+    leader only after it removed the record, so the id is still reserved).
+    Only these may be stopped. The second holds the others: the leader is
+    gone and so is its wrapper, or the boot is not the same, so the group id
+    may belong to someone else now. They are report-only: never signalled. A
+    record is removed only by a command that may stop or delete (PRUNE_STALE),
+    only when it is older than RECORD_MIN_AGE and its group is surely gone (no
+    live member, or its id is a live process with another start time). A file
+    that is not a record in Satellites' own format is skipped and never
+    removed. Raises OSError when the records cannot be read (unknown, not "none").
+    """
+    proven, unproven = _classify(procs)
+    return {g: rec[:2] for g, rec in proven.items()}, unproven
+
+
+def registered_groups(procs):
+    """{pgid: (job, label)} for the registered groups that are proven to be the same group."""
+    return group_records(procs)[0]
+
+
+def live_job_groups(top, procs=None):
+    """Every registered group of this job id and below it that still has live members, proven or
+    not (sorted). Raises OSError when the process list or the group records cannot be read."""
+    procs = processes(os.getuid()) if procs is None else procs
+    proven, unproven = group_records(procs)
+    return sorted(g for g, rec in list(proven.items()) + list(unproven.items()) if in_subtree(rec[0], top))
+
+
+def subtree_groups(top, procs=None):
+    """The proven live registered groups of this job id and every wrapper inside it: the ones that may be
+    stopped. Raises OSError when the process list or the group records cannot be read."""
+    procs = processes(os.getuid()) if procs is None else procs
+    return sorted(g for g, (job, _) in registered_groups(procs).items() if in_subtree(job, top))
+
+
+def child_ended(child):
+    """True once our child process (a subprocess.Popen) has ended. It is not reaped here: until
+    the caller reaps it (child.wait()), its pid, and so its process group id, stays ours."""
+    if child.returncode is not None:
+        return True
+    p = proc_info(child.pid)
+    return p is None or p.zombie  # libproc does not list a zombie
+
+
+def wait_ended(child, timeout):
+    """Wait up to `timeout` seconds until child_ended(child). True when it ended. Never reaps."""
+    deadline, delay = time.monotonic() + timeout, 0.01
+    while not child_ended(child):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False
+        time.sleep(min(delay, left))
+        delay = min(delay * 2, 0.2)
+    return True
+
+
+def group_alive(pgid):
+    """True while the group has a live member (a zombie does not count)."""
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # Only a zombie, or members we may not signal: alive only if we see a live member.
+        try:
+            return any(p.pgid == pgid and not p.zombie for p in processes(os.getuid()))
+        except OSError:
+            return True
+
+
+def end_groups(pgids, grace, child=None):
+    """TERM every group, then KILL what is left after `grace` seconds. True when all are gone.
+
+    Right before each signal, each group must still be the one that the caller
+    meant: the group of `child` while the caller has not reaped it (its pid, and
+    so the group id, stays reserved), or a registered group whose record proves
+    it now and is the same record as at the start. Any other group id (the
+    child was reaped, the record changed or cannot be proven) is never
+    signalled: it is reported on stderr, and the result is False. The id of a
+    group that ends could be reused in the microseconds between this check and
+    the signal; that race is out of scope."""
+    def own(g):
+        return child is not None and g == child.pid and child.returncode is None
+
+    def proofs():
+        try:
+            return {g: rec[2] for g, rec in _classify(processes(os.getuid()))[0].items()}
+        except OSError:
+            return {}  # without a process list, only the caller's own child is proven
+
+    first = proofs()
+    expected = {g: first.get(g) for g in pgids}
+    left, lost = list(pgids), []
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5.0)):
+        left = [g for g in left if group_alive(g)]
+        if not left:
+            break
+        now = proofs()
+        same = [g for g in left if own(g) or (expected[g] is not None and now.get(g) == expected[g])]
+        for g in left:
+            if g not in same:
+                lost.append(g)
+                me = os.path.basename(sys.argv[0]) if sys.argv[0] not in ("", "-", "-c") else "satellites"
+                print(f"{me}: process group {g} is no longer proven to be the one that was started (its leader "
+                      "was reaped, or its record changed); it was not signalled", file=sys.stderr)
+        left = same
+        for g in left:
+            try:
+                os.killpg(g, sig)
+            except OSError:
+                pass
+        deadline = time.monotonic() + wait
+        while left and time.monotonic() < deadline:
+            time.sleep(0.2)
+            left = [g for g in left if group_alive(g)]
+    return not left and not lost
+
+
+# ---------------------------------------------------------------- simulators that job-sim created
+#
+# One file per simulator in SIMS_DIR, named by its UDID: key=value lines
+# (udid, name, created, job, owner_pid, owner_start). owner_* is the job-sim
+# process that runs a job on it ("" for `job-sim create`). Only recorded
+# simulators may be slimmed by simslim-guard or deleted by job-sim.
+
+def write_sim_record(udid, name, job="", owner=None):
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    os.makedirs(SIMS_DIR, mode=0o700, exist_ok=True)
+    p = proc_info(owner) if owner else None
+    lines = [f"udid={udid.upper()}", f"name={name}", f"created={int(time.time())}", f"job={job}",
+             f"owner_pid={p.pid if p else ''}", f"owner_start={f'{p.start[0]}.{p.start[1]}' if p else ''}"]
+    tmp = os.path.join(SIMS_DIR, f".{udid.upper()}.{os.getpid()}")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, os.path.join(SIMS_DIR, udid.upper()))
+
+
+def read_sim_record(udid):
+    path = os.path.join(SIMS_DIR, udid.upper())
+    try:
+        if os.path.islink(path):
+            return None
+        with open(path, encoding="utf-8") as f:
+            rec = dict(line.split("=", 1) for line in f.read().splitlines() if "=" in line)
+    except OSError:
+        return None
+    return rec if rec.get("udid", "").upper() == udid.upper() and rec.get("name") else None
+
+
+def sim_records():
+    try:
+        names = os.listdir(SIMS_DIR)
+    except OSError:
+        return {}
+    return {n: r for n in names if UUID_RE.match(n) for r in [read_sim_record(n)] if r}
+
+
+def remove_sim_record(udid):
+    try:
+        os.remove(os.path.join(SIMS_DIR, udid.upper()))
+    except OSError:
+        pass
+
+
+def owner_alive(rec):
+    """True while the job-sim process that recorded this simulator still runs."""
+    pid = rec.get("owner_pid", "")
+    if not pid.isdigit():
+        return False
+    p = proc_info(int(pid))
+    return p is not None and not p.zombie and f"{p.start[0]}.{p.start[1]}" == rec.get("owner_start")
+
+
+# ---------------------------------------------------------------- the Trash
+#
+# Satellites never deletes a folder outright: it moves it into the user's Trash
+# (~/.Trash), under a new name. That is one rename on the same disk, so a wrong
+# choice can always be put back. The space comes free when the Trash is emptied.
+
+class TrashError(Exception):
+    """The item cannot be moved to the Trash; the message says why. Nothing was moved."""
+
+
+_RENAME_EXCL = 0x00000004  # renamex_np(2): fail when the new name exists
+
+
+def _rename_excl(src, dst):
+    """Rename src to dst, never over an existing dst (FileExistsError then)."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    fn = getattr(libc, "renamex_np", None)
+    if fn is None:
+        if os.path.lexists(dst):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dst)
+        os.rename(src, dst)
+        return
+    fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    if fn(os.fsencode(src), os.fsencode(dst), _RENAME_EXCL) != 0:
+        err = ctypes.get_errno()
+        if err == errno.EEXIST:
+            raise FileExistsError(err, os.strerror(err), dst)
+        raise OSError(err, os.strerror(err), src)
+
+
+def trash_folder():
+    """The user's Trash folder, ~/.Trash, when it can take items: a real folder (not a symlink)
+    that belongs to this user. Raises TrashError otherwise."""
+    trash = os.path.join(HOME, ".Trash")
+    try:
+        st = os.lstat(trash)
+    except OSError:
+        raise TrashError(f"there is no Trash folder ({trash})")
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise TrashError(f"{trash} is not a folder of yours (or it is a symlink)")
+    return trash
+
+
+def trash_for(path):
+    """The Trash folder that move_to_trash(path) would use. Raises TrashError when it cannot take this
+    item: no usable Trash, or a Trash on another disk than the item. Moves nothing."""
+    trash = trash_folder()
+    try:
+        item = os.lstat(path)
+    except OSError as e:
+        raise TrashError(f"cannot read it ({e.strerror})")
+    if item.st_dev != os.lstat(trash).st_dev:
+        raise TrashError(f"it is on another disk than your Trash ({trash}); Satellites moves an item to the Trash "
+                         "only on the same disk")
+    return trash
+
+
+def move_to_trash(path):
+    """Move one file or folder into the user's Trash, under a new name that no item there has:
+    "<name> <date> <time>". One rename on the same disk; nothing is copied or deleted. -> the
+    new path. Raises TrashError (nothing moved) when the Trash cannot be used or is on another
+    disk than the item, and OSError when the rename fails."""
+    trash = trash_for(path)
+    base = os.path.basename(path.rstrip(os.sep)) or "item"
+    stamp = time.strftime("%Y-%m-%d %H.%M.%S")
+    for n in range(1, 1000):
+        dest = os.path.join(trash, f"{base} {stamp}" + (f" {n}" if n > 1 else ""))
+        try:
+            _rename_excl(path, dest)
+            return dest
+        except FileExistsError:
+            continue
+    raise TrashError("no free name in the Trash")
+
+
+# ---------------------------------------------------------------- folders that are never a root
+
+BROAD_NAMES = ("Applications", "Desktop", "Developer", "Documents", "Downloads", "Library", "Library/Developer",
+               "Library/Developer/Xcode", "Movies", "Music", "Pictures", "Projects", "Public", "code", "src")
+
+
+def identity(path):
+    st = os.stat(path)
+    return st.st_dev, st.st_ino
+
+
+def never_ids():
+    """File identities of the folders that Satellites never takes as a root (to clean, or to
+    exclude from backups): the home folder, every folder above it (up to /), and the broad
+    folders in it. Compared by identity, so another letter case or a symlink does not get past."""
+    ids = set()
+    for home in {HOME, os.path.realpath(HOME)}:
+        for d in [os.path.join(home, n) for n in BROAD_NAMES] + [home]:
+            try:
+                ids.add(identity(d))
+            except OSError:
+                pass
+        d = os.path.dirname(home)
+        while True:
+            try:
+                ids.add(identity(d))
+            except OSError:
+                pass
+            if d == os.path.dirname(d):
+                break
+            d = os.path.dirname(d)
+    return ids
+
+
+def broad_reason(path, never=None):
+    """Why a folder must never be a root, or None: the home folder, a folder above it, a broad
+    folder, a git checkout, or a folder whose direct children hold git checkouts."""
+    try:
+        if identity(path) in (never_ids() if never is None else never):
+            return "your home folder, a folder above it, or a broad folder"
+    except OSError as e:
+        return f"cannot read it ({e.strerror})"
+    if os.path.lexists(os.path.join(path, ".git")):
+        return "a git checkout"
+    try:
+        children = os.listdir(path)
+    except OSError as e:
+        return f"cannot read it ({e.strerror})"
+    if any(os.path.lexists(os.path.join(path, c, ".git")) for c in children):
+        return "it holds git checkouts"
+    return None
+
+
+# ---------------------------------------------------------------- logs
+
+LOG_HEAD = "# Satellites log file. Satellites may move it to <name>.1 when it is large."
+
+
+def _made_by_us(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.readline().rstrip("\n") == LOG_HEAD
+    except OSError:
+        return False
+
+
+def log_open(path, limit):
+    """Open a log file to append to. A log that Satellites makes starts with LOG_HEAD. Over
+    `limit` bytes it moves to <path>.1, but only when Satellites made it and <path>.1 is
+    missing or made by Satellites too: a rotation never replaces a file that Satellites did not
+    make (such a log just grows)."""
+    os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
+    try:
+        big = os.path.getsize(path) > limit
+    except OSError:
+        big = False
+    old = path + ".1"
+    if big and _made_by_us(path) and (not os.path.lexists(old) or (_made_by_us(old) and not os.path.islink(old))):
+        os.replace(path, old)
+    try:
+        f = open(path, "x", encoding="utf-8")
+        f.write(LOG_HEAD + "\n")
+        return f
+    except FileExistsError:
+        return open(path, "a", encoding="utf-8")
+
+
+# ---------------------------------------------------------------- idle and in use
+#
+# The checks behind dev-cleanup's would-delete lines. `job-sim delete` runs the
+# same ones for one simulator.
+
+# lsof and ps print a non-ASCII path with escapes in the C locale; such a path would never match.
+UTF8_ENV = dict(os.environ, LC_ALL="en_US.UTF-8", LANG="en_US.UTF-8")
+
+
+class ScanFailed(Exception):
+    """lsof or ps failed: nothing may be called unused."""
+
+
+def own_line():
+    """The pids of this process and of every process that started it."""
+    pids, pid = {os.getpid()}, os.getppid()
+    while pid > 1 and pid not in pids:
+        pids.add(pid)
+        p = proc_info(pid)
+        pid = p.ppid if p else 0
+    return pids
+
+
+class InUse:
+    """One listing of every open file (lsof) and every command line (ps). With asked=True the
+    command lines of this process and of the processes that started it do not count: they name
+    an item only to ask for its delete. Compared without regard to letter case (a disk that
+    ignores case opens one file under several spellings), so it errs on the side of "in use"."""
+
+    def __init__(self, asked=False):
+        try:
+            lsof = subprocess.run(["/usr/sbin/lsof", "-nP", "-w", "-Fpn"], capture_output=True, text=True,
+                                  errors="replace", timeout=120, env=UTF8_ENV)
+            ps = subprocess.run(["/bin/ps", "-Aww", "-o", "pid=,args="], capture_output=True, text=True,
+                                errors="replace", timeout=30, env=UTF8_ENV)
+        except (subprocess.SubprocessError, OSError) as e:
+            raise ScanFailed(f"process scan failed: {e}")
+        # A listing that does not even show this process is incomplete.
+        if lsof.returncode != 0 or ps.returncode != 0 or f"\np{os.getpid()}\n" not in "\n" + lsof.stdout:
+            raise ScanFailed(f"process scan incomplete (lsof exit {lsof.returncode}, ps exit {ps.returncode})")
+        mine = own_line() if asked else set()
+        lines = []
+        for line in ps.stdout.splitlines():
+            pid = (line.split(None, 1) or [""])[0]
+            if not (pid.isdigit() and int(pid) in mine):
+                lines.append(line)
+        self.open_files, self.commands = lsof.stdout.lower(), "\n".join(lines).lower()
+
+    def uses(self, paths, udid=None):
+        for path in (p.lower() for p in paths):
+            if f"\nn{path}/" in self.open_files or f"\nn{path}\n" in self.open_files or path in self.commands:
+                return True
+        return bool(udid) and udid.lower() in self.commands
+
+
+def quiet_since(path, seconds, max_depth=99, tick=None, inspect=None):
+    """(why, last_change) for one item. why is None when nothing inside changed for `seconds`
+    and nothing inside is on another disk; else the first reason found. Never follows a
+    symlink. tick() runs every 200 folders (a time budget may raise there). inspect(folder,
+    name, lstat) may return a reason for one entry. last_change: the newest change seen."""
+    cutoff = time.time() - seconds
+    top = os.lstat(path)
+    last = top.st_mtime
+    if top.st_mtime > cutoff:
+        return "changed recently", last
+    if not stat.S_ISDIR(top.st_mode):
+        return None, last
+    base = path.rstrip(os.sep).count(os.sep)
+
+    def fail(err):
+        raise err
+
+    for n, (root, dirs, files) in enumerate(os.walk(path, onerror=fail)):
+        if tick is not None and n % 200 == 0:
+            tick()
+        keep = []
+        for name in dirs + files:
+            try:
+                st = os.lstat(os.path.join(root, name))
+            except FileNotFoundError:
+                continue
+            last = max(last, st.st_mtime)
+            why = inspect(root, name, st) if inspect is not None else None
+            if why:
+                return why, last
+            if st.st_mtime > cutoff:
+                return "changed recently", last
+            if st.st_dev != top.st_dev:
+                return "holds another disk", last
+            if name in dirs and stat.S_ISDIR(st.st_mode):
+                keep.append(name)
+        dirs[:] = keep if root.count(os.sep) - base < max_depth else []
+    return None, last

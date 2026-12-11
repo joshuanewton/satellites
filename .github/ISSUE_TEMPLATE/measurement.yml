@@ -1,0 +1,36 @@
+name: Share a measurement
+description: A number from your own Mac, before and after a change.
+labels: [measurement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Numbers from real Macs make the pages better. Say what you measured and
+        how. Leave out personal data (home paths, UDIDs, host names, app names
+        that you do not want to share).
+  - type: input
+    id: mac
+    attributes:
+      label: Mac
+      description: Model, chip, RAM, cores, macOS and Xcode versions.
+    validations:
+      required: true
+  - type: input
+    id: change
+    attributes:
+      label: The change
+      description: For example "slim simulators", "test workers 4 -> 2", "build lock with 2 slots".
+    validations:
+      required: true
+  - type: textarea
+    id: numbers
+    attributes:
+      label: Before and after
+      description: The numbers, with units. How many runs. What else ran on the Mac.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How you measured
+      description: Commands or tools, and when.

@@ -1,0 +1,22 @@
+name: Question or idea
+description: Ask how something works, or suggest a change or a new page.
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. Please remove personal data before you paste anything:
+        home paths (use `$HOME`), simulator UDIDs (use `<UDID>`), host names,
+        bundle IDs and team IDs.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question or idea
+      description: What do you want to do, and what did you try or read?
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Your Mac (optional)
+      description: Model, RAM, macOS and Xcode version, if it matters.

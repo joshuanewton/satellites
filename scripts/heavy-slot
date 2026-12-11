@@ -1,0 +1,180 @@
+#!/bin/bash
+# heavy-slot: run a heavy command (an Xcode build, a test run, an agent job
+# with a simulator) in one of a few slots. Light work (reviews, plans, text
+# edits) does not need a slot and should not use one.
+#
+#   heavy-slot -- command [args...]   wait for a slot, then run the command
+#   heavy-slot --status               show the slots, who holds them, the readings
+#
+# The start rule:
+#   - Slots 1 to HEAVY_MIN are always open.
+#   - Slots above HEAVY_MIN, up to HEAVY_MAX, open only while the Mac has room:
+#     the 1-minute load average is at or under the number of CPU cores, and
+#     compressed memory is at or under RAM / HEAVY_MEM_DIVISOR.
+#     A reading that cannot be read counts as "no room".
+#   - After any heavy start, slots above HEAVY_MIN stay closed for HEAVY_GAP
+#     seconds. A new job needs about that long to show in the readings.
+#   The rule only decides starts. It never stops or slows a running command.
+#   Waiters are not served in strict order.
+#
+# How: a slot is a kernel lock (flock, taken through python3) on an open file
+# (fd 19). The command and its children inherit the file. The kernel frees the
+# slot when the last process that holds the file exits, also after kill -9 or
+# a crash. A child that outlives the command (a server it started) keeps the
+# slot: --status lists every holder. Satellites' Python wrappers (job-sim,
+# capped-run) pass the slot on to their command. The command runs with your
+# own umask and environment, plus HEAVY_SLOT_HELD.
+#
+# Exit codes: the command's own; 75 when no slot came within HEAVY_WAIT_MAX;
+# 64 for bad settings; 69 when locks do not work (python3 is missing).
+#
+# Settings (environment, or ~/.config/satellites/config):
+#   HEAVY_MIN          always-open slots (default: 1 below 32 GB of RAM, else 2)
+#   HEAVY_MAX          most slots at once (default: 2 below 32 GB, 3 below 64 GB, else 4)
+#   HEAVY_GAP          seconds between starts above HEAVY_MIN (default 600)
+#   HEAVY_MEM_DIVISOR  room while compressed memory <= RAM / this (default 4)
+#   HEAVY_WAIT_MAX     seconds to wait before giving up (default 21600 = 6 h)
+#   HEAVY_DIR          lock folder (default ~/.cache/satellites/heavy); absolute or ~/
+
+sat_here=$0
+while [ -L "$sat_here" ]; do
+  sat_link=$(readlink "$sat_here")
+  case $sat_link in /*) sat_here=$sat_link ;; *) sat_here=${sat_here%/*}/$sat_link ;; esac
+done
+# shellcheck source=scripts/lib/config.sh
+. "${sat_here%/*}/lib/config.sh" || exit 70
+sat_load_config
+
+ram_gb=$(sat_ram_gb)
+if [ "$ram_gb" -lt 32 ]; then def_min=1 def_max=2; elif [ "$ram_gb" -lt 64 ]; then def_min=2 def_max=3; else def_min=2 def_max=4; fi
+MIN=${HEAVY_MIN:-$def_min} MAX=${HEAVY_MAX:-$def_max} GAP=${HEAVY_GAP:-600}
+DIV=${HEAVY_MEM_DIVISOR:-4} WAIT_MAX=${HEAVY_WAIT_MAX:-21600}
+DIR=$(sat_path HEAVY_DIR "$SAT_STATE/heavy") || exit 64
+POLL=10
+for v in "$MIN" "$MAX" "$GAP" "$DIV" "$WAIT_MAX"; do
+  sat_isnum "$v" || { echo "heavy-slot: HEAVY_* settings must be whole numbers" >&2; exit 64; }
+done
+[ "$MAX" -ge 1 ] && [ "$DIV" -ge 1 ] || { echo "heavy-slot: HEAVY_MAX and HEAVY_MEM_DIVISOR must be 1 or more" >&2; exit 64; }
+[ "$MIN" -le "$MAX" ] || MIN=$MAX
+
+ROOM="not read"
+room() { # -> 0 when the Mac has room for one more heavy job. Sets ROOM to the readings, in words.
+  local out ncpu ram comp load
+  ROOM="the readings could not be read"
+  out=$(LC_ALL=C /usr/sbin/sysctl -n hw.ncpu hw.memsize vm.compressor_bytes_used vm.loadavg 2>/dev/null) || return 1
+  ncpu=$(echo "$out" | sed -n 1p) ram=$(echo "$out" | sed -n 2p) comp=$(echo "$out" | sed -n 3p)
+  load=$(echo "$out" | sed -n 4p | awk '{print $2}' | tr ',' '.')
+  sat_isnum "$ncpu" && sat_isnum "$ram" && sat_isnum "$comp" || return 1
+  case $load in '' | *[!0-9.]*) return 1 ;; esac
+  ROOM="load $load of $ncpu allowed; compressed memory $((comp / 1073741824)) of $((ram / DIV / 1073741824)) GB allowed"
+  LC_ALL=C awk -v l="$load" -v c="$ncpu" 'BEGIN { exit !(l <= c) }' && [ "$comp" -le $((ram / DIV)) ]
+}
+
+gap_left() { # -> prints the seconds until a slot above HEAVY_MIN may open
+  local last now
+  last=$(cat "$DIR/last-start" 2>/dev/null) now=$(date +%s)
+  # A missing, broken or future record holds nothing back.
+  if sat_isnum "$last" && [ "$now" -ge "$last" ] && [ $((now - last)) -lt "$GAP" ]; then
+    echo $((GAP - (now - last)))
+  else
+    echo 0
+  fi
+}
+
+take() { # n -> 0 when slot n is now held on fd 19
+  local rc
+  exec 19>>"$DIR/slot$1" || return 1
+  sat_flock 19
+  rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  exec 19>&-
+  [ "$rc" -eq 75 ] || { echo "heavy-slot: cannot lock $DIR/slot$1 (is python3 there?); nothing ran" >&2; exit 69; }
+  return 1
+}
+
+holders() { # n -> the processes that hold slot n open, or ""
+  local pids
+  pids=$(/usr/sbin/lsof -t -- "$DIR/slot$1" 2>/dev/null | grep -vx "$$" | tr '\n' ',')
+  pids=${pids%,}
+  [ -z "$pids" ] || ps -o pid=,etime=,comm= -p "$pids" 2>/dev/null | awk '{ n = split($3, p, "/"); printf "%s%s (pid %s, %s)", sep, p[n], $1, $2; sep = "; " }'
+}
+
+start() { # n command... -> record the start, free the start lock, run the command in slot n
+  local n=$1
+  shift
+  date +%s >"$DIR/last-start.$$" && mv -f "$DIR/last-start.$$" "$DIR/last-start"
+  exec 18>&-
+  [ "$said" -eq 0 ] || echo "heavy-slot: got slot $n" >&2
+  export HEAVY_SLOT_HELD=$n HEAVY_SLOT_FD=19
+  exec "$@" # the command keeps fd 19, and with it the slot
+}
+
+status() {
+  local n=1 state kind r who
+  while [ "$n" -le "$MAX" ]; do
+    who=$(holders "$n")
+    if exec 17>>"$DIR/slot$n" && sat_flock 17; then state=free; else state="busy: ${who:-holder not visible}"; fi
+    exec 17>&-
+    kind="always open"
+    [ "$n" -le "$MIN" ] || kind="opens only with room"
+    echo "slot $n ($kind): $state"
+    n=$((n + 1))
+  done
+  if room; then r=yes; else r=no; fi
+  echo "room now: $r ($ROOM); seconds until the next start above slot $MIN: $(gap_left)"
+}
+
+case ${1:-} in
+  -h | --help) sat_help "$sat_here"; exit 0 ;;
+esac
+(umask 077 && mkdir -p "$DIR") || exit 73
+if ! sat_flock_ok; then
+  echo "heavy-slot: cannot take a lock (python3 with fcntl is needed: xcode-select --install)" >&2
+  exit 69
+fi
+case ${1:-} in
+  --status) status; exit 0 ;;
+  --) shift ;;
+  -*) echo "heavy-slot: unknown option $1" >&2; exit 64 ;;
+esac
+[ $# -gt 0 ] || { sat_help "$sat_here" >&2; exit 64; }
+# A command that already holds a slot (a nested call) does not wait again. It holds one only
+# while the slot's descriptor (fd 19) is open: a stale HEAVY_SLOT_HELD alone does not count.
+if [ -n "${HEAVY_SLOT_HELD:-}" ]; then
+  if { true >&19; } 2>/dev/null; then exec "$@"; fi
+  unset HEAVY_SLOT_HELD HEAVY_SLOT_FD
+fi
+
+begin=$(date +%s) said=0 last_said=0
+while :; do
+  n=1
+  while [ "$n" -le "$MAX" ]; do
+    if [ "$n" -le "$MIN" ]; then
+      take "$n" && start "$n" "$@"
+    else
+      [ "$(gap_left)" -eq 0 ] || break
+      exec 18>>"$DIR/start.lock" || break
+      if ! sat_flock 18; then exec 18>&-; break; fi
+      # Read again under the start lock: another waiter may have just started.
+      if [ "$(gap_left)" -ne 0 ] || ! room; then exec 18>&-; break; fi
+      take "$n" && start "$n" "$@"
+      exec 18>&-
+    fi
+    n=$((n + 1))
+  done
+  now=$(date +%s)
+  if [ $((now - begin)) -ge "$WAIT_MAX" ]; then
+    echo "heavy-slot: no slot within ${WAIT_MAX}s; nothing ran" >&2
+    exit 75
+  fi
+  if [ "$said" -eq 0 ]; then
+    room
+    echo "heavy-slot: waiting for a heavy slot ($MIN always open, $MAX at most). Room: $ROOM" >&2
+    echo "heavy-slot: this is normal. Do not retry or bypass it. 'heavy-slot --status' shows the holders." >&2
+    said=1 last_said=$now
+  elif [ $((now - last_said)) -ge 300 ]; then
+    echo "heavy-slot: still waiting ($((now - begin))s)" >&2
+    last_said=$now
+  fi
+  sleep "$POLL"
+done
