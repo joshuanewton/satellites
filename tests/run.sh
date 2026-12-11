@@ -1659,7 +1659,7 @@ test_setup_and_undo() {
   zpath=$(HOME=$HOME zsh -f -c 'source ~/.zshenv; print -r -- $PATH')
   check "a non-interactive zsh finds the build lock first" is "${zpath%%:*}" "$HOME/.local/share/satellites/bin"
   zpath=$(HOME=$HOME zsh -f -c 'source ~/.zshenv; PATH=/usr/bin:/bin:$PATH; source ~/.zshrc; print -r -- $PATH')
-  check "the .zshrc puts it first again, once" is "$(printf '%s' "$zpath" | tr ':' '\n' | grep -c satellites)" 1
+  check "the .zshrc puts it first again, once" is "$(printf '%s' "$zpath" | tr ':' '\n' | grep -cxF "$HOME/.local/share/satellites/bin")" 1
   check "Time Machine exclusions were added" has "$STUB_STATE/calls" "tmutil addexclusion $HOME/Library/Developer/Xcode/DerivedData"
   check "a missing folder is skipped, not created" has "$T/tm" "skip .*XCTestDevices does not exist"
   "$S/setup" --status >"$T/status" 2>&1
