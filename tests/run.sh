@@ -2079,8 +2079,10 @@ if home:
     RULES.append(("account name", re.compile(r"(?:\S{0,12})" + owner + r"(?:\S{0,14})", re.I),
                   lambda m, p: bool(re.search(r"github\.com/" + owner + r"(?:[/>)`]|$|\.)|" + owner +
                                               r"/(?:tap|homebrew-tap)\b", m))))
-    # A commit identity may be the owner's public handle with GitHub's noreply address, nothing else.
-    IDENTITY = re.compile(r"^(?:Author|Commit): +" + owner + r" <(?:[0-9]+\+)?" + owner + r"@users\.noreply\.github\.com>$")
+    # A commit identity may be any name with the owner's GitHub noreply address, or GitHub's own
+    # committer identity on merges made through GitHub ("GitHub <noreply@github.com>"); nothing else.
+    IDENTITY = re.compile(r"^(?:(?:(?:Author|Commit): +|\s*Co-authored-by: +)[^<>]+ <(?:[0-9]+\+)?" + owner + r"@users\.noreply\.github\.com>"
+                          r"|Commit: +GitHub <noreply@github\.com>)$")
 PRIVATE = []
 words = os.environ.get("SATELLITES_PRIVATE_WORDS", "")
 if words:
