@@ -4,7 +4,7 @@
 # the real url and sha256 (see packaging/homebrew/README.md in the satellites
 # repository). simslim is optional; it is not a dependency.
 class Satellites < Formula
-  desc "iOS toolkit for running AI coding agents on one Mac"
+  desc "Run many iOS simulators and Xcode builds at once without running out of memory"
   homepage "https://github.com/joshuanewton/satellites"
   url "https://github.com/joshuanewton/satellites/releases/download/v0.1.0/satellites-0.1.0.tar.gz"
   # Set by the release: the release workflow prints this value.

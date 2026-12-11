@@ -1,6 +1,6 @@
 # Satellites
 
-**Satellites: an iOS toolkit for running AI coding agents on one Mac.**
+**Satellites: run many iOS simulators and Xcode builds at once, without running out of memory or disk.**
 
 You build an iOS app. Agents (Claude Code, Codex or another) build it with Xcode,
 run its tests and boot simulators, all day, next to your own work. Satellites
