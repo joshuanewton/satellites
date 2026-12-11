@@ -28,6 +28,9 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          # Test the pull request's own commit, not GitHub's temporary merge commit
+          # (that one carries the merging account's identity, which the privacy scan rejects).
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Install shellcheck
         env:
