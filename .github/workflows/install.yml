@@ -29,7 +29,11 @@ jobs:
         run: |
           satellites --version
           satellites status
-          satellites health || echo "health exit code: $?"
+          # The exit code of health is its verdict: 0 to 4. Any other code is a failed command.
+          code=0
+          satellites health || code=$?
+          if [ "$code" -gt 4 ]; then echo "satellites health failed: exit code $code is not a verdict" >&2; exit 1; fi
+          echo "health verdict code: $code"
           satellites cleanup
       - name: Disposable simulator demo
         run: satellites job-sim run demo -- printenv SIM_UDID
@@ -51,7 +55,11 @@ jobs:
         run: |
           satellites --version
           satellites status
-          satellites health || echo "health exit code: $?"
+          # The exit code of health is its verdict: 0 to 4. Any other code is a failed command.
+          code=0
+          satellites health || code=$?
+          if [ "$code" -gt 4 ]; then echo "satellites health failed: exit code $code is not a verdict" >&2; exit 1; fi
+          echo "health verdict code: $code"
           satellites cleanup
       - name: Disposable simulator demo
         run: satellites job-sim run demo -- printenv SIM_UDID

@@ -14,6 +14,8 @@
 #   LOAD_LOG_THRESHOLD   1-minute load to log above (default: number of cores)
 #   LOAD_LOG_FILE        default ~/Library/Logs/satellites/load.log (a log that load-logger made
 #                        moves to .1 at 5 MB; never over a .1 that it did not make)
+# As a LaunchAgent, its error output goes to ~/Library/Logs/satellites/load-logger.err.
+# That file moves to .1 at 1 MB under the same rule, when load-logger starts.
 PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH
 export LC_ALL=C
 umask 077
@@ -27,6 +29,7 @@ done
 . "${sat_here%/*}/lib/config.sh" || exit 70
 if sat_wants_help "$@"; then sat_help "$sat_here"; exit 0; fi
 [ $# -eq 0 ] || { echo "load-logger: unknown option $1 (it takes none; see --help)" >&2; exit 64; }
+sat_err_rotate load-logger 1000000
 sat_load_config
 
 LOG=$(sat_path LOAD_LOG_FILE "$HOME/Library/Logs/satellites/load.log") || exit 64

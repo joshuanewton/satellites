@@ -19,9 +19,12 @@ A test class counts as hosted UI when any of these hold:
     after it (`host:`), or where the class declares that name itself (a
     local, a parameter, a method), or a base class of it in this target
     does. For a helper in an extension of another type than a test case, a
-    member of any value (`view.pinned()`) counts too. In doubt the class
-    stays in the fast plan: a hosted test that runs there costs time, a
-    logic test that is skipped is not run at all.
+    member of any value (`view.pinned()`) counts too. A helper that is
+    declared private or fileprivate is a helper in its own file only, and a
+    private name of a file is that file's own: it is never the helper of
+    the same name from another file. In doubt the class stays in the fast
+    plan: a hosted test that runs there costs time, a logic test that is
+    skipped is not run at all.
 
 It reads Swift as text, so it refuses rather than guesses:
   - braces that do not balance (after comments and strings are removed);
@@ -96,6 +99,9 @@ VALUE = re.compile(r"(?:let|var|typealias)\s+(" + IDENT + r")")
 XCTEST_SUBCLASS = re.compile(r"\bclass\s+([A-Za-z_][A-Za-z0-9_]*)[^{;]*:[^{;]*\bXCTestCase\b")
 MEMBER = re.compile(r"\b(?:func|var|let)\s+([A-Za-z_][A-Za-z0-9_]*)")
 SUITE_KINDS = ("class", "struct", "enum", "actor", "func")  # what `import Testing` can make a suite or a test
+# `private` or `fileprivate` before a declaration: its name is visible in its own file only.
+# (`private(set)` limits the setter; the name itself is not private.)
+FILE_ACCESS = re.compile(r"(?<![A-Za-z0-9_])(?:private|fileprivate)(?![A-Za-z0-9_])(?!\s*\()")
 MARK = " (fast-test-plan)"
 
 
@@ -205,11 +211,24 @@ def declaration_at(clean: str, i: int):
                     break
 
 
+def modifiers_before(text: str, at: int) -> str:
+    """The attributes and modifiers that stand right before position `at`, where the keyword of a
+    declaration is."""
+    start = at
+    while True:
+        base = max(0, start - 200)
+        m = re.search(r"(@?" + IDENT + r"(?:\." + IDENT + r")*)(?:\([^()\n]*\))?\s*$", text[base:start])
+        if not m or not (m.group(1).startswith("@") or m.group(1) in MODIFIERS):
+            return text[start:at]
+        start = base + m.start()
+
+
 def top_level_blocks(text: str, path: str):
-    """[(kind, name, inherits, text)] for each top-level declaration: a type, an extension, a
-    function, a type alias or a variable (let, var). The text of each one runs from its first
-    attribute or modifier to the next top-level declaration, so no line of one declaration is
-    read as part of its neighbour."""
+    """[(kind, name, inherits, text, private)] for each top-level declaration: a type, an
+    extension, a function, a type alias or a variable (let, var). The text of each one runs from
+    its first attribute or modifier to the next top-level declaration, so no line of one
+    declaration is read as part of its neighbour. private: it is declared private or
+    fileprivate, so its name is visible in its own file only."""
     clean = strip_comments_and_strings(text)
     if clean.count("{") != clean.count("}"):
         raise RuleError(f"{path}: braces do not balance after removing comments and strings")
@@ -239,21 +258,23 @@ def top_level_blocks(text: str, path: str):
     for k, (start, kind, at) in enumerate(starts):
         end = starts[k + 1][0] if k + 1 < len(starts) else n
         body = clean[start:end]
+        private = FILE_ACCESS.search(clean[start:at]) is not None
         if kind in ("let", "var", "typealias"):
             m = VALUE.match(clean, at)
             if m:  # not a pattern such as `let (a, b) = ...`
-                blocks.append((kind, m.group(1), [], body))
+                blocks.append((kind, m.group(1), [], body, private))
         elif kind != "import" and "{" in clean[at:end]:
             m = HEADER.match(" ".join(clean[at:end].split("{", 1)[0].split()))
             if m:  # not an operator function
                 inherits = [p.strip().split("<")[0].strip() for p in (m.group(3) or "").split(" where")[0].split(",")]
-                blocks.append((m.group(1), m.group(2), [p for p in inherits if p], body))
+                blocks.append((m.group(1), m.group(2), [p for p in inherits if p], body, private))
     return blocks
 
 
 def extension_members(block: str):
-    """[(name, text)] for each top-level member of an extension block: a member's name
-    with its own text only. Local names inside a member's body are not members."""
+    """[(name, text, private)] for each top-level member of an extension block: a member's name
+    with its own text only. Local names inside a member's body are not members. private: the
+    member is declared private or fileprivate."""
     start, end = block.find("{"), block.rfind("}")
     inner = block[start + 1:end] if 0 <= start < end else ""
     depth, depth_at = 0, []
@@ -261,7 +282,8 @@ def extension_members(block: str):
         depth_at.append(depth)
         depth += {"{": 1, "}": -1, "(": 1, ")": -1}.get(ch, 0)
     starts = [(m.start(), m.group(1)) for m in MEMBER.finditer(inner) if depth_at[m.start()] == 0]
-    return [(name, inner[pos: starts[k + 1][0] if k + 1 < len(starts) else len(inner)])
+    return [(name, inner[pos: starts[k + 1][0] if k + 1 < len(starts) else len(inner)],
+             FILE_ACCESS.search(modifiers_before(inner, pos)) is not None)
             for k, (pos, name) in enumerate(starts)]
 
 
@@ -305,10 +327,11 @@ def classify(root: Path, cfg: dict):
     markers = re.compile(r"\b(" + "|".join(map(re.escape, cfg["markers"])) + r")\b")
     hosted_bases = set(cfg["hostedBases"])
     external = set(cfg["externalTestBases"])
+    # Every text keeps its file: a private name is visible in its own file only.
     classes: dict[str, dict] = {}
-    other: list[tuple[str, str]] = []
-    extensions: dict[str, list[str]] = {}
-    suites: dict[str, str] = {}
+    other: list[tuple[str, str, str, bool]] = []  # (name, text, file, private)
+    extensions: dict[str, list[tuple[str, str, bool]]] = {}  # name -> [(file, text, private)]
+    suites: dict[str, list[tuple[str, str]]] = {}  # name -> [(file, text)]
     file_of: dict[str, str] = {}
     declared_xctest: dict[str, str] = {}
     tests_dir = root / cfg["testsDir"]
@@ -321,20 +344,21 @@ def classify(root: Path, cfg: dict):
         clean = strip_comments_and_strings(text)
         for m in XCTEST_SUBCLASS.finditer(clean):
             declared_xctest.setdefault(m.group(1), rel)
-        for kind, name, inherits, body in top_level_blocks(text, rel):
+        for kind, name, inherits, body, private in top_level_blocks(text, rel):
             if swift_testing and kind in SUITE_KINDS and re.search(r"@(Test|Suite)\b", body) and \
                     "XCTestCase" not in inherits:
-                suites[name] = suites.get(name, "") + body
+                suites.setdefault(name, []).append((rel, body))
                 file_of.setdefault(name, rel)
             elif kind == "class":
-                info = classes.setdefault(name, {"inherits": [], "body": ""})
+                info = classes.setdefault(name, {"inherits": [], "body": "", "parts": []})
                 info["inherits"] += inherits  # private helpers may share a name across files
                 info["body"] += body
+                info["parts"].append((rel, body, private))
                 file_of.setdefault(name, rel)
             elif kind == "extension":
-                extensions.setdefault(name, []).append(body)
+                extensions.setdefault(name, []).append((rel, body, private))
             else:
-                other.append((name, body))
+                other.append((name, body, rel, private))
 
     def is_test_case(name: str, seen=()) -> bool:
         if name == "XCTestCase" or name in external or name in hosted_bases:
@@ -342,8 +366,15 @@ def classify(root: Path, cfg: dict):
         info = classes.get(name)
         return bool(info) and name not in seen and any(is_test_case(p, seen + (name,)) for p in info["inherits"])
 
+    def extension_text(name: str) -> str:
+        return "".join(body for _, body, _ in extensions.get(name, []))
+
     def full_text(name: str) -> str:
-        return classes[name]["body"] + "".join(extensions.get(name, []))
+        return classes[name]["body"] + extension_text(name)
+
+    def parts_of(name: str):
+        """[(file, text)] of a class and of its extensions."""
+        return [(f, body) for f, body, _ in classes[name]["parts"] + extensions.get(name, [])]
 
     def scope_text(name: str, seen=()) -> str:
         """The text of a class and of its base classes in this target: a name that one of them
@@ -371,42 +402,62 @@ def classify(root: Path, cfg: dict):
     # fixed point). Members of extensions (for example `extension XCTestCase { func host(...) }`)
     # count one by one. on_values: the helpers that are members of an extension of another type
     # than a test case; those are used as a member of a value (`view.pinned()`).
-    candidates = other + [(n, full_text(n)) for n in classes if not is_test_case(n)]
+    # Each candidate: (name, text, file, private).
+    candidates = list(other)
+    for n, info in classes.items():
+        if not is_test_case(n):
+            candidates += [(n, body + extension_text(n), f, private) for f, body, private in info["parts"]]
     on_values: set[str] = set()
     for ext_name, bodies in extensions.items():
         if ext_name in classes and is_test_case(ext_name) and ext_name not in hosted_bases | external:
             continue  # part of a test class: read with that class
-        for body in bodies:
+        for f, body, private in bodies:
             members = extension_members(body)
-            candidates += members
+            candidates += [(name, text, f, private or member_private) for name, text, member_private in members]
             if not is_test_case(ext_name):
-                on_values.update(name for name, _ in members)
-    helpers: set[str] = set()
+                on_values.update(name for name, _, _ in members)
+    # Where each helper counts: None stands for the whole target, a file for a private (or
+    # fileprivate) helper, which is one in that file only. private_names: the private names of
+    # each file, helpers or not; in its file such a name hides a helper from another file.
+    helpers: dict[str, set] = {}
+    private_names: dict[str, set[str]] = {}
+    for name, _, f, private in candidates:
+        if private:
+            private_names.setdefault(f, set()).add(name)
 
-    def helper_in(text: str, scope: str, self_name: str):
-        """The first window helper that `text` refers to, or None. scope: the text whose own
-        declaration of the same name hides the helper."""
+    def visible(h: str, f: str) -> bool:
+        """True when the name h, in the text of file f, means a window helper."""
+        return f in helpers[h] or (None in helpers[h] and h not in private_names.get(f, ()))
+
+    def helper_in(parts, scope: str, self_name: str):
+        """The first window helper that these texts ([(file, text)]) refer to, or None. scope: the
+        text whose own declaration of the same name hides the helper."""
         for h in sorted(helpers):
             if h == self_name:
                 continue
-            alone, member = refers_to(text, h)
-            if (alone and not declares(scope, h)) or (member and h in on_values):
-                return h
+            for f, text in parts:
+                if not visible(h, f):
+                    continue
+                alone, member = refers_to(text, h)
+                if (alone and not declares(scope, h)) or (member and h in on_values):
+                    return h
         return None
 
     changed = True
     while changed:
         changed = False
-        for name, body in candidates:
-            if name not in helpers and (markers.search(body) or helper_in(body, body, name)):
-                helpers.add(name)
+        for name, body, f, private in candidates:
+            where = f if private else None
+            if where not in helpers.get(name, ()) and (markers.search(body) or helper_in([(f, body)], body, name)):
+                helpers.setdefault(name, set()).add(where)
                 changed = True
 
-    def uses_window(text: str, self_name: str, scope: str):
-        m = markers.search(text)
-        if m:
-            return f"uses {m.group(1)}"
-        hit = helper_in(text, scope, self_name)
+    def uses_window(parts, self_name: str, scope: str):
+        for _, text in parts:
+            m = markers.search(text)
+            if m:
+                return f"uses {m.group(1)}"
+        hit = helper_in(parts, scope, self_name)
         return f"uses window helper {hit}" if hit else None
 
     def reason(name: str, seen=()):
@@ -415,13 +466,13 @@ def classify(root: Path, cfg: dict):
         for parent in classes[name]["inherits"]:
             if parent in hosted_bases:
                 return f"inherits {parent}"
-            if parent in helpers:
+            if parent in helpers and any(visible(parent, f) for f, _, _ in classes[name]["parts"]):
                 return f"inherits window helper {parent}"
             if parent in classes and parent not in seen and is_test_case(parent):
                 r = reason(parent, seen + (name,))
                 if r:
                     return f"inherits {parent} ({r})"
-        return uses_window(full_text(name), name, scope_text(name))
+        return uses_window(parts_of(name), name, scope_text(name))
 
     groups: dict[str, tuple[str, str]] = {}
     for name in classes:
@@ -432,9 +483,9 @@ def classify(root: Path, cfg: dict):
             continue
         r = reason(name)
         groups[name] = ("ui", r) if r else ("fast", "logic")
-    for name, body in suites.items():
-        whole = body + "".join(extensions.get(name, []))
-        r = uses_window(whole, name, whole)
+    for name, bodies in suites.items():
+        parts = bodies + [(f, body) for f, body, _ in extensions.get(name, [])]
+        r = uses_window(parts, name, "".join(text for _, text in parts))
         if r and name not in cfg["alwaysFast"]:
             raise RuleError(f"Swift Testing suite {name} ({file_of[name]}) {r}. The generator cannot skip Swift "
                             "Testing suites yet: move window tests to XCTest, or list the suite in alwaysFast.")

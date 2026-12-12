@@ -1,4 +1,4 @@
-# A fast test plan for every change
+# Test each change faster
 
 ## The problem
 
@@ -45,7 +45,7 @@ when a core logic class (that you name) would be skipped, when a name in its
 config no longer exists, when a test class has a base class that it does not
 know (one from another module: name it in `externalTestBases` or
 `hostedBases`), and when it cannot read a class that inherits `XCTestCase`.
-Matching names can still go wrong in two ways; see the first pitfall.
+Matching names can still go wrong; see the first pitfall.
 
 Swift Testing suites (`import Testing`, `@Suite`, `@Test`) always run in the
 fast plan, because the generator cannot skip them yet. It stops if a Swift
@@ -81,10 +81,8 @@ One app, on an 18-core, 64 GB Mac, with 2 test workers
    }
    ```
 
-   `fastPlan` must be a `.xctestplan` inside the repo, and never the full plan
-   (compared by file identity, so `myapp.xctestplan` cannot stand for
-   `MyApp.xctestplan`). The generator writes it in one step (a temporary file,
-   then a rename), and never through a symlink.
+   `fastPlan` must be a `.xctestplan` inside the repo, and never the full
+   plan. The generator writes it in one step, and never through a symlink.
 3. Generate the plan and read the list:
 
    ```sh
@@ -102,7 +100,7 @@ One app, on an 18-core, 64 GB Mac, with 2 test workers
    ```
 
    It runs as many test workers as the build lock allows (1 below 32 GB of
-   RAM, else 2; `TEST_WORKERS_MAX` changes it), also when the lock is not
+   RAM, else 2; `TEST_WORKERS_MAX` changes it), even when the lock is not
    installed. It keeps its results and logs in the build folder, in
    `test-change-runs/run-<time>-<pid>`, and never deletes old runs: it prints
    how much space they use, and `satellites cleanup` lists the finished, idle
@@ -111,20 +109,20 @@ One app, on an 18-core, 64 GB Mac, with 2 test workers
 7. On the final commit: `xcodebuild test -scheme MyApp -testPlan MyApp ...` on
    the newest and the oldest iOS.
 
-The [brief for agent jobs](11-background-agents.md#a-brief-for-ios-agent-jobs)
-has the lines that tell your agents to work this way.
+The lines that tell your agents to work this way are in the
+[brief for agent jobs](11-background-agents.md#give-every-agent-job-this-brief).
 
 ## Pitfalls
 
 - **The rule reads names, not types, so read `--list` after you change the
   tests.** In doubt it keeps a class in the fast plan: a class that declares
   a name that a window helper also has (a local `host`, say) keeps that name
-  for itself, also where it calls the helper. If a hosted class stays in the
+  for itself, even where it calls the helper. If a hosted class stays in the
   fast plan, put `Hosted` in its name or name its base class in
   `hostedBases`. If a logic class leaves it, list the class in `alwaysFast`.
 - **Zero tests is not a pass.** A hosted class named under the fast plan runs
   zero tests, and `xcodebuild` still exits 0. `test-change` reads the result
-  bundle and fails a run in which no test passed, also when every test was
+  bundle and fails a run in which no test passed, even when every test was
   skipped.
 - **Keep window code out of shared logic helpers.** If a logic helper starts to
   create a window, every logic test that uses it becomes "hosted". The

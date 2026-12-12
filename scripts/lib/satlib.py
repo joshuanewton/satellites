@@ -8,14 +8,15 @@
 - job_id(), register_group() and friends: the process groups that Satellites
   wrappers started, each with the job it belongs to. memguard and the wrappers
   stop only those groups, and only while the record proves that the group is
-  still the same one.
+  still the same one (subtree_proofs, end_groups). A wrapper that cannot read
+  the records stops what its command started instead (end_started).
 - write_sim_record() and friends: the simulators that job-sim created. Only
   recorded simulators are ever slimmed or deleted.
 - quiet_since(), InUse: the idle and in-use checks of dev-cleanup's report, also
   used by `job-sim delete`.
 - move_to_trash(): every folder that Satellites deletes goes to the user's Trash.
-- broad_reason(), log_open(): folders that are never a root; logs that are
-  rotated only when Satellites made them.
+- broad_reason(), log_open(), rotate_stderr(): folders that are never a root;
+  logs that are rotated only when Satellites made them.
 """
 
 from __future__ import annotations
@@ -443,6 +444,17 @@ def lock_fds():
     return []
 
 
+def catch_stop_signals(handler):
+    """Install `handler` for the signals that end a wrapper's job: TERM, INT and HUP. A hangup
+    that was ignored when the wrapper started stays ignored (nohup, or a launcher that starts
+    the job in the background): the job must outlive the terminal that started it. The command
+    inherits the ignored hangup too."""
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        if sig == signal.SIGHUP and signal.getsignal(sig) == signal.SIG_IGN:
+            continue
+        signal.signal(sig, handler)
+
+
 # ---------------------------------------------------------------- jobs and registered process groups
 #
 # A job id is a path: the outermost wrapper (capped-run or job-sim) makes a
@@ -480,15 +492,30 @@ def inner_grace(grace):
     return grace
 
 
+def new_file(folder, stem):
+    """Make a new file "<stem>.<random part>" in a folder, and open it for writing. It is made
+    exclusively (O_EXCL): a file that is there under that name is never opened, emptied or
+    replaced, and a symlink there is never followed. -> (file object, path). The caller owns
+    the file: it may write it, rename it, and remove it."""
+    for _ in range(20):
+        path = os.path.join(folder, f"{stem}.{secrets.token_hex(4)}")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except FileExistsError:
+            continue  # someone's file: another name
+        return os.fdopen(fd, "w", encoding="utf-8"), path
+    raise OSError(errno.EEXIST, "no free name for a new file", os.path.join(folder, stem))
+
+
 def groups_ready():
     """Make the folder of the group records, and write and remove one file there: the proof that
     a record can be written now. Raises OSError otherwise. A wrapper calls this before it starts
-    its command: a command whose process group cannot be recorded must not run at all."""
+    its command: a command whose process group cannot be recorded must not run at all. The
+    probe is a new file of its own (new_file): it never touches a file that is there."""
     os.makedirs(STATE, mode=0o700, exist_ok=True)
     os.makedirs(GROUPS_DIR, mode=0o700, exist_ok=True)
-    probe = os.path.join(GROUPS_DIR, f".probe.{os.getpid()}")
-    with open(probe, "w", encoding="utf-8"):
-        pass
+    f, probe = new_file(GROUPS_DIR, f".probe.{os.getpid()}")
+    f.close()
     os.remove(probe)
 
 
@@ -508,8 +535,8 @@ def register_group(pgid, label, job):
     owner = f"{me.pid}:{me.start[0]}.{me.start[1]}" if me else "-"
     os.makedirs(STATE, mode=0o700, exist_ok=True)
     os.makedirs(GROUPS_DIR, mode=0o700, exist_ok=True)
-    tmp = os.path.join(GROUPS_DIR, f".{pgid}.{os.getpid()}")
-    with open(tmp, "w", encoding="utf-8") as f:
+    f, tmp = new_file(GROUPS_DIR, f".{pgid}.{os.getpid()}")
+    with f:
         f.write(f"{p.start[0]} {p.start[1]} {boot_time() or '?'} {job} {owner} "
                 f"{re.sub(r'[^A-Za-z0-9._ -]', '_', label)[:80]}\n")
     os.replace(tmp, os.path.join(GROUPS_DIR, str(pgid)))
@@ -673,6 +700,15 @@ def subtree_groups(top, procs=None):
     return sorted(g for g, (job, _) in registered_groups(procs).items() if in_subtree(job, top))
 
 
+def subtree_proofs(top, procs=None):
+    """{pgid: record} for the same groups as subtree_groups: each with the record that proves it now.
+    A wrapper chooses the groups to stop with this, and gives the result to end_groups: the
+    record goes with the group id to the signal, so the id is signalled only while it is still
+    that group. Raises OSError like subtree_groups."""
+    procs = processes(os.getuid()) if procs is None else procs
+    return {g: rec[2] for g, rec in group_proofs(procs)[0].items() if in_subtree(rec[0], top)}
+
+
 def child_ended(child):
     """True once our child process (a subprocess.Popen) has ended. It is not reaped here: until
     the caller reaps it (child.wait()), its pid, and so its process group id, stays ours."""
@@ -712,14 +748,19 @@ def group_alive(pgid):
 def end_groups(pgids, grace, child=None):
     """TERM every group, then KILL what is left after `grace` seconds. True when all are gone.
 
+    pgids: {pgid: record}, as the caller chose the groups (subtree_proofs: the
+    record that proved each one then; None for the group of `child`), or a list
+    of group ids, whose records are read now.
+
     Right before each signal, each group must still be the one that the caller
     meant: the group of `child` while the caller has not reaped it (its pid, and
     so the group id, stays reserved), or a registered group whose record proves
-    it now and is the same record as at the start. Any other group id (the
-    child was reaped, the record changed or cannot be proven) is never
-    signalled: it is reported on stderr, and the result is False. The id of a
-    group that ends could be reused in the microseconds between this check and
-    the signal; that race is out of scope."""
+    it now and is the same record as when the caller chose it. Any other group
+    id (the child was reaped, the record changed or cannot be proven, the id
+    belongs to another job by now) is never signalled: it is reported on
+    stderr, and the result is False. The id of a group that ends could be
+    reused in the microseconds between this check and the signal; that race is
+    out of scope."""
     def own(g):
         return child is not None and g == child.pid and child.returncode is None
 
@@ -729,9 +770,12 @@ def end_groups(pgids, grace, child=None):
         except OSError:
             return {}  # without a process list, only the caller's own child is proven
 
-    first = proofs()
-    expected = {g: first.get(g) for g in pgids}
-    left, lost = list(pgids), []
+    if isinstance(pgids, dict):
+        expected = dict(pgids)
+    else:
+        first = proofs()
+        expected = {g: first.get(g) for g in pgids}
+    left, lost = list(expected), []
     for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5.0)):
         left = [g for g in left if group_alive(g)]
         if not left:
@@ -744,6 +788,74 @@ def end_groups(pgids, grace, child=None):
                 print(f"{ME}: process group {g} is no longer proven to be the one that was started (its leader "
                       "was reaped, or its record changed); it was not signalled", file=sys.stderr)
         left = same
+        for g in left:
+            try:
+                os.killpg(g, sig)
+            except OSError:
+                pass
+        deadline = time.monotonic() + wait
+        while left and time.monotonic() < deadline:
+            time.sleep(0.2)
+            left = [g for g in left if group_alive(g)]
+    return not left and not lost
+
+
+def started_groups(procs, root):
+    """The ids of the process groups that hold a process which `root` (a pid) started, directly
+    or through others: found by parent pid, in one snapshot. This stands in for the group
+    records when a wrapper cannot read them. With `root` the command of a wrapper, each such
+    group is the job's own: the command runs in a new session, and only a process of that
+    session (so one that the command started) can make or join a group there. A process
+    whose parents have all ended is not found by parent pid (launchd adopted it), but it is
+    still a member of its group. Never the caller's own group."""
+    children = {}
+    for p in procs:
+        children.setdefault(p.ppid, []).append(p)
+    found, todo, seen = set(), [root], {root}
+    while todo:
+        for p in children.get(todo.pop(), ()):
+            if p.pid not in seen:
+                seen.add(p.pid)
+                todo.append(p.pid)
+                found.add(p.pgid)
+    return {g for g in found if g > 1 and g != os.getpgrp()}
+
+
+def end_started(child, grace):
+    """TERM, then KILL after `grace` seconds, every process group that holds a process which
+    `child` started (started_groups), and the group of `child` while the caller has not reaped
+    it: what a wrapper does when it cannot read the group records. Right before each signal a
+    group must be proven again, with a new look at the processes: it holds a process that the
+    child started, now; or a process that was in it at the first signal is still in it (then
+    its id was never free, so it is the same group). Any other group is not signalled: it is
+    reported on stderr, and the result is False. True when all are gone."""
+    seen, left, lost = {}, [], []  # seen: {pgid: its members, (pid, start), when it was first found}
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5.0)):
+        ours, members = set(), {}
+        try:
+            procs = processes(os.getuid())
+            ours = started_groups(procs, child.pid)
+            for p in procs:
+                if not p.zombie:
+                    members.setdefault(p.pgid, set()).add((p.pid, p.start))
+        except OSError:
+            pass  # without a process list, only the caller's own child is proven
+        if child.returncode is None:
+            ours.add(child.pid)
+        for g in ours:
+            seen.setdefault(g, members.get(g, set()))
+        left = []
+        for g in sorted(seen):
+            if not group_alive(g):
+                continue
+            if g in ours or seen[g] & members.get(g, set()):
+                left.append(g)
+            elif g not in lost:
+                lost.append(g)
+                print(f"{ME}: process group {g} is no longer proven to hold what was started; it was not "
+                      "signalled", file=sys.stderr)
+        if not left:
+            break
         for g in left:
             try:
                 os.killpg(g, sig)
@@ -769,8 +881,8 @@ def write_sim_record(udid, name, job="", owner=None):
     p = proc_info(owner) if owner else None
     lines = [f"udid={udid.upper()}", f"name={name}", f"created={int(time.time())}", f"job={job}",
              f"owner_pid={p.pid if p else ''}", f"owner_start={f'{p.start[0]}.{p.start[1]}' if p else ''}"]
-    tmp = os.path.join(SIMS_DIR, f".{udid.upper()}.{os.getpid()}")
-    with open(tmp, "w", encoding="utf-8") as f:
+    f, tmp = new_file(SIMS_DIR, f".{udid.upper()}.{os.getpid()}")
+    with f:
         f.write("\n".join(lines) + "\n")
     os.replace(tmp, os.path.join(SIMS_DIR, udid.upper()))
 
@@ -796,10 +908,15 @@ def sim_records():
 
 
 def remove_sim_record(udid):
+    """Remove the record of one simulator. -> None when there is no record now (also when
+    there was none), else why it could not be removed."""
     try:
         os.remove(os.path.join(SIMS_DIR, udid.upper()))
-    except OSError:
+    except FileNotFoundError:
         pass
+    except OSError as e:
+        return e.strerror or str(e)
+    return None
 
 
 def owner_alive(rec):
@@ -816,6 +933,7 @@ def owner_alive(rec):
 # Satellites never deletes a folder outright: it moves it into the user's Trash
 # (~/.Trash), under a new name. That is one rename on the same disk, so a wrong
 # choice can always be put back. The space comes free when the Trash is emptied.
+# A home folder without a Trash gets one when a delete runs, never before.
 
 class TrashError(Exception):
     """The item cannot be moved to the Trash; the message says why. Nothing was moved."""
@@ -841,39 +959,68 @@ def _rename_excl(src, dst):
         raise OSError(err, os.strerror(err), src)
 
 
-def trash_folder():
+def trash_folder(make=False):
     """The user's Trash folder, ~/.Trash, when it can take items: a real folder (not a symlink)
-    that belongs to this user. Raises TrashError otherwise."""
+    that belongs to this user. A home folder can be without one: macOS makes it when the Finder
+    first needs it, so an account that is used over SSH only has none. Then, with make, it is
+    made, for this user only (mode 700). Without make nothing is made, and the path is given
+    when the Trash can be made: the home folder is this user's and can be written. Raises
+    TrashError otherwise."""
     trash = os.path.join(HOME, ".Trash")
     try:
-        st = os.lstat(trash)
-    except OSError:
-        raise TrashError(f"there is no Trash folder ({trash})")
+        try:
+            st = os.lstat(trash)
+        except FileNotFoundError:
+            home = os.stat(HOME)
+            if not stat.S_ISDIR(home.st_mode) or home.st_uid != os.getuid() or not os.access(HOME, os.W_OK | os.X_OK):
+                raise TrashError(f"there is no Trash folder ({trash}), and none can be made in {HOME}")
+            if not make:
+                return trash
+            mask = os.umask(0o077)  # mode 700, whatever the caller's umask
+            try:
+                os.mkdir(trash, 0o700)
+            except FileExistsError:
+                pass  # made meanwhile: checked below, like any Trash that was there
+            finally:
+                os.umask(mask)
+            st = os.lstat(trash)
+    except OSError as e:
+        raise TrashError(f"there is no Trash folder ({trash}), and none can be made ({e.strerror})")
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
         raise TrashError(f"{trash} is not a folder of yours (or it is a symlink)")
     return trash
 
 
-def trash_for(path):
+def trash_for(path, make=False):
     """The Trash folder that move_to_trash(path) would use. Raises TrashError when it cannot take this
-    item: no usable Trash, or a Trash on another disk than the item. Moves nothing."""
+    item: no usable Trash (and none that can be made), or a Trash on another disk than the item.
+    Moves nothing. A missing Trash is made only with make, and only once the item is known to go
+    there: after the check of the disk."""
     trash = trash_folder()
     try:
         item = os.lstat(path)
     except OSError as e:
         raise TrashError(f"cannot read it ({e.strerror})")
-    if item.st_dev != os.lstat(trash).st_dev:
+    try:
+        try:
+            disk = os.lstat(trash).st_dev
+        except FileNotFoundError:
+            disk = os.stat(HOME).st_dev  # a Trash that is still to be made will be on the home folder's disk
+    except OSError as e:
+        raise TrashError(f"cannot read the Trash folder {trash} ({e.strerror})")
+    if item.st_dev != disk:
         raise TrashError(f"it is on another disk than your Trash ({trash}); Satellites moves an item to the Trash "
                          "only on the same disk")
-    return trash
+    return trash_folder(make=True) if make else trash
 
 
 def move_to_trash(path):
     """Move one file or folder into the user's Trash, under a new name that no item there has:
     "<name> <date> <time>". One rename on the same disk; nothing is copied or deleted. -> the
-    new path. Raises TrashError (nothing moved) when the Trash cannot be used or is on another
-    disk than the item, and OSError when the rename fails."""
-    trash = trash_for(path)
+    new path. A home folder without a Trash gets one first (trash_folder). Raises TrashError
+    (nothing moved) when the Trash cannot be used or is on another disk than the item, and
+    OSError when the rename fails."""
+    trash = trash_for(path, make=True)
     base = os.path.basename(path.rstrip(os.sep)) or "item"
     stamp = time.strftime("%Y-%m-%d %H.%M.%S")
     for n in range(1, 1000):
@@ -920,9 +1067,35 @@ def never_ids():
     return ids
 
 
-def broad_reason(path, never=None):
-    """Why a folder must never be a root, or None: the home folder, a folder above it, a broad
-    folder, a git checkout, or a folder whose direct children hold git checkouts."""
+def repository_inside(path, deadline=None):
+    """The first .git (a folder, a file or a symlink of that name, in any letter case) at any
+    depth inside a folder, as a path relative to it, or None. One .git does not count: the one at
+    the top of a Swift package checkout (a folder directly in a SourcePackages/checkouts
+    folder), which Xcode fetched and can fetch again. Reads every folder, follows no symlink.
+    Raises OSError when a folder cannot be read, and TimeoutError past `deadline` (a
+    time.monotonic() value): then nothing is proven."""
+    todo = [path]
+    while todo:
+        folder = todo.pop()
+        if deadline is not None and time.monotonic() > deadline:
+            raise TimeoutError()
+        with os.scandir(folder) as entries:
+            for e in entries:
+                if e.name.lower() == ".git":
+                    rel = os.path.relpath(e.path, path)
+                    above = rel.lower().split(os.sep)[:-1]
+                    if above[-3:-1] != ["sourcepackages", "checkouts"]:
+                        return rel
+                elif e.is_dir(follow_symlinks=False):
+                    todo.append(e.path)
+    return None
+
+
+def broad_reason(path, never=None, seconds=None):
+    """Why a folder must stay in the backup (setup --time-machine), or None when it is proven
+    to be none of these: the home folder, a folder above it, a broad folder, a git checkout, or
+    a folder that holds a git repository at any depth (repository_inside). A folder that cannot
+    be read, or not within `seconds`, is not proven: that is a reason too."""
     try:
         if identity(path) in (never_ids() if never is None else never):
             return "your home folder, a folder above it, or a broad folder"
@@ -931,11 +1104,13 @@ def broad_reason(path, never=None):
     if os.path.lexists(os.path.join(path, ".git")):
         return "a git checkout"
     try:
-        children = os.listdir(path)
+        inside = repository_inside(path, None if seconds is None else time.monotonic() + seconds)
+    except TimeoutError:
+        return f"it holds more than could be read in {seconds:g} seconds, so it is not proven to hold no git repository"
     except OSError as e:
-        return f"cannot read it ({e.strerror})"
-    if any(os.path.lexists(os.path.join(path, c, ".git")) for c in children):
-        return "it holds git checkouts"
+        return f"cannot read all of it ({e.filename or path}: {e.strerror})"
+    if inside:
+        return f"it holds a git repository ({inside})"
     return None
 
 
@@ -971,6 +1146,35 @@ def log_open(path, limit):
         return f
     except FileExistsError:
         return open(path, "a", encoding="utf-8")
+
+
+def rotate_stderr(name, limit=1_000_000):
+    """For a script that a LaunchAgent runs. launchd sends its error output to
+    ~/Library/Logs/satellites/<name>.err (the plist names that file), and nothing else ever
+    shortens it. When stderr is that file: an empty one gets the first line of a Satellites
+    log, and one over `limit` bytes moves to <file>.1 under the rule of log_open (only a file
+    that starts with that line, never over a .1 that Satellites did not make); a new file then
+    takes its place as stderr. Any other stderr is left alone. Never fails: the file just grows
+    then. Call it before the settings are read: a setting that stops the script on every start
+    writes one line each time."""
+    path = os.path.join(HOME, "Library", "Logs", "satellites", f"{name}.err")
+    try:
+        st, err = os.lstat(path), os.fstat(2)
+        if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (err.st_dev, err.st_ino):
+            return
+        if st.st_size == 0:
+            os.write(2, (LOG_HEAD + "\n").encode())
+            return
+        old = path + ".1"
+        if st.st_size > limit and _made_by_us(path) and \
+                (not os.path.lexists(old) or (_made_by_us(old) and not os.path.islink(old))):
+            os.replace(path, old)
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            os.write(fd, (LOG_HEAD + "\n").encode())
+            os.dup2(fd, 2)
+            os.close(fd)
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------- idle and in use

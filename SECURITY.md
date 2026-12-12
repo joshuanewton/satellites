@@ -18,9 +18,9 @@ line in [CHANGELOG.md](CHANGELOG.md) once it is public.
 The same form takes reports of a conduct problem
 ([CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)): start the title with "Conduct".
 
-## What counts
+## What counts as a security problem
 
-Satellites runs with your user's rights. These count as security problems:
+Satellites runs with your user's rights. These count:
 
 - a script that deletes, stops or changes something outside its documented
   scope (a protected simulator, a folder that is not build output, a process

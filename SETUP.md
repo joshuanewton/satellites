@@ -27,7 +27,7 @@ order, and talk to the person in plain, short sentences.
    person in step 9.
 7. **If a command fails, stop and show the error.** Do not work around it.
    Two results are not failures: a "not found" line of the tool check in
-   step 1, and the verdict that `satellites health` exits with in step 8.
+   step 1, and a verdict of `satellites health` (exit code 0 to 4) in step 8.
 
 ## Step 1: look at the Mac (read-only)
 
@@ -45,12 +45,10 @@ echo "$SHELL"
 
 The `for` line prints the path of each tool that is installed and "not found"
 for each one that is missing. It never fails, and none of the four tools is
-required at this point:
-
-- `git` is needed only to download Satellites in step 3 (Xcode comes with it);
-- `brew` (Homebrew) is needed only for a Homebrew install and for simslim;
-- `satellites` is not found until step 3, unless Satellites is installed already;
-- `simslim` is optional (step 3 asks about it).
+required at this point: `git` is needed only for the download in step 3
+(Xcode comes with it), `brew` (Homebrew) only for a Homebrew install and for
+simslim, `satellites` is not found until step 3 unless it is installed
+already, and `simslim` is optional.
 
 What is required is Xcode with an iOS simulator runtime, and `python3`. Stop
 and tell the person what is missing if:
@@ -59,9 +57,18 @@ and tell the person what is missing if:
 - there is no iOS simulator runtime (to add one: Xcode, Settings, Components);
 - `python3` is missing or older than 3.9 (`xcode-select --install` gives one).
 
-CI tests Satellites on macOS 15 and on GitHub's newest macOS runner. On an
-older macOS, say that it is untested there, and go on only if the person
-agrees.
+On a new Mac, or a headless one where nobody has opened Xcode, show the person
+these commands. They run them (rules 4 and 5), and then you repeat this step:
+
+- `sudo xcodebuild -license accept` accepts the Xcode license; until then,
+  `xcodebuild`, `simctl` and `git` stop with a license message.
+- `xcodebuild -runFirstLaunch` installs the components that Xcode adds when
+  someone first opens it, which `simctl` needs.
+- `xcodebuild -downloadPlatform iOS` downloads an iOS simulator runtime
+  (several GB), without which no simulator can be created.
+
+On a macOS older than 15, say that Satellites is untested there, and go on
+only if the person agrees.
 
 If `satellites` is already installed, also run `satellites status`, and then
 offer only the steps that are still missing.
@@ -91,9 +98,12 @@ available, so tell the person.
   > `git clone https://github.com/joshuanewton/satellites.git ~/satellites`
 
   After a "yes", run it. A clone is not in `PATH`: call it by its full path,
-  `~/satellites/bin/satellites`, in place of `satellites` in every step below
-  (or, after a "yes", add `~/satellites/bin` to `PATH` in the person's shell
-  file). Commands that `satellites` runs find `satellites` by themselves, so
+  `~/satellites/bin/satellites`, in place of `satellites` in every step below.
+  Or, after a "yes", add the line `export PATH="$HOME/satellites/bin:$PATH"`
+  to `~/.zshenv` if the shell from step 1 is zsh (every zsh reads that file,
+  including `zsh -c` and the shells that agents start), or to
+  `~/.bash_profile` if it is bash. Commands that `satellites` runs find
+  `satellites` by themselves, so
   `~/satellites/bin/satellites capped-run -- satellites simslim-guard ...`
   works. Tell the person to keep the folder where it is, because the
   LaunchAgents run the scripts from it. Do not clone into Documents, Desktop,
@@ -140,7 +150,8 @@ Explain each of these in a sentence or two:
 
 Ask, then run the same command without `--dry-run`. macOS may show a
 "Background Items Added" notice for each LaunchAgent; tell the person that it
-is expected.
+is expected. If nobody is logged in at the Mac's screen (you work over SSH),
+tell the person that the LaunchAgents load at the next login.
 
 Then ask about each option on its own. Show `--dry-run` first, and run
 `satellites setup` again with the option only after a "yes".
@@ -149,21 +160,20 @@ Then ask about each option on its own. Show `--dry-run` first, and run
   a cap on test workers per test run (1 below 32 GB of RAM, else 2; the number
   of build slots also follows RAM). It puts a small `xcodebuild` in
   `~/.local/share/satellites/bin`. If the shell from step 1 is zsh, it adds
-  that folder to the front of `PATH` with a marked block in `~/.zshenv` (also
-  read by the shells that agents start), `~/.zprofile` (login shells) and
-  `~/.zshrc`. For agents that run `bash -lc`, and for any other shell, it
-  prints the line to add; show it to the person. New terminals and agent
-  sessions pick the lock up.
+  that folder to the front of `PATH` with a marked block in `~/.zshenv`,
+  `~/.zprofile` and `~/.zshrc`. For agents that run `bash -lc`, and for any
+  other shell, it prints the line to add; show it to the person. New
+  terminals and agent sessions pick the lock up.
 - `--time-machine`: Time Machine skips Xcode build output (DerivedData,
   `~/.derived`, parallel-test clones). This uses `tmutil addexclusion`.
 
 ## Step 5: Spotlight for Xcode projects (ask first)
 
-Spotlight indexes every file that Xcode builds write, which costs CPU on a
-busy Mac. Ask:
+Ask:
 
-> Spotlight indexes Xcode build output and agent checkouts. May I show you
-> how to exclude those folders?
+> Spotlight indexes every file that Xcode builds write, which costs CPU on a
+> busy Mac. May I show you how to exclude the build folders and the agents'
+> checkouts?
 
 If the answer is yes, the person has to do it, because no supported command
 excludes one folder. Open System Settings with
@@ -195,8 +205,8 @@ Ask:
 > again, and then delete it? Your own simulators are not touched.
 
 Then run it as one job. job-sim creates the simulator, gives the command its
-UDID in `$SIM_UDID`, and deletes the simulator when the command ends (also
-when a step fails):
+UDID in `$SIM_UDID`, and deletes the simulator when the command ends, even if
+a step fails:
 
 ```sh
 satellites job-sim run setup-measure --time 2400 -- sh -c '
@@ -214,13 +224,14 @@ reap`, which only reports. Do not delete the simulator in any other way.
 
 ```sh
 satellites health
-satellites cleanup
+[ $? -le 4 ] && satellites cleanup
 ```
 
-Run both. The exit code of `satellites health` is its verdict, not a failure:
-0 `OK`, 1 `WAIT`, 2 `STOP`, 3 `UNKNOWN`, 4 `LOW-DISK`. Tell the person the
-verdict line. After `LOW-DISK` the cleanup report is what they need next.
-Any other exit code is a failed command (rule 7).
+Run the two lines as one command. The exit code of `satellites health` is its
+verdict, not a failure: 0 `OK`, 1 `WAIT`, 2 `STOP`, 3 `UNKNOWN`,
+4 `LOW-DISK`. Tell the person the verdict line. After `LOW-DISK` the cleanup
+report is what they need next. Any other exit code is a failed command: the
+second line then skips the cleanup report and fails, so stop there (rule 7).
 
 `satellites cleanup` only reports; it never deletes. Show its "would-delete"
 lines and the "by hand" command under each. Do not run any of those commands
@@ -233,6 +244,7 @@ End with one table. One row for each change that you made:
 | What changed | How to undo it |
 |---|---|
 | Downloaded Satellites to `~/satellites` (git clone) | after `satellites undo --apply`: `rm -rf ~/satellites` |
+| `PATH` line for `~/satellites/bin` in `~/.zshenv` or `~/.bash_profile` | delete that line |
 | Homebrew: installed satellites | `brew uninstall satellites` |
 | Homebrew: installed simslim | `brew uninstall simslim` |
 | Config `~/.config/satellites/config`, protects: <UDIDs> | kept by undo; the person deletes the file if they no longer want it |
@@ -247,8 +259,9 @@ Leave out the rows for steps that did not happen. Then give the next steps:
 - After about a week, read `~/Library/Logs/satellites/memguard.log`. If every
   line is right, run `satellites setup --apply-memguard`. Later runs of setup
   keep that mode, and `satellites setup --observe-memguard` switches back.
-- Run `satellites cleanup` when the disk fills up: it lists what can go, with
-  the command for each item, and deletes nothing itself.
+- Run `satellites cleanup` when the disk fills up: it lists what could go,
+  with a delete command for each item that it can prove is safe, and deletes
+  nothing itself.
 - Wrap heavy agent jobs: see "Wrap the heavy work" in
   `docs/14-install-and-commands.md`, and the agent brief in
   `docs/11-background-agents.md`.

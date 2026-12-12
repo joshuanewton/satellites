@@ -1,4 +1,4 @@
-# Agents never block the chat
+# Keep your chat free while agents work
 
 ## The problem
 
@@ -24,18 +24,17 @@ checkout, their edits mix.
   the Mac awake.
 - **Save a job's worktree before you remove it.** Commit its final content to
   a private ref first. Ignored files are not in such a commit, so jobs should
-  keep nothing important in them (see
-  [Storage cleanup](07-storage-cleanup.md#worktrees-report-never-delete)).
+  keep nothing important in them: see
+  [the checks](07-storage-cleanup.md#remove-old-worktrees-without-losing-work).
 
-### Deny rules for agent shells
+### Deny risky commands in agent shells
 
 Agent CLIs let you deny shell commands. Deny these for every job:
 
 - git commands that change history or remotes: `push`, `commit`, `reset`,
   `rebase`, `checkout`, `switch`, `branch`, `stash`, `worktree`, `clean`, ...
 - `xcrun simctl erase`, `delete`, `shutdown all`, `runtime`; `killall`, `pkill`
-  (`PROTECTED_SIMS` binds the Satellites scripts only, so these rules are what
-  keeps an agent's own `simctl` away from your simulators);
+  (only these rules keep an agent's own `simctl` away from your simulators);
   `simslim`, and the `satellites` commands that change the Mac (`setup`,
   `undo`, `cleanup`, `job-sim`, `simslim-guard`, `memguard`): the job runner
   uses those, not the agent. Agents keep `health`, `capped-run`, `test-change`
@@ -45,14 +44,13 @@ Agent CLIs let you deny shell commands. Deny these for every job:
 - network tools, unless the job needs them.
 
 A job that needs a simulator gets `xcodebuild` and `simctl` back, but only for
-its own disposable simulator (see
-[Disposable simulators](02-disposable-simulators.md)). Its brief names the UDID.
+its own disposable simulator. Its brief names the UDID.
 
-### Heavy and light
+### Queue only the jobs that build or test
 
 - **Light** (no queue): reviews, plans, research, text edits.
-- **Heavy** (queue, see [Heavy-job queue](03-heavy-job-queue.md)): jobs that
-  build, test, or boot a simulator.
+- **Heavy** ([the queue](03-heavy-job-queue.md)): jobs that build, test, or
+  boot a simulator.
 - **Reviewers get no simulator.** They read the whole repo and attach a failing
   test (code and exact test name) to each finding. Someone else runs the test.
   A finding that its test reproduces blocks the change.
@@ -101,21 +99,14 @@ job id down. At the end of the job, at a limit, or on TERM, the outer wrapper
 stops every process group of the job, the inner one's too, with TERM and then
 KILL after its grace. The inner wrapper gets a shorter grace, so it ends its
 own work first, and only then is the simulator deleted. If job-sim itself is
-killed with `kill -9`, the job and its simulator stay: `satellites status`
-shows them, and `satellites job-sim reap` lists them with the command that
-deletes each simulator by hand.
+killed with `kill -9`, the job and its simulator stay
+([what to do then](02-disposable-simulators.md#how-it-works)).
 
-**The limits cover the job's registered process groups, not every process
-that the agent starts.** In the launcher above, `capped-run` limits the agent
-CLI's own group. Some agent CLIs start each tool shell in a new process
-group, and a build that such a shell starts is then outside the job: it is
-neither counted nor stopped. Have the agent run its builds and tests through
-`satellites capped-run` or `satellites test-change`, as the brief below says,
-so that they join the job ([what the limits cover](06-memory-guard.md)).
-
-The wrappers start the job in a new session, without a terminal. That suits
-jobs that run on their own, like these, and not a program that waits for your
-keyboard.
+**The limits cover only what runs through a wrapper.** Some agent CLIs start
+each tool shell in a new process group, and a build that such a shell starts
+is outside the job ([known limits](15-known-limits.md#limits-of-the-tools)).
+Have the agent run its builds and tests through `satellites capped-run` or
+`satellites test-change`, as the brief below says, so that they join the job.
 
 Three habits keep this manageable:
 
@@ -125,7 +116,7 @@ Three habits keep this manageable:
 - If a change still fails review after three rounds, stop and look at its
   design again.
 
-### A brief for iOS agent jobs
+### Give every agent job this brief
 
 Put this in your app repo's agent instructions (`AGENTS.md`, `CLAUDE.md` or
 your agent CLI's equivalent). Adjust the names.
@@ -149,7 +140,6 @@ your agent CLI's equivalent). Adjust the names.
 
 ## Pitfalls
 
-- **Never run the agent CLI in the foreground of the chat.**
 - **Deny rules and worktrees are not a sandbox.** Do not run agents on code from
   outside contributors (pull requests from forks) on this Mac, under your
   account. Use a disposable, unprivileged runner for that.

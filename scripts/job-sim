@@ -34,9 +34,11 @@ Rules:
     whole folder, at any depth), and one that is in use (a process has a file
     open in its folder, or names its UDID). Those checks take time, so right
     before the delete it looks again: the record, the job, the name and the
-    state must be as they were, or it refuses. It reads PROTECTED_SIMS again
-    right before the delete. A config file that cannot be read, or that is a
-    symlink to nothing, keeps the simulator.
+    state must be as they were, or it refuses. That look asks simctl, which
+    takes time too, so after it the idle check and the in-use check run once
+    more. It reads PROTECTED_SIMS again right before the delete. A config
+    file that cannot be read, or that is a symlink to nothing, keeps the
+    simulator.
   - Every shutdown and delete that job-sim makes, on every path (the end of
     a run, after slimming, after a failed record), comes right after a new
     read of PROTECTED_SIMS. run reads it again too right before the command
@@ -47,6 +49,8 @@ Rules:
     under one job id (wrappers inside it join the same job), with a time
     limit. At the end, at the limit, or on TERM, INT or HUP, every proven
     process group of the job gets TERM, then KILL after JOB_SIM_GRACE seconds.
+    (A HUP that was ignored when job-sim started, as under nohup, stays
+    ignored: the job goes on.)
     Only when every registered group of the job is proven gone is the
     simulator shut down and deleted. Otherwise it is kept, with its record,
     and job-sim says so (`job-sim reap` lists it). If the group cannot be
@@ -58,6 +62,8 @@ Rules:
     its job that still run, and prints the command that removes the record.
     When simctl cannot list the simulators, the state is unknown: reap never
     calls a simulator gone then.
+  - When simctl cannot list the simulators at the end of a run, job-sim
+    cannot look at its simulator: it keeps it, with its record, and says so.
   - Every simctl call has a time limit and runs in its own process group.
   - It never runs `simctl delete unavailable`, `erase` or `shutdown all`, and
     it never signals processes outside the job's registered process groups.
@@ -90,7 +96,6 @@ import os
 import re
 import secrets
 import shlex
-import signal
 import subprocess
 import sys
 import time
@@ -153,14 +158,19 @@ def run(cmd, timeout):
     return p.returncode, out
 
 
+class SimctlFailed(SystemExit):
+    """simctl could not list what job-sim asked for. It ends the command like any error (exit 1,
+    with its message), except at the end of a run, which keeps the simulator and says so."""
+
+
 def simctl_json(*what):
     rc, out = run(["xcrun", "simctl", "list", "--json", *what], TIMEOUT)
     if rc != 0:
-        raise SystemExit("job-sim: simctl list failed")
+        raise SimctlFailed("job-sim: simctl list failed")
     try:
         return json.loads(out)
     except ValueError:
-        raise SystemExit("job-sim: simctl list gave no JSON")
+        raise SimctlFailed("job-sim: simctl list gave no JSON")
 
 
 def devices():
@@ -225,7 +235,10 @@ def create(name, job, owner):
     except OSError as e:
         if not still_unprotected(udid):
             raise SystemExit(f"job-sim: cannot record {full} ({e}); it is kept, without a record")
-        run(["xcrun", "simctl", "delete", udid], TIMEOUT)
+        rc, _ = run(["xcrun", "simctl", "delete", udid], TIMEOUT)
+        if rc != 0:
+            raise SystemExit(f"job-sim: cannot record {full} ({e}), and could not delete it again: {full} ({udid}) "
+                             "is left, without a record. Delete it by hand in Xcode, after a check.")
         raise SystemExit(f"job-sim: cannot record {full} ({e}); deleted it again")
     say(f"created {full} ({udid}) on {runtime.rsplit('.', 1)[-1]}")
     return udid, full
@@ -316,11 +329,15 @@ def delete(udid, apply, owner_ok=False):
         say(f"refusing {udid}: {why}")
         return 1
     if known is None:
-        if apply:
-            satlib.remove_sim_record(udid)
-            say(f"{udid} does not exist; its record is removed")
-        else:
+        if not apply:
             say(f"{udid} does not exist; --apply would remove its record")
+            return 0
+        kept = satlib.remove_sim_record(udid)
+        if kept:
+            say(f"{udid} does not exist, but its record could not be removed ({kept}): "
+                f"{os.path.join(satlib.SIMS_DIR, udid.upper())}")
+            return 1
+        say(f"{udid} does not exist; its record is removed")
         return 0
     name, state = known
     if not owner_ok:
@@ -343,6 +360,10 @@ def delete(udid, apply, owner_ok=False):
             why = "it no longer exists"
         if not why and known_now[1] != "Shutdown":
             why = f"it is {known_now[1]} now, not Shutdown"
+        if not why:
+            # That look asked simctl, which takes time too. Idle and not in use, once more: these
+            # are the last checks before the delete.
+            why = report_checks(udid, known_now[1])
         if why:
             say(f"refusing {name} ({udid}): {why}. It changed while job-sim checked it; nothing was deleted")
             return 1
@@ -359,8 +380,9 @@ def delete(udid, apply, owner_ok=False):
     if rc != 0:
         say(f"could not delete {name} ({udid}). This retries: {SAT} job-sim delete {udid} --apply")
         return 1
-    satlib.remove_sim_record(udid)
-    say(f"deleted {name} ({udid})")
+    kept = satlib.remove_sim_record(udid)
+    say(f"deleted {name} ({udid})" + (f"; its record could not be removed ({kept}): "
+                                     f"{os.path.join(satlib.SIMS_DIR, udid.upper())}" if kept else ""))
     return 0
 
 
@@ -369,11 +391,13 @@ def stop_job(job, extra=(), child=None, grace=GRACE):
     job-sim started itself). True only when they are gone and no registered group of the job,
     proven or not, has a live member left."""
     try:
-        groups = set(satlib.subtree_groups(job)) | set(extra)
+        groups = satlib.subtree_proofs(job)  # each group with the record that proves it now
     except OSError:
-        satlib.end_groups(sorted(extra), grace, child)
+        satlib.end_groups(dict.fromkeys(extra), grace, child)
         return False  # without a process list nothing is proven
-    if not satlib.end_groups(sorted(groups), grace, child):
+    for g in extra:
+        groups.setdefault(g, None)
+    if not satlib.end_groups(groups, grace, child):
         return False
     return live_groups(job) == []
 
@@ -394,8 +418,7 @@ def run_job(name, cmd, do_slim, limit):
     def on_signal(signum, _frame):
         stopping.append(signum)
 
-    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        signal.signal(sig, on_signal)
+    satlib.catch_stop_signals(on_signal)
     udid, full = create(name, job, os.getpid())
     child = None
     rc = None
@@ -458,7 +481,13 @@ def run_job(name, cmd, do_slim, limit):
         elif not handed_over:
             torn_down = False  # protected now, or unknown: kept
         else:
-            torn_down = delete(udid, apply=True, owner_ok=True) == 0
+            try:
+                torn_down = delete(udid, apply=True, owner_ok=True) == 0
+            except SimctlFailed as e:
+                # Without the list of the simulators, job-sim cannot look at its own: it is kept.
+                say(f"{str(e).replace('job-sim: ', '', 1)}, so {full} ({udid}) could not be shut down and deleted; "
+                    f"it and its record are kept. This lists them: {SAT} job-sim reap")
+                torn_down = False
         if not torn_down:
             say(f"teardown failed: {full} ({udid}) was not deleted")
             if rc == 0:

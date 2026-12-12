@@ -1,4 +1,4 @@
-# Heavy-job queue
+# Stop your Mac freezing when many builds run
 
 ## The problem
 
@@ -18,7 +18,8 @@ The queue has a floor, a ceiling, and a look at the Mac in between:
   below 32 GB of RAM, and 2 from there.
 - **Ceiling (`HEAVY_MAX`):** at most this many heavy jobs run. The default is
   2 below 32 GB, 3 below 64 GB, and 4 from there
-  ([Sizing the Mac](13-sizing-the-mac.md) says how to change it).
+  ([Choose limits that fit your Mac](13-sizing-the-mac.md) says how to change
+  it).
 - **Between:** a waiting job takes a slot above the floor only while the Mac
   has room:
   - the 1-minute load average is at or under the number of CPU cores, **and**
@@ -30,12 +31,9 @@ The queue has a floor, a ceiling, and a look at the Mac in between:
 - The rule only decides starts. It never stops or slows a running job; the
   [memory guard](06-memory-guard.md) stays the safety net.
 
-Build tools do the same: `make -j 6 -l 18`, or GNU parallel with `--load` and
-`--memfree`.
-
 Each slot is a kernel lock (`flock`, taken through Python's `fcntl` module) on
 an open file, held by the job and its children. The kernel frees the slot when
-the last of them exits, also after a crash or `kill -9`. A child that outlives
+the last of them exits, even after a crash or `kill -9`. A child that outlives
 the job (a server it started) keeps the slot until it exits;
 `satellites heavy-slot --status` lists every process that holds a slot.
 
@@ -93,11 +91,12 @@ failing test to each finding, and someone else runs the test.
 2. Look at the queue with `satellites heavy-slot --status`. It shows each
    slot, the processes that hold it, and the readings.
 3. Tune `HEAVY_MIN`, `HEAVY_MAX`, `HEAVY_GAP` and `HEAVY_MEM_DIVISOR` in
-   `~/.config/satellites/config`. [Sizing the Mac](13-sizing-the-mac.md) has
-   the table by RAM.
+   `~/.config/satellites/config`.
+   [Choose limits that fit your Mac](13-sizing-the-mac.md) has the table by RAM.
 4. Raise the build slots together with the heavy slots
-   (see [Build lock](04-build-lock.md)). In one example with one build slot,
-   3-4 heavy jobs waited for the build lock for about a quarter of their time.
+   ([Stop builds competing for the CPU](04-build-lock.md)). In one example
+   with one build slot, 3-4 heavy jobs waited for the build lock for about a
+   quarter of their time.
 
 ## Pitfalls
 
@@ -114,6 +113,3 @@ failing test to each finding, and someone else runs the test.
   later.
 - **heavy-slot needs python3**, because it takes its lock through Python's
   `fcntl` module. It checks this at start and exits 69 if it cannot lock.
-- **An idea that is not built yet:** take the slot at a job's first build
-  instead of at its start. In the replay above, that cut the mean wait of
-  building jobs from 89 to 27 minutes.

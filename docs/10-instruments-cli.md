@@ -1,4 +1,4 @@
-# Instruments from the command line
+# Find out why a screen is slow
 
 ## The problem
 
@@ -18,8 +18,8 @@ report numbers before and after the fix.
 
 ## Example results
 
-What worked and what did not on a simulator, with one Xcode version. Newer
-versions can differ:
+This is what worked and what did not on a simulator, with one Xcode version.
+Newer versions can differ:
 
 | | Result |
 |---|---|
@@ -69,7 +69,6 @@ before you record. Report simulator numbers from before and after the fix."
 - **Simulator numbers are not device numbers.** A debug build on a simulator
   on a busy Mac is slower in some places and faster in others. Compare before
   and after on the same setup, and say so in the report.
-- **Use `--attach` and the Time Profiler template.** In the example above,
-  traces recorded with `--launch` did not symbolicate, and the SwiftUI
-  template failed on the simulator. For SwiftUI hitches, profile on a device.
+- **Use `--attach` and the Time Profiler template**, as the table above
+  shows. For SwiftUI hitches, profile on a device.
 - **Never point the profiler at your own simulator.** Use the job's UDID.

@@ -19,12 +19,10 @@ tests/lint.sh     # bash -n, zsh -n, Python 3.9 syntax, plutil; shellcheck if in
 tests/run.sh      # the script tests, about four minutes; each test has its own time limits
 ```
 
-On a macOS that has `timeout`, you can also bound the whole run:
-`timeout 600 tests/run.sh`. Run one `tests/run.sh` at a time, because the
-in-use checks look at every process on the Mac. CI runs the same checks, plus
-shellcheck, on macOS. The tests also scan every tracked file and every commit
-for personal data; your own name and email address as a commit's author are
-fine.
+Run one `tests/run.sh` at a time, because the in-use checks look at every
+process on the Mac. CI runs the same checks, plus shellcheck, on macOS. The
+tests also scan every tracked file and every commit for personal data; your
+own name and email address as a commit's author are fine.
 
 ## Rules for scripts
 
@@ -32,11 +30,11 @@ fine.
   command only picks a script; it holds no logic.
 - Shell scripts run on the stock `/bin/bash` (3.2). The `satellites` command is
   zsh. Python scripts run on Python 3.9 or later, standard library only.
-- Settings come from environment variables or `~/.config/satellites/config`,
-  through `scripts/lib/config.sh` or `scripts/lib/satlib.py`. A bad value of a
-  safety setting stops the script (exit 64). It never switches a rule off.
-- Every script answers `-h` and `--help` with its usage on stdout and exit 0,
-  before it reads the config or changes anything. A usage error exits 64.
+- A script reads its settings from the environment or the config file, through
+  `scripts/lib/config.sh` or `scripts/lib/satlib.py`. A bad value of a safety
+  setting stops the script (exit 64). It never switches a rule off.
+- Every script answers `--help` or `-h` as its first argument: usage on stdout,
+  exit 0, before it reads the config or changes anything. Usage errors exit 64.
 - **Satellites stops or deletes only what Satellites itself started, created
   or recorded**, or what the user listed for it. Everything else is reported.
   If a feature cannot be made safe that simply, make it report-only.
@@ -57,12 +55,15 @@ fine.
 ## Rules for pages
 
 - Start from an iOS developer's day: Xcode builds, simulators, test runs.
-- Write plain, natural English in full sentences. No hype and no filler.
+- Give each page and section a title that says the result for the reader. The
+  mechanism and the tool name go in the text under it.
+- Write plain, natural English in full sentences: no hype, no filler, and no
+  history of the page. Shorter is better.
 - Each page: the problem, how it works (or what to do), example numbers, how
   to set it up, pitfalls.
 - Give numbers with their unit, what was measured, and on what (one app, one
   Mac). Label them as examples, and say when something is an estimate.
-- State each caveat once, on the page that owns it, and link to it elsewhere.
+- State each caveat once, in [docs/15](docs/15-known-limits.md), and link to it.
 - Describe defaults as rules that follow the Mac (RAM, cores, disk), not as
   one person's choice. Write for any reader's Mac: no "we use" or "our Mac".
 - No personal data: no names, email addresses, home paths, host names,
@@ -71,11 +72,9 @@ fine.
 
 ## Pull requests
 
-1. Fork the repository and make a branch.
-2. Make one change per pull request.
-3. Say what you changed, why, and how you tested it.
-4. Add a line to [CHANGELOG.md](CHANGELOG.md) under "Unreleased".
+1. Fork the repository, make a branch, and make one change per pull request.
+2. Say what you changed, why, and how you tested it.
+3. Add a line for users to [CHANGELOG.md](CHANGELOG.md), under "Unreleased".
 
-By contributing you agree that your contribution is licensed under the MIT
-license of this project, and you agree to follow the
-[Code of Conduct](CODE_OF_CONDUCT.md).
+By contributing you agree that your contribution is under this project's MIT
+license, and that you follow the [Code of Conduct](CODE_OF_CONDUCT.md).

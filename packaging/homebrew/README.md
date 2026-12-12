@@ -1,9 +1,6 @@
-# Homebrew tap
+# Publish a release to Homebrew
 
-The formula that Homebrew installs is in the tap repository
-`joshuanewton/homebrew-tap` (path `Formula/satellites.rb`). The copy in this
-folder is a template: its `sha256` is a placeholder, so it cannot install
-anything. People install and update with:
+People install and update with:
 
 ```sh
 brew install joshuanewton/tap/satellites
@@ -11,8 +8,11 @@ brew install mobai-app/tap/simslim          # optional: slim simulators
 brew upgrade satellites
 ```
 
-simslim is a separate, optional install. The formula does not depend on it;
-its caveats and `satellites status` tell the user how to get it.
+Homebrew reads the formula from the tap repository `joshuanewton/homebrew-tap`
+(`Formula/satellites.rb`). The copy in this folder is its template: a release
+fills in the `url` and the `sha256`. simslim is a separate, optional install.
+The formula does not depend on it; its caveats and `satellites status` tell
+the user how to get it.
 
 The formula installs the scripts in Homebrew's prefix (`libexec`) and one
 command, `satellites`. It writes nothing outside the prefix. The LaunchAgent

@@ -1,13 +1,49 @@
 #!/bin/bash
-# Test stub for launchctl: logs the call and keeps a list of "loaded" labels.
+# Test stub for launchctl: logs the call and keeps a list of "loaded" labels. As launchd does,
+# it keeps the arguments that a job's plist held when the job was loaded, and `print` shows
+# those, not the file on disk. A label that is not loaded: `print` says so as launchctl does
+# ("Could not find service", exit 113).
 # STUB_BOOTOUT_FAIL=1 makes bootout fail: the label stays loaded.
+# STUB_BOOTSTRAP_FAIL=<exit code> makes bootstrap fail with that code: nothing is loaded.
+# STUB_PRINT_FAIL=1 makes print fail without an answer (exit 1): that is no "not loaded".
+# STUB_NO_GUI=1: nobody is logged in at the screen, so there is no gui domain. bootstrap fails
+# with exit 125, bootout and print with exit 112 ("Could not find domain").
 echo "launchctl $*" >>"$STUB_STATE/calls"
 loaded=$STUB_STATE/loaded
 touch "$loaded"
+mkdir -p "$STUB_STATE/jobs"
+no_gui() { echo "Could not find domain for user gui: $(id -u)" >&2; exit 112; }
 case ${1:-} in
-  bootstrap) label=$(/usr/bin/plutil -extract Label raw -o - "$3") && echo "$label" >>"$loaded" ;;
+  bootstrap)
+    if [ -n "${STUB_NO_GUI:-}" ]; then echo "Bootstrap failed: 125: Domain does not support specified action" >&2; exit 125; fi
+    if [ -n "${STUB_BOOTSTRAP_FAIL:-}" ]; then echo "Bootstrap failed: $STUB_BOOTSTRAP_FAIL: stub" >&2; exit "$STUB_BOOTSTRAP_FAIL"; fi
+    label=$(/usr/bin/plutil -extract Label raw -o - "$3") || exit 1
+    if grep -qx "$label" "$loaded"; then echo "Bootstrap failed: 37: Operation already in progress" >&2; exit 37; fi
+    echo "$label" >>"$loaded"
+    n=0
+    while arg=$(/usr/bin/plutil -extract "ProgramArguments.$n" raw -o - "$3" 2>/dev/null); do
+      echo "$arg"
+      n=$((n + 1))
+    done >"$STUB_STATE/jobs/$label" ;;
   bootout)
-    [ -z "${STUB_BOOTOUT_FAIL:-}" ] || exit 5
-    label=${2##*/}; grep -vx "$label" "$loaded" >"$loaded.tmp"; mv "$loaded.tmp" "$loaded" ;;
-  print) grep -qx "${2##*/}" "$loaded" ;;
+    [ -z "${STUB_NO_GUI:-}" ] || no_gui
+    [ -z "${STUB_BOOTOUT_FAIL:-}" ] || { echo "Boot-out failed: 5: Input/output error" >&2; exit 5; }
+    label=${2##*/}
+    grep -qx "$label" "$loaded" || { echo "Boot-out failed: 3: No such process" >&2; exit 3; }
+    grep -vx "$label" "$loaded" >"$loaded.tmp"
+    mv "$loaded.tmp" "$loaded"
+    rm -f "$STUB_STATE/jobs/$label" ;;
+  print)
+    [ -z "${STUB_PRINT_FAIL:-}" ] || { echo "launchctl stub: print failed" >&2; exit 1; }
+    [ -z "${STUB_NO_GUI:-}" ] || no_gui
+    case ${2:-} in gui/*/*) ;; *) echo "${2:-} = { type = the gui domain of a user who is logged in at the screen }"; exit 0 ;; esac
+    label=${2##*/}
+    if ! grep -qx "$label" "$loaded"; then
+      echo "Bad request." >&2
+      echo "Could not find service \"$label\" in domain for user gui: $(id -u)" >&2
+      exit 113
+    fi
+    printf '%s = {\n\tstate = running\n\targuments = {\n' "$2"
+    [ ! -f "$STUB_STATE/jobs/$label" ] || sed 's/^/		/' "$STUB_STATE/jobs/$label"
+    printf '\t}\n\tlast exit code = %s\n}\n' "${STUB_LAST_EXIT:-(never exited)}" ;;
 esac

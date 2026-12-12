@@ -1,9 +1,12 @@
 # Satellites config file.
 #
 # `satellites setup` copies this file to ~/.config/satellites/config. Edit it
-# there. Every Satellites script reads it. An environment variable that is
-# already set wins over the value in this file, except PROTECTED_SIMS: the
-# lists from both places are joined. (Set SATELLITES_CONFIG to use another file.)
+# there. Every Satellites script that has settings reads it (capped-run and
+# fast-test-plan have none here). An environment variable that is already set
+# wins over the value in this file, except PROTECTED_SIMS: the lists from both
+# places are joined. (Set SATELLITES_CONFIG to use another file.)
+#
+# To use a setting, remove the "# " in front of its line and give it a value.
 #
 # Format: one KEY=value per line. Quotes, spaces around "=", "export " and a
 # trailing "# comment" are accepted; a value that is only a "# comment" is
@@ -37,9 +40,10 @@
 # absolute or with "~/". Default: the simslim in PATH.
 # SIMSLIM_BIN=
 
-# Build lock. Default slots: 1 per 20 GB of RAM, from 1 to 4.
+# Build lock. Default slots: 1 per 20 GB of RAM, from 1 to 4. Test workers
+# per test run, 1 to 4. Default: 1 below 32 GB of RAM, else 2.
 # BUILD_LOCK_SLOTS=
-# TEST_WORKERS_MAX=2   (default: 1 below 32 GB of RAM, else 2)
+# TEST_WORKERS_MAX=
 
 # Heavy-job slots. Defaults by RAM: below 32 GB 1 and 2; below 64 GB 2 and 3;
 # else 2 and 4. See docs/13-sizing-the-mac.md.

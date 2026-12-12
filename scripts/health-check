@@ -69,7 +69,11 @@ stop_load=${HEALTH_STOP_LOAD:-$((cores * 3))}
 low_free=${HEALTH_LOW_FREE_GB:-$low_free} stop_free=${HEALTH_STOP_FREE_GB:-$stop_free}
 isdec "$wait_load" && isdec "$stop_load" || sat_bad "HEALTH_WAIT_LOAD and HEALTH_STOP_LOAD must be numbers"
 sat_isnum "$low_free" && sat_isnum "$stop_free" || sat_bad "HEALTH_LOW_FREE_GB and HEALTH_STOP_FREE_GB must be whole numbers of GB"
-case $level in 1) level=normal ;; 2) level=warning ;; 4) level=critical ;; *) level="unknown ($level)" ;; esac
+# The kernel's pressure level is a required reading: without it, "critical" could not be seen.
+case $level in
+  1) level=normal ;; 2) level=warning ;; 4) level=critical ;;
+  *) missing="$missing pressure-level"; level="unknown${level:+ ($level)}" ;;
+esac
 
 say "== load: $load (1 min) on $cores cores. WAIT above $wait_load, STOP above $stop_load"
 say "== memory: $(gb "$ram") GB RAM; compressed $(gb "$comp") GB (WAIT above $(gb $((ram / 4))), STOP above $(gb $((ram / 2)))); swap used ${swap:-unknown}; pressure $level"

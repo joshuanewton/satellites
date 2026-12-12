@@ -1,4 +1,4 @@
-# Slim simulators
+# Reduce simulator RAM
 
 ## The problem
 
@@ -15,23 +15,23 @@ use.
 
 - simslim is a third-party, open-source tool (MIT license) by MobAI:
   <https://github.com/MobAI-App/simslim>. All credit for it goes to its
-  authors. Satellites does not include or change its code. It is a separate,
-  optional install: `brew install mobai-app/tap/simslim`.
+  authors. It is a separate, optional install, and Satellites does not
+  include or change its code.
 - Satellites slims only **disposable** simulators, the ones that a job
   creates and deletes (see
-  [Disposable simulators](02-disposable-simulators.md)). Keep release test
-  runs on stock simulators.
+  [Give every test run its own simulator](02-disposable-simulators.md)). Keep
+  release test runs on stock simulators.
 - Satellites calls simslim only through a guard,
   [`simslim-guard`](../scripts/simslim-guard). The guard refuses `on`, `off`
   and `measure` for any simulator that `job-sim` did not create and record,
-  every option except `--except` and `--keep`, every command for a protected
-  simulator, and runs as root.
+  every option except `--except` and `--keep`, and every command for a
+  protected simulator. It also refuses to run as root.
 - Agents should not run simslim themselves
-  ([deny it](11-background-agents.md#deny-rules-for-agent-shells)). The job
-  runner slims the simulator before the agent starts, and one line in the
-  agent's brief says which services are off.
+  ([deny it](11-background-agents.md#deny-risky-commands-in-agent-shells)).
+  The job runner slims the simulator before the agent starts, and one line in
+  the agent's brief says which services are off.
 
-### Keep services on per job
+### Keep the services that a job needs
 
 simslim sorts the services into groups, and `simslim profiles` lists the
 groups and what stops when one is off. At the time of writing they are
@@ -54,14 +54,13 @@ groups on for that job only:
 | web views or a web sign-in | `web` |
 
 If you are not sure which group a test needs, give that job a stock simulator
-instead of guessing a second time.
+instead of guessing.
 
 ## Example numbers
 
 One app's fast test plan, run on the same commit on one Mac
 ([how to read these numbers](../README.md#example-numbers)). Each simulator
-was read once, while the tests ran, so this is one example and not a
-benchmark:
+was read once, while the tests ran:
 
 | | Stock simulator | Slim simulator |
 |---|---|---|

@@ -10,8 +10,8 @@ SETUP.md does not name.
 
 ## The person asked you to free disk space
 
-Satellites proposes; you choose, item by item. See "For agents" in
-[docs/07-storage-cleanup.md](docs/07-storage-cleanup.md).
+Satellites proposes; you choose, item by item. See "Let your agent free disk
+space" in [docs/07-storage-cleanup.md](docs/07-storage-cleanup.md).
 
 1. Read `satellites cleanup --json`.
 2. Choose only items with `"safe_to_delete": true`. Read their `reason`.

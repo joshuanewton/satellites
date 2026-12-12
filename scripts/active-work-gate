@@ -1,7 +1,7 @@
 #!/bin/bash
 # active-work-gate: is developer work running right now?
-# Run it before you delete simulators or test clones by hand (the commands
-# that `satellites cleanup` prints), or from your own scripts. It changes nothing.
+# Run it before you delete simulators or test clones by hand, or from your own
+# scripts. It changes nothing.
 #
 # Exit codes (and the last output line):
 #   0  gate_status=CLEAR      no build or test process runs; protected simulators are present

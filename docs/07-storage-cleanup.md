@@ -1,4 +1,4 @@
-# Storage cleanup: a report, and commands you run by hand
+# Free up disk space
 
 ## The problem
 
@@ -15,33 +15,31 @@ clones. Look there first: `du -sh ~/Library/Developer/*`.
 ## How it works
 
 **The report, [`dev-cleanup`](../scripts/dev-cleanup), never deletes
-anything.** Run it whenever you want, as `satellites cleanup`. For each item
-that Satellites made, that is idle and that nothing uses, it prints a
-`would-delete` line and, below it, the exact command that deletes that one
-item. You look at the item, then run the command yourself. For a folder the
-command is `satellites cleanup delete <path> --apply`, which runs all the
-checks again (see below) and then moves the folder to your Trash. The report
-has no `--apply`, and there is no cleanup LaunchAgent: a delete has to be
-right every time, and a report cannot lose work.
+anything.** Run it whenever you want, as `satellites cleanup`. It gives a
+delete command only for an item that it can prove is safe to delete: the item
+is idle, nothing uses it, and Satellites made it or it is in a folder that
+you opted into. Such an item gets a `would-delete` line and, below it, the
+exact command that deletes that one item. You look at the item, then run the
+command yourself. Every other item gets a line that says why it is kept
+(`keep`) or left to you (`report`). The report has no `--apply`, and there is
+no cleanup LaunchAgent.
 
-**A folder goes to your Trash, never straight to deletion.** `satellites
-cleanup delete` renames it into `~/.Trash` on the same disk, under a new name
-(`<name> <date> <time>`), and prints that name and the command that puts the
-folder back. That command refuses while something is at the old path again,
-because a build may have made it anew. If `~/.Trash` is missing, or is on
-another disk than the folder, the delete refuses and moves nothing. The space
-comes free when you empty the Trash. Simulators are the exception:
-`satellites job-sim delete` uses `simctl delete`, so that CoreSimulator
-knows. That cannot be undone, so it has the strictest checks (below).
-
-The rule is that **only what Satellites made, or what you listed for it, gets
-a `would-delete` line.** Everything else gets a `report` line, for you to
-decide.
+**A folder goes to your Trash, never straight to deletion.** The command for
+a folder is `satellites cleanup delete <path> --apply`. It runs all the
+checks again (see below), then renames the folder into `~/.Trash` on the same
+disk, under a new name (`<name> <date> <time>`), and prints that name and the
+command that puts the folder back. That command refuses while something is at
+the old path again, because a build may have made it anew. If the folder
+cannot go to the Trash (the Trash is on another disk, for example), the
+delete refuses and moves nothing. The space comes free when you empty the
+Trash. Simulators are the exception: `satellites job-sim delete` uses
+`simctl delete`, so that CoreSimulator knows. That cannot be undone, so it
+has the strictest checks (below).
 
 | Category | `would-delete`, with the command | Only reported |
 |---|---|---|
-| derived-data | build folders in the shared build folder that `satellites setup` or `test-change` made (`~/.derived`, with a `.satellites-root` file in it), and in folders that you list in `CLEANUP_DERIVED_ROOTS`; idle 72 h (24 h for Xcode's DerivedData, if you list it) | Xcode's own DerivedData, and any other build folder |
-| test-results | `test-change` run folders that test-change marked complete; idle 3 days | `.xcresult` bundles in `CLEANUP_RESULT_ROOTS` |
+| derived-data | build folders in the folders that you opted into: the shared build folder that `satellites setup` or `test-change` made (`~/.derived`, with a `.satellites-root` file in it), and the folders that you list in `CLEANUP_DERIVED_ROOTS`; idle 72 h (24 h for Xcode's DerivedData, if you list it) | Xcode's own DerivedData, and any other build folder |
+| test-results | `test-change` run folders in those build folders that test-change marked complete; idle 3 days | `.xcresult` bundles in `CLEANUP_RESULT_ROOTS` |
 | simulators | simulators that `job-sim` created and recorded, by UDID, with the recorded name: shut down, idle 2 days, their job ended. The command is `satellites job-sim delete <UDID> --apply`, which checks all of that again; it never shuts a simulator down | simulators with the job-sim name prefix but no record; a booted leftover of a killed job (`satellites job-sim reap` lists it) |
 | test-clones | nothing | parallel-test clones in `XCTestDevices` (Xcode makes them) |
 | instruments | nothing | raw `xctrace` recordings in the user temp folder (1-4 GB each) |
@@ -52,61 +50,43 @@ The checks behind every `would-delete` line:
 - **Only safe roots.** A root must be an absolute folder (a relative setting
   stops the run). It is never your home folder or a folder above it, never a
   broad folder (`Library`, `Documents`, `Desktop`, `Downloads`, `Developer`,
-  ...), and never a git checkout. The check compares the folders themselves,
-  not their names, so `~/developer` does not get past it on a disk that
-  ignores letter case. A root's name is taken literally: a root named
-  `dd [x]` never matches a folder named `dd x`.
+  ...), and never a git checkout.
 - **Only direct children of the roots.** Real folders only: no symlinks,
-  nothing on another disk than the root. Each item, and each
-  `test-change-runs` folder, must be inside its root by its real path: a
-  symlink is never followed out of the root.
+  nothing on another disk than the root, and nothing that a symlink leads to
+  outside the root.
 - **Only Xcode DerivedData.** A build folder must hold an `info.plist` with a
-  `WorkspacePath`, or `Build/Intermediates.noindex` (exact letter case), and
-  no source code at its top (`.git`, `Package.swift`, an Xcode project). A
-  folder that has only the name of one of Xcode's cache folders
-  (`ModuleCache.noindex` and the like) gets a `report` line: a name proves
-  nothing.
+  `WorkspacePath`, or `Build/Intermediates.noindex`, and no source code at
+  its top (`.git`, `Package.swift`, an Xcode project). A folder that has only
+  the name of one of Xcode's cache folders gets a `report` line.
 - **Only what holds nothing of yours.** An item that holds a git repository
   (`.git`) anywhere inside, or a symlink that resolves outside the item, gets
-  a `report` line instead, and you decide. Swift package checkouts
+  a `report` line instead. Swift package checkouts
   (`SourcePackages/checkouts`, which most apps have) are the exception: the
   item keeps its `would-delete` line while `git status` shows every checkout
-  clean, with no changed and no new file. The check reads every folder
-  inside, but it knows your work only by these signs: a bare repository, a
-  commit or an ignored file that exists only in a package checkout, or a file
-  that you put into build output by hand can still get a `would-delete` line.
-  That is one reason a delete goes to the Trash.
+  clean ([what this check can miss](15-known-limits.md#limits-of-the-tools)).
 - **Never an Xcode archive.** Not a folder named `*.xcarchive` or `Archives`,
   and not a folder that holds an `.xcarchive` anywhere inside.
 - **Idle means nothing inside changed**, not only the folder's own date.
-- **In use means kept.** One listing of open files (`lsof`) and of command lines
-  (`ps`), taken after the folder walk, in a UTF-8 locale (in the C locale
-  `lsof` prints a name such as `Café` with escapes, and it would never match),
-  compared in any letter case. A folder with an open file, or named on a
-  command line, is kept. If `lsof` or `ps` fails, or the listing does not even
-  show the cleanup's own process, the run stops and suggests nothing more.
+- **In use means kept.** A folder with an open file (`lsof`), or one named on
+  a command line (`ps`), is kept. If `lsof` or `ps` fails, the run stops and
+  suggests nothing more.
 - **Simulators** are deleted only through `satellites job-sim delete <UDID>
   --apply`. It takes one whole UDID with a job-sim record of the same name,
-  whose job no longer runs (its job-sim, and every registered process group
-  of its job), and it repeats the report's own checks: Shutdown (it never
-  shuts a simulator down), nothing changed in its folder for
+  whose job no longer runs, and it repeats the report's own checks: Shutdown
+  (it never shuts a simulator down), nothing changed in its folder for
   `CLEANUP_SIM_IDLE_DAYS` (2), not in use. It reads `PROTECTED_SIMS` again
-  right before the delete. A name prefix alone is never enough: a
-  `JOB_SIM_PREFIX` of `iPhone` does not make your stock iPhone simulators
-  candidates.
-- **One time budget per run:** about 15 minutes. It is soft: the step that
-  runs when it ends can take up to two more minutes.
+  right before the delete. A name prefix alone is never enough.
+- **One time budget per run:** about 15 minutes.
 - **The commands check again.** A report can be hours old when you read it.
   `satellites cleanup delete <path>` takes one path, exactly as the report
   prints it, and only a path with a `would-delete` line. It runs the checks
-  above again for that one path (root, markers, what it holds, idle, in use)
-  and refuses (exit 1) if one fails. Without `--apply` it is a dry run. Its
-  own command line, and the shell that started it, do not count as "in use".
+  above again for that one path and refuses (exit 1) if one fails. Without
+  `--apply` it is a dry run.
 - **The commands work from a clone.** Each printed command starts with the
-  full path of this install's `satellites` command, so it runs also when
+  full path of this install's `satellites` command, so it runs even when
   `satellites` is not in your `PATH`.
 
-### For agents
+### Let your agent free disk space
 
 Satellites proposes; the agent (or the person) chooses, item by item.
 
@@ -147,28 +127,27 @@ the run stopped, and `stopped` says why. Other exit codes print no JSON; the
 reason is on stderr.
 
 Give these commands to the agent that the person asks to free space, not to
-background jobs: the deny rules in
-[Agents never block the chat](11-background-agents.md) keep `cleanup` and
-`job-sim` from job agents.
+background jobs: the
+[deny rules](11-background-agents.md#deny-risky-commands-in-agent-shells)
+keep `cleanup` and `job-sim` from job agents.
 
-### The active-work gate
+### Check nothing is running before you clean up
 
-`active-work-gate` answers one question: is developer work running right now?
-It exits 0 (CLEAR), 10 (BUSY) or 20 (UNCERTAIN); treat every code other than
-0 as BUSY. It checks exact process names of your user (`xcodebuild`,
-`xctest`, `XCTestAgent`), counts booted simulators, and checks that each
-protected simulator still exists. Run it before you delete things by hand,
-or from your own scripts.
+`satellites active-work-gate` answers one question: is developer work running
+right now? It exits 0 (CLEAR), 10 (BUSY) or 20 (UNCERTAIN); treat every code
+other than 0 as BUSY. It checks exact process names of your user
+(`xcodebuild`, `xctest`, `XCTestAgent`), counts booted simulators, and checks
+that each protected simulator still exists. Run it before you delete things
+by hand, or from your own scripts.
 
-### Worktrees: report, never delete
+### Remove old worktrees without losing work
 
-`dev-cleanup` lists old linked worktrees with their changed files, unpushed
-commits and ignored files. It calls git without optional locks, so it never
-blocks a job's git command. A person decides, because the part that deletes
-is where work gets lost: `git worktree remove --force` deletes ignored files
-such as `.env` without a word, and a write can land between the last check
-and the delete. The space at stake is small (about 5 GB in one example); the
-work is not.
+`satellites cleanup` lists old linked worktrees with their changed files,
+unpushed commits and ignored files, and never deletes one. It calls git
+without optional locks, so it never blocks a job's git command. A person
+decides, because the part that deletes is where work gets lost: `git worktree
+remove --force` deletes ignored files such as `.env` without a word, and a
+write can land between the last check and the delete.
 
 Before you remove a worktree by hand, run in it: `git status --ignored`,
 `git stash list`, and `git log --branches --not --remotes`.
@@ -181,15 +160,14 @@ that the copy opens.
 ## Example numbers
 
 These examples come from one setup
-([how to read them](../README.md#example-numbers)). The cleanup there ran
-automatically and also deleted test clones and Xcode's DerivedData, which
-this report leaves to you.
+([how to read them](../README.md#example-numbers)).
 
 - Builds wrote 50-90 GB a day. Build output alone was 40-80 GB a day.
 - Killed test runs left 299 GB of test clones in `XCTestDevices`.
 - Finished agent worktrees (200-400 MB each): 243 of them filled 92 GB in three
   days.
-- One cleanup took free space from 26 GB to 83 GB.
+- One cleanup there, which also deleted test clones and Xcode's DerivedData,
+  took free space from 26 GB to 83 GB.
 - Deletes often free less than `du` showed, because APFS clones share blocks.
   Only the change in free space is proof.
 
@@ -208,7 +186,7 @@ this report leaves to you.
    satellites cleanup
    satellites cleanup --only derived-data,simulators
    satellites cleanup --log ~/Library/Logs/satellites/dev-cleanup.log
-   satellites cleanup --json            # for agents: see "For agents"
+   satellites cleanup --json            # for an agent: see the section above
    ```
 
 3. For each `would-delete` line that you agree with, look at the item, then run
@@ -217,9 +195,9 @@ this report leaves to you.
    clean Xcode's own DerivedData in Xcode, or list it in
    `CLEANUP_DERIVED_ROOTS`.
 4. Empty the Trash when you are sure. Only then is the space free.
-5. To watch for low free space, use `satellites health`
-   ([Health check](09-health-check-and-logging.md)), and run the report more
-   often when it says LOW-DISK.
+5. To watch for low free space, use
+   [`satellites health`](09-health-check-and-logging.md), and run the report
+   more often when it says LOW-DISK.
 
 ## Pitfalls
 

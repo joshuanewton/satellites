@@ -1,4 +1,4 @@
-# Build lock and shared build folders
+# Stop builds competing for the CPU
 
 ## The problem
 
@@ -6,9 +6,6 @@ Five agents work on your app, and each one runs `xcodebuild`. They do not know
 about each other's builds, so five Xcode builds and five test runs start at
 the same time. Each `xcodebuild test` can also clone the simulator for
 parallel test workers. The Mac stops responding.
-
-Agents also like fresh build folders: `-derivedDataPath /tmp/build-1234`. Each
-fresh folder is a full build from zero, and gigabytes that nobody deletes.
 
 ## How it works
 
@@ -23,16 +20,22 @@ fresh folder is a full build from zero, and gigabytes that nobody deletes.
    at most 2 parallel test workers (1 on a Mac with less than 32 GB of RAM;
    `TEST_WORKERS_MAX` changes it) and one simulator destination at a time.
    Higher values from the caller are lowered.
-3. **One shared, reused build folder per checkout.** Pass
-   `-derivedDataPath ~/.derived/<checkout>` every time, never a fresh temp
-   folder per run. Agents in separate worktrees get one folder per worktree.
-   `test-change` does this for you.
 
 `xcodebuild` itself holds the lock. The script opens the lock file on a file
 descriptor (16), locks it (`flock`, through Python), and then replaces itself
 with the real `xcodebuild` (`exec`), which keeps your umask. The slot frees
 when `xcodebuild` and its children exit. `heavy-slot` uses another descriptor
 (19), so a build inside a heavy slot keeps both.
+
+## Speed up repeat builds and save disk space
+
+Agents like fresh build folders: `-derivedDataPath /tmp/build-1234`. Each
+fresh folder is a full build from zero, and gigabytes that nobody deletes.
+Give each checkout one build folder instead, and reuse it: pass
+`-derivedDataPath ~/.derived/<checkout>` every time. Agents in separate
+worktrees get one folder per worktree. `test-change` does this for you, and
+[`satellites cleanup`](07-storage-cleanup.md) lists the folders that have
+gone idle.
 
 ## Example numbers
 
@@ -58,9 +61,6 @@ from 1 to 2 test workers, on the same app and commit:
 The load stayed at 40-70 and the memory guard stopped nothing. This compares
 1 and 2 test workers; it does not measure the lock itself.
 
-On one Mac, builds wrote 50-90 GB a day to the disk before shared build
-folders and regular cleanup (see [Storage cleanup](07-storage-cleanup.md)).
-
 ## How to set it up
 
 1. Install the lock:
@@ -71,14 +71,14 @@ folders and regular cleanup (see [Storage cleanup](07-storage-cleanup.md)).
 
    It puts a small `xcodebuild` in `~/.local/share/satellites/bin`, a folder
    of its own. If your shell is zsh, it puts that folder first in `PATH` with
-   a marked block in `~/.zshenv` (every zsh reads it, also the non-interactive
-   shells that agent CLIs start), in `~/.zprofile` (in a login shell, `zsh
-   -l`, macOS's `/etc/zprofile` moves `PATH` entries from `~/.zshenv` behind
-   `/usr/bin`; `~/.zprofile` runs after it) and in `~/.zshrc`. Agents that run
-   their tools with `bash -lc` or `sh -lc` read `~/.bash_profile` or
+   a marked block in three files: `~/.zshenv` (every zsh reads it, including
+   the non-interactive shells that agent CLIs start), `~/.zprofile` (in a
+   login shell, macOS's `/etc/zprofile` moves `PATH` entries from `~/.zshenv`
+   behind `/usr/bin`, and `~/.zprofile` runs after it) and `~/.zshrc`. Agents
+   that run their tools with `bash -lc` or `sh -lc` read `~/.bash_profile` or
    `~/.profile` instead: setup prints the line to add there, and for any shell
-   that is not zsh. `satellites undo` removes the blocks in place. setup never
-   overwrites an `xcodebuild` that it did not make.
+   that is not zsh. `satellites undo --apply` removes the blocks in place.
+   setup never overwrites an `xcodebuild` that it did not make.
 2. Open a new terminal. `which xcodebuild` must show
    `~/.local/share/satellites/bin/xcodebuild`. Check the shells that your
    agents use too, for example `zsh -lc 'command -v xcodebuild'` and
@@ -86,7 +86,8 @@ folders and regular cleanup (see [Storage cleanup](07-storage-cleanup.md)).
    get the new `PATH`.
 3. Set the slots in `~/.config/satellites/config` if the default is wrong for
    you. The default is 1 slot per 20 GB of RAM, from 1 to 4 (so 1 for 24 GB
-   and 3 for 64 GB). See [Sizing the Mac](13-sizing-the-mac.md).
+   and 3 for 64 GB). See
+   [Choose limits that fit your Mac](13-sizing-the-mac.md).
 4. Tell agents in their brief: "Use `-derivedDataPath ~/.derived/<checkout>`.
    Do not run `clean`. Run long builds in the background."
 5. Check it: start two builds in two terminals with `BUILD_LOCK_SLOTS=1`. The
@@ -94,12 +95,9 @@ folders and regular cleanup (see [Storage cleanup](07-storage-cleanup.md)).
 
 ## Pitfalls
 
-- **Things the lock does not see:** `xcrun xcodebuild`, a call by absolute path
-  (`/usr/bin/xcodebuild`), launchd jobs (their `PATH` is
-  `/usr/bin:/bin:/usr/sbin:/sbin`), shells whose start files do not have the
-  `PATH` line (for example `bash -lc` without it in `~/.bash_profile`), Xcode's
-  own builds, `swift build`, other user accounts, and simulators that a script
-  boots directly. Count those when you choose the number of slots.
+- **Count the builds that the lock does not see** when you choose the number
+  of slots: Xcode's own builds, `swift build`, and
+  [the other calls that miss it](15-known-limits.md#limits-of-the-tools).
 - **A child that outlives a killed build keeps the slot** until it ends.
 - **A broken lock does not stop builds.** If the lock cannot work at all
   (its folder cannot be made or written, `python3` is missing), `xcodebuild`

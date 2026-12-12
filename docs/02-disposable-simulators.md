@@ -1,4 +1,4 @@
-# Disposable simulators
+# Give every test run its own simulator
 
 ## The problem
 
@@ -10,8 +10,8 @@ erases the one that you use by hand. Old simulators also fill the disk.
 ## How it works
 
 - **One new simulator per job.** The job creates it when it gets a heavy slot
-  (see [Heavy-job queue](03-heavy-job-queue.md)) and deletes it when it ends,
-  so a job that waits in the queue holds no simulator.
+  (see [the queue](03-heavy-job-queue.md)) and deletes it when it ends, so a
+  job that waits in the queue holds no simulator.
 - **A unique name with a fixed prefix:** `job-sim-<job id>-<random>`. No two
   jobs ever share a name.
 - **A record of every simulator that job-sim creates**, kept in
@@ -21,18 +21,14 @@ erases the one that you use by hand. Old simulators also fill the disk.
   only reported.
 - **The newest iOS runtime** by default. `JOB_SIM_RUNTIME=oldest` picks the
   oldest, for the full test run on the oldest iOS that you support.
-- **Your own simulators are protected** by `PROTECTED_SIMS`. Every script
+- **Your own simulators are protected** by `PROTECTED_SIMS`. Every command
   refuses their UDIDs, in upper and lower case (simctl accepts both). job-sim
   reads the list again right before it shuts down and deletes its simulator,
-  so a simulator that you protect during the job is kept; it is also kept if
-  the config file cannot be read at that moment.
-- **The protection has limits.** An entry that is not a whole UDID, or a
-  misspelled key such as `PROTECTED_SIM`, stops the scripts. But a
-  well-formed UDID of no simulator is accepted, and protects nothing: after
-  an edit by hand, check with `satellites status` (`setup --protect` checks
-  for you). And the list binds the Satellites scripts only: an agent's own
-  `simctl` needs the
-  [deny rules](11-background-agents.md#deny-rules-for-agent-shells).
+  so a simulator that you protect during the job is kept. It is kept, too, if
+  the config file cannot be read at that moment. An entry that is not a whole
+  UDID, or a misspelled key such as `PROTECTED_SIM`, stops the commands
+  instead of switching the protection off
+  ([what the list does not cover](15-known-limits.md#limits-of-the-tools)).
 - **Delete by whole UDID only.** A script never passes `all`, a name or a
   partial UDID to `simctl delete`, `shutdown` or `erase`.
 - **The job runs in its own process group**, registered under a job id. A
@@ -44,12 +40,12 @@ erases the one that you use by hand. Old simulators also fill the disk.
   Nothing outside the job's proven groups is signalled.
 - **A failed teardown is an error.** If the job passed but its simulator could
   not be deleted, job-sim exits 70.
-- **A killed job-sim leaves its simulator behind.** After `kill -9` or a
-  crash, the job, its slot and its simulator stay. `satellites status` and
-  `satellites job-sim list` show the leftover. `satellites job-sim reap`
-  reports each leftover simulator that still exists, the process groups of
-  its job that still run, and the command that deletes it by hand (step 4
-  below). reap itself stops and deletes nothing.
+- **A leftover is listed, never lost.** After `kill -9` or a crash, the job,
+  its slot and its simulator stay. `satellites status` and `satellites
+  job-sim list` show the leftover. `satellites job-sim reap` reports each
+  leftover simulator that still exists, the process groups of its job that
+  still run, and the command that deletes it by hand (step 4 below). reap
+  itself stops and deletes nothing.
 
 ## Example numbers
 
@@ -57,11 +53,9 @@ These examples come from one setup with many agents
 ([how to read them](../README.md#example-numbers)).
 
 - The agents ran 70-150 jobs a day. On one day, 83 jobs used a simulator.
-- Each such job used about 4-6 GB for its Xcode build, plus its simulator (a
-  stock simulator used 10.6 GB while one app's fast test plan ran; see
-  [Slim simulators](01-slim-simulators.md)).
-- Killed or crashed test runs left parallel-test clones behind. Once, 299 GB
-  of them were in `~/Library/Developer/XCTestDevices`.
+- Each such job used about 4-6 GB for its Xcode build, plus its simulator: a
+  stock simulator used 10.6 GB while one app's fast test plan ran
+  ([Reduce simulator RAM](01-slim-simulators.md)).
 
 ## How to set it up
 
@@ -91,7 +85,7 @@ These examples come from one setup with many agents
 - **Pick simulators by UDID, never by name.** A name such as "iPhone 17 Pro" can
   match your own simulator.
 - **Do not give agents a shared simulator "to save memory".** Slim the
-  disposable ones instead (see [Slim simulators](01-slim-simulators.md)).
+  disposable ones instead ([Reduce simulator RAM](01-slim-simulators.md)).
 - **Give every `simctl` call a time limit.** A hung CoreSimulator must not hold
   a heavy slot forever. job-sim uses 120 s per call.
 - **Give agents no Xcode MCP device tools.** A deny rule for shell commands does

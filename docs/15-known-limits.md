@@ -1,58 +1,58 @@
-# Known limits
+# Know the limits before you rely on Satellites
 
-This page lists what Satellites does not do, and what it has not yet shown.
-Each limit is explained on the page that its line links to. The
-[CHANGELOG](../CHANGELOG.md) keeps a short list for each version.
+Satellites is an alpha. This page says what is tested, what is not, and what
+the tools do not do. The other pages link here.
 
-## What has run on a real Mac
+## What is tested, and what is not
 
 The tests use a fake home folder and stub commands for `simctl`, `launchctl`,
-`tmutil` and `xcodebuild`. This is what has run without stubs:
+`tmutil` and `xcodebuild`. CI runs them on GitHub's macOS 15 runner and on
+its newest macOS runner, and on no older macOS. Two checks use real tools:
 
-- CI runs the tests on GitHub's macOS 15 runner and on its newest macOS
-  runner. No older macOS is tested.
-- The install check runs once a week on a clean GitHub Mac. It runs `status`,
-  `health`, the cleanup report and one `job-sim run`. From a clone it also
-  runs `setup` twice and `undo --apply` with the real `launchctl`, and
-  `xcodebuild -version` through the build lock in a new zsh.
+- From 0.1.1, an install check runs on every change, on a clean GitHub Mac:
+  the read-only commands, one `job-sim run`, `setup` twice and `undo --apply`
+  with the real `launchctl`, and `xcodebuild -version` through the build lock.
 - Version 0.1.0 had one smoke check on a real Mac (macOS 27.2, Xcode 27.2):
   a slim job simulator, and the time and memory limits of `capped-run`.
 
-These have not run on a real Mac yet:
-
-- `test-change`, and a generated fast test plan in a real project;
-- a real build that holds a slot of the build lock (`xcodebuild -version`
-  takes no slot);
-- `satellites cleanup delete` into the real Trash, and the command that puts
-  the folder back;
-- memguard in acting mode as a LaunchAgent;
-- `satellites setup --time-machine` with the real `tmutil`.
-
-The README marks the first two as experimental. The
-[numbers](../README.md#example-numbers) in the pages were not measured with
-these scripts.
+`test-change` and the build lock are experimental: `test-change` has not run
+with a real project, and no real build has held a slot of the build lock
+(`xcodebuild -version` takes none). Nor have these run on a real Mac yet:
+`satellites cleanup delete` into the real Trash, memguard in acting mode as a
+LaunchAgent, and `setup --time-machine` with the real `tmutil`.
 
 ## Limits of the tools
 
-- **No memory limit covers an app inside a simulator**, or a tool that starts
-  its own process group outside a wrapper
-  ([Memory guard](06-memory-guard.md#how-it-works)).
-- **The first heavy slots open without a look at memory**
-  ([Heavy-job queue](03-heavy-job-queue.md#how-it-works)).
-- **The build lock sees only the `xcodebuild` calls that find it in `PATH`**
-  ([Build lock](04-build-lock.md#pitfalls)).
-- **`PROTECTED_SIMS` binds the Satellites scripts only**, and a well-formed
-  UDID of no simulator protects nothing
-  ([Disposable simulators](02-disposable-simulators.md#how-it-works)).
-- **A job simulator can stay behind** when its job is killed, and
-  `job-sim delete` refuses it until it has been idle for 2 days
-  ([Disposable simulators](02-disposable-simulators.md#how-it-works)).
+- **No memory limit covers an app inside a simulator.** The simulator's own
+  launchd starts apps and test hosts outside every job, so `capped-run` and
+  `memguard` neither count nor stop them. Only a time limit ends such a run.
+- **A tool that starts its own process group is outside its job's limits.**
+  Some agent CLIs do this for each tool shell, so wrap the test command itself.
+- **The wrappers give the command no terminal.** It runs in a new session,
+  so use them for jobs that need no keyboard input.
+- **A signal can reach a reused process id**, if a process group ends and its
+  id is reused in the microseconds between the last check and the signal.
+- **The first heavy slots open without a look at memory**: one below 32 GB
+  of RAM, else two ([the queue](03-heavy-job-queue.md#how-it-works)).
+- **The build lock sees only the `xcodebuild` calls that find it in `PATH`.**
+  It misses `xcrun xcodebuild`, a call by absolute path, launchd jobs, a shell
+  without the `PATH` line, Xcode's own builds, `swift build` and other users.
+- **`PROTECTED_SIMS` binds the Satellites commands only.** An agent's own
+  `simctl` needs
+  [deny rules](11-background-agents.md#deny-risky-commands-in-agent-shells).
+  A well-formed UDID of no simulator protects nothing: check the list with
+  `satellites status`.
+- **A job simulator can stay behind** when its job is killed, and `job-sim
+  delete` refuses it until it has been idle for 2 days
+  ([what to do](02-disposable-simulators.md#how-it-works)).
 - **The fast test plan reads names, not types**, so it can keep a hosted
-  class ([Fast test plan](05-fast-test-plan.md#pitfalls)).
-- **Nothing is cleaned automatically.** `satellites cleanup` only reports,
-  and a folder that it offers can hold work that it does not recognize
-  ([Storage cleanup](07-storage-cleanup.md#how-it-works)).
-- **A signal can reach a reused process id** in the microseconds after the
-  last check ([Memory guard](06-memory-guard.md#pitfalls)).
-- **Undo acts on what setup recorded**, not on what runs now
-  ([what setup changes](14-install-and-commands.md#what-setup-changes-and-what-it-keeps)).
+  class ([how to correct it](05-fast-test-plan.md#pitfalls)).
+- **Nothing is cleaned automatically.** `satellites cleanup` only reports. A
+  folder that it offers can still hold work that its checks do not recognize,
+  such as a bare repository or a file that you put there by hand. That is one
+  reason a delete goes to the Trash.
+- **Undo acts on what setup recorded**, not on what runs now: it also stops
+  a job that something else loaded under a label that setup installed.
+- **LaunchAgents need a logged-in user.** After setup over SSH with nobody
+  logged in, they load at the next login. After a restart with FileVault on,
+  someone must log in first ([the steps](12-headless-mac.md)).

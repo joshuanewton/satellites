@@ -22,6 +22,12 @@
 #     without the lock, after one warning line: a broken lock must not stop
 #     every build. BUILD_LOCK=0 bypasses the slots for one call.
 #   - A wait longer than BUILD_LOCK_WAIT_MAX ends with exit 75; nothing ran.
+#   - A Satellites script that tests on a simulator (test-change) names that
+#     simulator in SATELLITES_TEST_SIM. The wait for a slot can take hours, so
+#     when such a call gets its slot, PROTECTED_SIMS is read again: if the
+#     simulator is protected by then, or the config cannot be read, nothing
+#     runs (exit 64). No other call is checked: PROTECTED_SIMS binds the
+#     Satellites scripts, not your own xcodebuild on your own simulator.
 # Not covered: `xcrun xcodebuild`, calls by absolute path, launchd jobs (their
 # PATH is /usr/bin:/bin:/usr/sbin:/sbin), Xcode's own builds, `swift build`,
 # and other user accounts (the lock folder is in your home folder).
@@ -128,6 +134,18 @@ no_lock() { # reason
   export BUILD_LOCK_HELD=1 # a build that this one starts does not warn again
   exec "$REAL" ${args[@]+"${args[@]}"}
 }
+# The simulator of a Satellites script (SATELLITES_TEST_SIM), looked at again once the slot
+# is there: prints why it must not be used now, or returns 0.
+sim_refusal() { # UDID
+  local why
+  why=$( (sat_load_config && sat_protected_sims && ! sat_is_protected "$1") 2>&1) && return 0
+  if [ -n "$why" ]; then
+    echo "cannot read the protected simulators again, so the simulator $1 is not used ($why)"
+  else
+    echo "the simulator $1 is protected now"
+  fi
+  return 1
+}
 (umask 077 && mkdir -p "$LOCKDIR") 2>/dev/null || no_lock "cannot make $LOCKDIR"
 export BUILD_LOCK_HELD=1
 begin=$(date +%s) said=0 last_said=$begin
@@ -138,6 +156,11 @@ while :; do
     sat_flock 16
     rc=$?
     if [ "$rc" -eq 0 ]; then
+      if [ -n "${SATELLITES_TEST_SIM:-}" ] && ! why=$(sim_refusal "$SATELLITES_TEST_SIM"); then
+        exec 16>&- # the slot is free again
+        echo "xcodebuild: $why. Nothing ran." >&2
+        exit 64
+      fi
       echo "pid $$ since $(date +%H:%M): xcodebuild ${action:-build} in ${PWD##*/}" >"$LOCKDIR/slot$n.info"
       exec "$REAL" "$@" # $$ becomes xcodebuild; fd 16 keeps the slot until it exits
     fi

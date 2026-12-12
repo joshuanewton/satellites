@@ -10,6 +10,8 @@ the target and the signal:
   protect  the simulator that the member names in its arguments becomes protected
   reused   the member's pid is another process now (another start time)
   joined   one more group joins the job, and it names a protected simulator in its arguments
+  recovered  the memory pressure is over: the kernel's level is normal again (rule 2 only)
+  shrunk   the job's processes hold almost no memory any more (rule 2 only)
 RULE: process (rule 1: one process over the limit) or job (rule 2: pressure, the largest job).
 Prints every signal that memguard sent ("signals: [...]") and whether the member still runs.
 """
@@ -84,12 +86,16 @@ def processes(uid=None):
         for p in out:
             if p.pid == member:
                 p.start = (p.start[0] + 1, p.start[1])
+    if changed and case == "shrunk":
+        for p in out:
+            if p.pgid == leader.pid:
+                p.mb = 1.0
     return out
 
 
 def sysctl_int(name, default=0):
     if rule == "job" and name == "kern.memorystatus_vm_pressure_level":
-        return 4  # critical: the pressure rule acts
+        return 1 if changed and case == "recovered" else 4  # 4 is critical: the pressure rule acts
     return real_sysctl(name, default)
 
 

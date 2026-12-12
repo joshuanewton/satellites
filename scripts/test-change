@@ -20,7 +20,11 @@
 #   --sim UDID           simulator to test on; never a protected one (required).
 #                        PROTECTED_SIMS is read again before the build and before
 #                        every test run: a simulator that became protected is not
-#                        used again, and test-change stops.
+#                        used again, and test-change stops. With the build
+#                        lock, the build and each test run can wait for a
+#                        slot: the lock reads it once more when the slot is
+#                        there, and starts nothing on a simulator that became
+#                        protected during the wait.
 #   --workspace PATH     or --project PATH [TEST_CHANGE_WORKSPACE / TEST_CHANGE_PROJECT]
 #   --scheme NAME        [TEST_CHANGE_SCHEME] (required)
 #   --fast-plan NAME     [TEST_CHANGE_FAST_PLAN, default: <scheme>Fast]
@@ -98,9 +102,10 @@ FAST=${FAST:-${SCHEME}Fast} FULL=${FULL:-$SCHEME} TARGET=${TARGET:-${SCHEME}Test
 if [ -z "$DD" ]; then
   key=$(pwd -P | shasum -a 256 | cut -c1-8)
   shared=$(sat_path DERIVED_DATA_ROOT "$HOME/.derived") || exit 64
-  # A shared build folder that test-change makes carries the ownership file that dev-cleanup looks for.
-  if [ ! -d "$shared" ]; then
-    mkdir -p "$shared" && echo "made by satellites test-change; satellites cleanup may suggest deleting idle build folders in here" >"$shared/.satellites-root"
+  # A shared build folder that test-change makes carries the ownership file that dev-cleanup looks
+  # for. Not Xcode's own DerivedData: only CLEANUP_DERIVED_ROOTS opts that folder in.
+  if [ ! -d "$shared" ] && mkdir -p "$shared" && [ "$shared" != "$HOME/Library/Developer/Xcode/DerivedData" ]; then
+    echo "made by satellites test-change; satellites cleanup may suggest deleting idle build folders in here" >"$shared/.satellites-root"
   fi
   DD=$shared/${PWD##*/}-$key
 fi
@@ -116,7 +121,10 @@ done
 
 # PROTECTED_SIMS is read again before the build and before every test run (the build alone can
 # take an hour). A simulator that became protected is not used again; a config that cannot be
-# read again stops the run too.
+# read again stops the run too. A build or a test run can also wait for a slot of the build
+# lock: the lock reads this name, and looks once more when the slot is there (it starts nothing
+# then, and the step fails; the look after a failed step says why).
+export SATELLITES_TEST_SIM=$upper_sim
 sim_free() {
   local why
   why=$( (sat_load_config && sat_protected_sims && ! sat_is_protected "$upper_sim") 2>&1) && return 0
@@ -155,6 +163,7 @@ if [ "$BUILD" -eq 1 ]; then
   echo "build-for-testing..."
   if ! sat_timeout --job "test-change build" "$BUILD_TIMEOUT" xcodebuild build-for-testing ${CONTAINER[@]+"${CONTAINER[@]}"} -scheme "$SCHEME" \
     -destination "$DEST" -derivedDataPath "$DD" >"$RUN/build.log" 2>&1; then
+    sim_free
     echo "build failed: $RUN/build.log" >&2
     tail -20 "$RUN/build.log" >&2
     exit 1
@@ -171,6 +180,7 @@ run() { # run <label> <plan> [xcodebuild args...]
     -testPlan "$plan" -destination "$DEST" -derivedDataPath "$DD" -resultBundlePath "$rb" \
     -maximum-parallel-testing-workers "$WORKERS" "$@" >"$RUN/$label.log" 2>&1
   code=$?
+  [ "$code" -eq 0 ] || sim_free
   # Zero tests, or only skipped tests, is a failure: a wrong plan or class name must not look like a pass.
   summary=$(sat_timeout 120 xcrun xcresulttool get test-results summary --path "$rb" 2>/dev/null | python3 -c '
 import json, sys

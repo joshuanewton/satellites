@@ -256,7 +256,8 @@ sat_flock_ok() { # 0 when locks work here (python3 with fcntl.flock)
 
 # Runs a command with a time limit, in its own process group. At the limit the
 # group gets TERM, then KILL after the grace (exit 124). TERM, INT and HUP to
-# this helper do the same (exit 128 + the signal). Input and output pass
+# this helper do the same (exit 128 + the signal); a HUP that was ignored when
+# the script started (under nohup) stays ignored. Input and output pass
 # through. With --job LABEL the group is registered under SATELLITES_JOB_ID (a
 # new job id when there is none), like capped-run does: an outer capped-run or
 # job-sim then counts its memory and stops it, and memguard may act on it. A
@@ -269,13 +270,12 @@ sat_flock_ok() { # 0 when locks work here (python3 with fcntl.flock)
 sat_timeout() { # [--job LABEL] secs command...
   local label=""
   if [ "${1:-}" = --job ]; then label=$2 && shift 2; fi
-  python3 -c 'import os, signal, subprocess, sys, time
+  python3 -c 'import os, subprocess, sys, time
 sys.path.insert(0, sys.argv[1])
 import satlib
 label, secs, cmd = sys.argv[2], float(sys.argv[3]), sys.argv[4:]
 stopping = []
-for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-    signal.signal(s, lambda signum, _frame: stopping.append(signum))
+satlib.catch_stop_signals(lambda signum, _frame: stopping.append(signum))
 grace = satlib.inner_grace(10.0)
 job = satlib.job_id() if label else ""
 satlib.PRUNE_STALE = True  # a wrapper may remove records that are proven stale; a report never does
@@ -296,7 +296,7 @@ if job:
         satlib.register_group(p.pid, label, job)
     except OSError as e:
         print(no_record.format(cmd[0], e) + "; stopping it", file=sys.stderr)
-        satlib.end_groups([p.pid], grace, p)
+        satlib.end_groups({p.pid: None}, grace, p)
         p.wait()
         sys.exit(125)
 
@@ -323,13 +323,13 @@ try:
             noted = 0.0
         if stopping or time.monotonic() > deadline:
             ended = satlib.child_ended(p)
-            groups = set() if p.returncode is not None else {p.pid}
+            groups = {} if p.returncode is not None else {p.pid: None}
             if job:
                 try:
-                    groups |= set(satlib.subtree_groups(job))
+                    groups.update(satlib.subtree_proofs(job))  # each with the record that proves it now
                 except OSError:
                     pass
-            satlib.end_groups(sorted(groups), grace, p)
+            satlib.end_groups(groups, grace, p)
             if stopping:
                 rc = 128 + stopping[0]
             else:
@@ -375,6 +375,27 @@ sat_log_prepare() { # file limit-bytes -> the file is there and may be appended 
     mv -f "$f" "$f.1"
   fi
   [ -e "$f" ] || [ -L "$f" ] || (set -C && echo "$SAT_LOG_HEAD" >"$f") 2>/dev/null
+  return 0
+}
+
+# For a script that a LaunchAgent runs (satlib.py has the same rule, rotate_stderr): launchd
+# sends its error output to ~/Library/Logs/satellites/<name>.err (the plist names that file),
+# and nothing else ever shortens it. When stderr is that file: an empty one gets SAT_LOG_HEAD,
+# and one over the limit moves to <file>.1 under the rule above; a new file then takes its
+# place as stderr. Any other stderr is left alone. Call it before the settings are read: a
+# setting that stops the script writes one line on every start.
+sat_err_rotate() { # name limit-bytes
+  local f=$HOME/Library/Logs/satellites/$1.err
+  [ -f "$f" ] && [ ! -L "$f" ] || return 0
+  # Is stderr that file? (/dev/fd/2 shows the file's own number, size and date, but not its disk,
+  # so `-ef` does not answer this.)
+  [ "$(stat -f '%i %z %m' "$f" 2>/dev/null)" = "$(stat -L -f '%i %z %m' /dev/fd/9 9>&2 2>/dev/null)" ] || return 0
+  if [ ! -s "$f" ]; then
+    echo "$SAT_LOG_HEAD" >&2
+  elif [ "$(stat -f %z "$f")" -gt "$2" ] && sat_log_ours "$f" &&
+    { { [ ! -e "$f.1" ] && [ ! -L "$f.1" ]; } || sat_log_ours "$f.1"; }; then
+    mv -f "$f" "$f.1" && exec 2>>"$f" && echo "$SAT_LOG_HEAD" >&2
+  fi
   return 0
 }
 
