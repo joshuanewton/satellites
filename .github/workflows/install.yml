@@ -26,7 +26,7 @@ jobs:
           satellites --version
           satellites status
           satellites health || echo "health exit code: $?"
-          satellites cleanup | tail -5
+          satellites cleanup
       - name: Disposable simulator demo
         run: satellites job-sim run demo -- printenv SIM_UDID
 
@@ -42,5 +42,6 @@ jobs:
         run: |
           satellites --version
           satellites status
+          satellites cleanup
       - name: Disposable simulator demo
         run: satellites job-sim run demo -- printenv SIM_UDID
