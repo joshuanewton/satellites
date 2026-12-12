@@ -7,9 +7,7 @@
 An open-source command-line toolkit that keeps a Mac responsive while many
 Xcode builds, test runs and iOS simulators run at the same time.
 
-> **Status: alpha (0.1.0).** The scripts pass their tests on macOS 15 and the
-> newest macOS in CI, with stub commands. One smoke check ran on a real Mac
-> (macOS 27.2, Xcode 27.2). See [Status](#status) and the
+> **Status:** alpha (0.1.0). See [Status](#status) and the
 > [known limits](CHANGELOG.md#known-limits).
 
 ## Why
