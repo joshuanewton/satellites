@@ -14,9 +14,10 @@ concurrency:
 
 jobs:
   check:
-    # macOS 15 and GitHub's newest macOS image: the versions that the pages name
-    # as tested. The locks use Python's fcntl.flock. GitHub retires old runner
-    # images: check the labels before a release, and change the pages with them.
+    # macos-15 and macos-latest (GitHub's default image, not always its newest):
+    # the two runners that the pages name as tested. The locks use Python's
+    # fcntl.flock. GitHub retires old runner images: check the labels before a
+    # release, and change the pages with them.
     strategy:
       fail-fast: false
       matrix:

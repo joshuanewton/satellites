@@ -20,8 +20,11 @@
 #   HEALTH_LOW_FREE_GB    free disk for LOW-DISK (default: 15% of the disk, at most 50)
 #   HEALTH_STOP_FREE_GB   free disk for STOP (default: 5% of the disk, at most 15)
 #   BUILD_LOCK_DIR        to show who holds the build slots
-#   Compressed memory: WAIT above a quarter of RAM, STOP above half of RAM
-#   (the same lines as heavy-slot and memguard).
+#   Memory: WAIT when compressed memory plus swap in use is above a quarter of
+#   RAM, or the kernel's memory pressure level is "warning". STOP when
+#   compressed memory alone is above half of RAM (memguard's line), or the
+#   level is "critical". The heavy-job queue (heavy-slot) opens no slot above
+#   its floor at a WAIT of this kind.
 PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH
 export LC_ALL=C
 
@@ -51,7 +54,7 @@ ram=$("$SAT_SYSCTL" -n hw.memsize 2>/dev/null)
 comp=$("$SAT_SYSCTL" -n vm.compressor_bytes_used 2>/dev/null)
 load=$("$SAT_SYSCTL" -n vm.loadavg 2>/dev/null | awk '{print $2}' | tr ',' '.')
 level=$("$SAT_SYSCTL" -n kern.memorystatus_vm_pressure_level 2>/dev/null)
-swap=$("$SAT_SYSCTL" -n vm.swapusage 2>/dev/null | awk '{print $6}')
+swap=$(sat_swap_used "$("$SAT_SYSCTL" -n vm.swapusage 2>/dev/null)")
 disk=$(df -g "$HOME" 2>/dev/null | awk 'NR==2 {print $2, $4}')
 total_gb=${disk% *} free_gb=${disk#* }
 
@@ -59,6 +62,7 @@ missing=""
 sat_isnum "$cores" && [ "$cores" -gt 0 ] || { missing="$missing cores"; cores=1; }
 sat_isnum "$ram" && [ "$ram" -gt 0 ] || { missing="$missing RAM"; ram=0; }
 sat_isnum "$comp" || { missing="$missing compressed-memory"; comp=0; }
+sat_isnum "$swap" || { missing="$missing swap"; swap=0; }
 isdec "$load" || { missing="$missing load"; load=0; }
 sat_isnum "$free_gb" && sat_isnum "$total_gb" || { missing="$missing free-disk"; free_gb=0 total_gb=0; }
 low_free=$((total_gb * 15 / 100)) stop_free=$((total_gb * 5 / 100))
@@ -76,7 +80,7 @@ case $level in
 esac
 
 say "== load: $load (1 min) on $cores cores. WAIT above $wait_load, STOP above $stop_load"
-say "== memory: $(gb "$ram") GB RAM; compressed $(gb "$comp") GB (WAIT above $(gb $((ram / 4))), STOP above $(gb $((ram / 2)))); swap used ${swap:-unknown}; pressure $level"
+say "== memory: $(gb "$ram") GB RAM; compressed $(gb "$comp") GB, swap in use $(gb "$swap") GB (WAIT when the two together are above $(gb $((ram / 4))), STOP when compressed alone is above $(gb $((ram / 2)))); pressure $level"
 say "== disk: $free_gb GB free of $total_gb GB. LOW-DISK below $low_free, STOP below $stop_free"
 sims=$(ps -Ao comm= | grep -c '[l]aunchd_sim')
 say "== booted simulators: $sims"
@@ -112,10 +116,12 @@ verdict=OK reasons=""
 add() { reasons="$reasons$1; "; }
 over() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a > b) }'; }
 if over "$load" "$stop_load"; then verdict=STOP; add "load $load"; elif over "$load" "$wait_load"; then verdict=WAIT; add "load $load"; fi
+# Swap in use counts with compressed memory: it is compressed memory that no longer fit in RAM.
+memory="memory: compressed $(gb "$comp") GB, swap in use $(gb "$swap") GB, pressure $level"
 if [ "$comp" -gt $((ram / 2)) ] || [ "$level" = critical ]; then
-  verdict=STOP; add "memory: compressed $(gb "$comp") GB, pressure $level"
-elif [ "$comp" -gt $((ram / 4)) ]; then
-  [ "$verdict" = STOP ] || verdict=WAIT; add "memory: compressed $(gb "$comp") GB"
+  verdict=STOP; add "$memory"
+elif [ $((comp + swap)) -gt $((ram / 4)) ] || [ "$level" = warning ]; then
+  [ "$verdict" = STOP ] || verdict=WAIT; add "$memory"
 fi
 if [ "$free_gb" -lt "$stop_free" ]; then
   verdict=STOP; add "disk: $free_gb GB free"

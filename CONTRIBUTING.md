@@ -58,10 +58,12 @@ email address as a commit's author are fine.
 - Start from an iOS developer's day: Xcode builds, simulators, test runs.
 - Give each page and section a title that says the result for the reader. The
   mechanism and the tool name go in the text under it.
+- Each page has the same five parts, under the same five titles, so that a
+  reader finds them: "The problem", "How it works" (or "What to do"),
+  "Example numbers", "How to set it up" and "Pitfalls". Only these titles
+  name a part instead of a result.
 - Write plain, natural English in full sentences: no hype, no filler, and no
   history of the page. Shorter is better.
-- Each page: the problem, how it works (or what to do), example numbers, how
-  to set it up, pitfalls.
 - Give numbers with their unit, what was measured, and on what (one app, one
   Mac). Label them as examples, and say when something is an estimate.
 - State each caveat once, in [docs/15](docs/15-known-limits.md), and link to it.

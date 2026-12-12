@@ -19,7 +19,7 @@ Usage: satellites <command> [options]
        satellites --version
 
 Set it up:
-  setup             install the user-level parts: config, LaunchAgents, build lock (try --dry-run first)
+  setup             protect your simulators and start the monitors: config, LaunchAgents, build lock (try --dry-run first)
   status            a read-only check: prerequisites, simulators, LaunchAgents, locks
   undo              remove what setup installed; a dry run unless you add --apply
 
@@ -40,7 +40,7 @@ Run heavy work:
 
 Test a change:
   test-change       the check for one change: one build, the fast plan, the UI test classes you name
-  fast-test-plan    write or check the fast test plan
+  fast-test-plan    write or check the fast test plan (experimental: run your full suite before you merge)
 USAGE
 }
 

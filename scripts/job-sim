@@ -32,13 +32,14 @@ Rules:
     simulator that is not Shutdown (it never shuts one down), one in which
     something changed during the last CLEANUP_SIM_IDLE_DAYS (2; it reads the
     whole folder, at any depth), and one that is in use (a process has a file
-    open in its folder, or names its UDID). Those checks take time, so right
-    before the delete it looks again: the record, the job, the name and the
-    state must be as they were, or it refuses. That look asks simctl, which
-    takes time too, so after it the idle check and the in-use check run once
-    more. It reads PROTECTED_SIMS again right before the delete. A config
-    file that cannot be read, or that is a symlink to nothing, keeps the
-    simulator.
+    open in its folder, or names its UDID; that holds for the processes that
+    started the command too, apart from their words "delete <UDID>"). Those
+    checks take time, so right before the delete it looks again: the record,
+    the job, the name and the state must be as they were, or it refuses. That
+    look asks simctl, which takes time too, so after it the idle check and
+    the in-use check run once more. It reads PROTECTED_SIMS again right
+    before the delete. A config file that cannot be read, or that is a
+    symlink to nothing, keeps the simulator.
   - Every shutdown and delete that job-sim makes, on every path (the end of
     a run, after slimming, after a failed record), comes right after a new
     read of PROTECTED_SIMS. run reads it again too right before the command
@@ -79,9 +80,11 @@ Settings (environment, or ~/.config/satellites/config):
   JOB_SIM_RUNTIME       runtime identifier, "newest" (default) or "oldest"
   JOB_SIM_DEVICE_TYPE   device type identifier (default: newest iPhone the runtime supports)
   JOB_SIM_TIMEOUT       seconds per simctl call (default 120)
-  JOB_SIM_TIME_LIMIT    seconds a job may run (default 21600 = 6 h; --time overrides)
+  JOB_SIM_TIME_LIMIT    seconds a job may run (default 21600 = 6 h; --time overrides). It counts
+                        a wait inside the job for a build slot or a heavy slot too.
   JOB_SIM_GRACE         seconds between TERM and KILL (default 10; an inner wrapper gets less)
-  JOB_SIM_SLIM          1 = slim the simulator with simslim-guard (default 0)
+  JOB_SIM_SLIM          1 = slim the simulator with simslim-guard (default 0). A yes/no
+                        setting: 1, true or yes; 0, false or no. Any other value stops job-sim.
   JOB_SIM_SLIM_EXCEPT   simslim service groups to keep on, comma-separated
   JOB_SIM_SLIM_KEEP     single services to keep on, comma-separated
   JOB_SIM_SLIM_TIMEOUT  seconds per simslim call (default 150)
@@ -120,6 +123,7 @@ SAT = shlex.quote(satlib.satellites_command())  # for the commands that job-sim 
 SLIM_TIMEOUT = satlib.number("JOB_SIM_SLIM_TIMEOUT", 150, minimum=1)
 TIME_LIMIT = satlib.number("JOB_SIM_TIME_LIMIT", 21600, minimum=1)
 GRACE = satlib.number("JOB_SIM_GRACE", 10, minimum=0, allow_zero=True)
+SLIM = satlib.yes("JOB_SIM_SLIM")
 
 
 def say(msg):
@@ -199,7 +203,7 @@ def pick_runtime_and_type():
                 if r.get("isAvailable", True) and "SimRuntime.iOS-" in r.get("identifier", "")]
     if not runtimes:
         raise SystemExit("job-sim: no available iOS simulator runtime")
-    want = ENV("JOB_SIM_RUNTIME", "newest")
+    want = ENV("JOB_SIM_RUNTIME") or "newest"
     if want in ("newest", "oldest"):
         rt = sorted(runtimes, key=version_key)[-1 if want == "newest" else 0]
     else:
@@ -253,6 +257,9 @@ def slim(udid):
     if ENV("JOB_SIM_SLIM_KEEP"):
         args += ["--keep", ENV("JOB_SIM_SLIM_KEEP")]
     rc, _ = run(args, SLIM_TIMEOUT)
+    if rc == 127:  # no simslim (the guard said so): nothing was switched off, so nothing is left to switch back on
+        say("the simulator stays stock")
+        return
     if rc != 0:
         say(f"slimming failed (exit {rc}); switching the services back on")
         run([guard, "off", udid], SLIM_TIMEOUT)
@@ -290,7 +297,7 @@ def report_checks(udid, state):
     if why:
         return f"{why} (it must be idle {days:g} days: CLEANUP_SIM_IDLE_DAYS)"
     try:
-        if satlib.InUse(asked=True).uses([path], udid):
+        if satlib.InUse(asked=udid).uses([path], udid):
             return "in use (a process has a file open in its folder, or names its UDID)"
     except satlib.ScanFailed as e:
         return f"the in-use check failed ({e})"
@@ -587,7 +594,7 @@ def main(argv):
         return usage("run takes a name, then its options, then -- and the command")
     i = rest.index("--")
     opts, limit = rest[1:i], TIME_LIMIT
-    do_slim = ENV("JOB_SIM_SLIM") == "1"
+    do_slim = SLIM
     if not NAME_RE.match(rest[0]):
         return usage(f"'{rest[0]}' is not a job name (letters, digits, '.', '_', '-'; not starting with '-' or '.')")
     while opts:
@@ -603,6 +610,8 @@ def main(argv):
                 return usage("--time takes a number of seconds above 0")
         else:
             return usage(f"unknown option or missing value: {o}")
+    if do_slim:
+        satlib.path_setting("SIMSLIM_BIN")  # a relative path stops the run here (exit 64), before a simulator is made
     return run_job(rest[0], rest[i + 1:], do_slim, limit)
 
 

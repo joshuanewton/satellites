@@ -8,8 +8,9 @@ restarts the Mac. With FileVault on, nothing of yours runs again until someone
 logs in.
 
   memguard [--apply] [--once]
-  memguard --check        check the settings and the kernel readings, then exit
-                          (0 good, 64 bad settings, 69 readings that cannot be read)
+  memguard --check        check the settings, the log and the kernel readings, then exit
+                          (0 good, 64 bad settings or a log that cannot be written,
+                          69 readings that cannot be read); it makes no file
   memguard --help
 
 Without --apply memguard only observes: it logs (and alerts) what it would
@@ -19,10 +20,13 @@ Run it like that for a few days and read the log.
 What it may stop, and nothing else: process groups that a Satellites wrapper
 (capped-run, job-sim, or test-change's build and test runs) started and
 registered in ~/.cache/satellites/groups, with their job id, and only while
-the record proves that the group is still the same one: same boot, and its
-leader alive with the recorded start time. A record that cannot be proven
-(the leader is gone, so the group id may belong to someone else now, or the
-Mac restarted) is report-only: logged, never signalled.
+the record proves that the group is still the same one: same boot, and
+either its leader is alive with the recorded start time, or the leader has
+ended and the wrapper that registered the group still runs (a wrapper reaps
+its leader only after it removed the record, so the group id is still
+reserved). A record that cannot be proven (the leader and its wrapper are
+both gone, so the group id may belong to someone else now, or the Mac
+restarted) is report-only: logged, never signalled.
 
 Right before the first signal memguard looks again, with new readings: every
 group that it chose must still be proven by the same record, no veto below
@@ -84,7 +88,9 @@ PROTECTED_SIMS, which it reads again for every check.
                            (default ~/.config/satellites/memguard-off)
   MEMGUARD_LOG             default ~/Library/Logs/satellites/memguard.log (a log that memguard
                            made moves to .1 at 1 MB; never over a .1 that it did not make).
-                           A path that is a folder stops memguard (exit 64).
+                           A path that is a folder stops memguard (exit 64). --check fails
+                           (exit 64) when the log or its folder cannot be written; a guard
+                           that runs says so once on stderr, and goes on.
 As a LaunchAgent, its error output goes to ~/Library/Logs/satellites/memguard.err.
 That file moves to .1 at 1 MB under the same rule, when memguard starts.
 
@@ -160,12 +166,31 @@ OFF = satlib.path_setting("MEMGUARD_OFF_FILE", "~/.config/satellites/memguard-of
 LOG = satlib.path_setting("MEMGUARD_LOG", "~/Library/Logs/satellites/memguard.log")
 if os.path.isdir(LOG):  # no line could ever be written: a guard without a log must not look like one that runs
     satlib.bad_setting(f"MEMGUARD_LOG is a folder ({LOG}); it must be the path of a file")
+
+
+def log_trouble():
+    """Why no line could be written to the log, or None. The log, when it is there, must be a file
+    that can be written; so must its folder (the log moves to .1 there), or, while that folder is
+    still to be made, the first folder above it that exists. Looks only: it makes nothing."""
+    if os.path.lexists(LOG) and not (os.path.isfile(LOG) and os.access(LOG, os.W_OK)):
+        return f"{LOG} is not a file that you can write"
+    folder = os.path.dirname(LOG)
+    while not os.path.lexists(folder):
+        folder = os.path.dirname(folder)
+    if not (os.path.isdir(folder) and os.access(folder, os.W_OK | os.X_OK)):
+        return f"{folder} is not a folder that you can write"
+    return None
+
+
 UID, SELF, OWN_GROUP = os.getuid(), os.getpid(), os.getpgid(0)
 UDID_IN_ARGS = re.compile(r"/(?:Devices|XCTestDevices)/([0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})/")
 last_log, last_alert, last_group_stop = {}, -1e9, -1e9  # a monotonic clock may start at 0: "never" is far before it
 alerts = []  # the alert commands that still run
 PRESSURE_KEYS = ("kern.memorystatus_vm_pressure_level", "vm.compressor_bytes_used")
 if "--check" in FLAGS:
+    trouble = log_trouble()
+    if trouble:  # setup runs this check first: a guard that can write no log is not installed
+        satlib.bad_setting(f"MEMGUARD_LOG cannot be written ({trouble})")
     unreadable = [k for k in PRESSURE_KEYS if not TEST_TABLE and satlib.sysctl_int(k, None) is None]
     if unreadable:
         print(f"memguard: cannot read {', '.join(unreadable)}; the pressure rule could not work", file=sys.stderr)
@@ -184,8 +209,14 @@ def log(msg, key=None):
     try:
         with satlib.log_open(LOG, 1_000_000) as f:
             f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
-    except OSError:
-        pass
+    except OSError as e:
+        if "no log" not in last_log:  # said once, on stderr: as a LaunchAgent that is memguard.err
+            last_log["no log"] = now
+            try:
+                print(f"memguard: cannot write its log {LOG} ({e.strerror or e}): what it sees and stops is not "
+                      "written down. Make the file and its folder writable, or set MEMGUARD_LOG.", file=sys.stderr)
+            except (OSError, ValueError):
+                pass  # nowhere to say it: the guard goes on
 
 
 def alert(text):
@@ -334,7 +365,7 @@ def same_group(pgid, members):
     """Right before a signal: is `pgid` still the group of the look? None when it is: one of the
     processes that were in it then (the leader first, while there is one) still is, with the same
     start time. A group id cannot pass to another group while such a process stays in it. That
-    holds also when the wrapper that proved the group has just been stopped. "gone" when the
+    holds even when the wrapper that proved the group has just been stopped. "gone" when the
     group has no process left; else why it is not signalled."""
     for pid, start in sorted(members, key=lambda m: m[0] != pgid):
         now = satlib.proc_info(pid)

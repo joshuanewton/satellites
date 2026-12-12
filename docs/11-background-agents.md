@@ -108,13 +108,7 @@ is outside the job ([known limits](15-known-limits.md#limits-of-the-tools)).
 Have the agent run its builds and tests through `satellites capped-run` or
 `satellites test-change`, as the brief below says, so that they join the job.
 
-Three habits keep this manageable:
-
-- Keep 3-4 jobs per chat at most, so that you can review the diffs.
-- Start all reviewers of a round together, and fix every reproduced finding
-  in one fix job.
-- If a change still fails review after three rounds, stop and look at its
-  design again.
+Keep 3-4 jobs per chat at most, so that you can review the diffs.
 
 ### Give every agent job this brief
 
@@ -130,6 +124,7 @@ your agent CLI's equivalent). Adjust the names.
 - Before heavy work, run `satellites health`. On WAIT, wait (at most an hour). On LOW-DISK, go on and say so. On STOP or UNKNOWN, stop and say so.
 - Use the shared build folder: `-derivedDataPath ~/.derived/<checkout>`. Never run `clean`.
 - Run tests through a limit: `satellites capped-run --time 3600 --mem 12G -- xcodebuild ...`.
+  The time limit counts a wait for a build slot: if builds queue for long on this Mac, raise `--time`.
 - For each change, run `satellites test-change --sim "$SIM_UDID" --scheme MyApp <hosted classes near the change>`.
   Do not run the full suite; it runs once, on the final commit.
 - If `xcodebuild` says "waiting for a build slot", that is normal. Do not retry, kill or bypass it.

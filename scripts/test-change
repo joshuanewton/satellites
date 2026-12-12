@@ -13,7 +13,9 @@
 # A run in which every test was skipped is a failure too.
 #
 # Needs Xcode 16 or later (it reads results with `xcresulttool get test-results`).
-# Run the full plan only on the final commit, on the newest and the oldest iOS
+# Experimental: it has not run with a real project, and the fast plan can
+# wrongly skip a logic test class (see fast-test-plan --help). So run the full
+# plan before you merge, on the final commit, on the newest and the oldest iOS
 # you support (job-sim with JOB_SIM_RUNTIME=oldest gives you the second one).
 #
 # Options (or the environment variables in brackets):
@@ -39,6 +41,10 @@
 #   --no-build           reuse the last build-for-testing in the build folder
 # Time limits: TEST_CHANGE_BUILD_TIMEOUT for the build, TEST_CHANGE_TEST_TIMEOUT
 # for each test run (seconds, default 3600 each). At a limit the run fails.
+# With the build lock, a step can wait for a build slot first: its time limit
+# starts when its xcodebuild has the slot. The wait has its own limit
+# (BUILD_LOCK_WAIT_MAX, 4 h). The limit of a wrapper around test-change
+# (capped-run, job-sim) does count that wait: set it above the longest wait.
 # The build and each test run get their own process group, registered under
 # the job of an outer capped-run or job-sim (or a new job): the outer wrapper
 # counts their memory and stops them, and memguard may act on them. Each step
@@ -161,7 +167,7 @@ fi
 if [ "$BUILD" -eq 1 ]; then
   sim_free
   echo "build-for-testing..."
-  if ! sat_timeout --job "test-change build" "$BUILD_TIMEOUT" xcodebuild build-for-testing ${CONTAINER[@]+"${CONTAINER[@]}"} -scheme "$SCHEME" \
+  if ! SATELLITES_SLOT_WAIT="$RUN/.slot-wait-build" sat_timeout --job "test-change build" "$BUILD_TIMEOUT" xcodebuild build-for-testing ${CONTAINER[@]+"${CONTAINER[@]}"} -scheme "$SCHEME" \
     -destination "$DEST" -derivedDataPath "$DD" >"$RUN/build.log" 2>&1; then
     sim_free
     echo "build failed: $RUN/build.log" >&2
@@ -176,7 +182,7 @@ run() { # run <label> <plan> [xcodebuild args...]
   shift 2
   sim_free
   rb="$RUN/$label.xcresult"
-  sat_timeout --job "test-change $label" "$TEST_TIMEOUT" xcodebuild test-without-building ${CONTAINER[@]+"${CONTAINER[@]}"} -scheme "$SCHEME" \
+  SATELLITES_SLOT_WAIT="$RUN/.slot-wait-$label" sat_timeout --job "test-change $label" "$TEST_TIMEOUT" xcodebuild test-without-building ${CONTAINER[@]+"${CONTAINER[@]}"} -scheme "$SCHEME" \
     -testPlan "$plan" -destination "$DEST" -derivedDataPath "$DD" -resultBundlePath "$rb" \
     -maximum-parallel-testing-workers "$WORKERS" "$@" >"$RUN/$label.log" 2>&1
   code=$?

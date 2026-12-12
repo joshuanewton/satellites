@@ -1,5 +1,8 @@
 # Stop builds competing for the CPU
 
+**Experimental.** No real build has held a slot of the build lock in a test
+([what is tested](15-known-limits.md#what-is-tested-and-what-is-not)).
+
 ## The problem
 
 Five agents work on your app, and each one runs `xcodebuild`. They do not know
@@ -99,16 +102,22 @@ The load stayed at 40-70 and the memory guard stopped nothing. This compares
   of slots: Xcode's own builds, `swift build`, and
   [the other calls that miss it](15-known-limits.md#limits-of-the-tools).
 - **A child that outlives a killed build keeps the slot** until it ends.
-- **A broken lock does not stop builds.** If the lock cannot work at all
-  (its folder cannot be made or written, `python3` is missing), `xcodebuild`
-  runs without the lock and prints one warning line. Two things still stop a
-  build: a wrong setting or a config file that does not load (exit 64, with
-  the reason), and a wait longer than `BUILD_LOCK_WAIT_MAX` (4 h, exit 75).
+- **A config error stops every `xcodebuild`; a missing lock folder or
+  `python3` does not.** With the lock installed, a config file that does not
+  load, or a wrong setting, stops each `xcodebuild` call with exit 64 and the
+  reason, even a call that only asks for information (`xcodebuild -version`).
+  Fix the line that the message names, or call `/usr/bin/xcodebuild` until
+  then. A wait longer than `BUILD_LOCK_WAIT_MAX` (4 h) ends with exit 75. If
+  the lock itself cannot work (its folder cannot be made or written, or
+  `python3` is missing), `xcodebuild` runs without the lock and prints one
+  warning line.
 - **Two builds into one build folder at the same time fail.** Xcode locks its
   build database. Use one folder per checkout. The lock does not order builds
   per folder.
 - **Raise build slots and heavy-job slots together.** If you raise only the
   heavy slots, the extra jobs wait on the build lock.
 - **The wait is normal.** The script says so. Agents that see "waiting" must not
-  retry, kill or bypass the build. `BUILD_LOCK=0` bypasses the slots for one
-  call; keep it for emergencies.
+  retry, kill or bypass the build. A time limit around the build
+  (`capped-run --time`) counts the wait, so set it above your longest wait;
+  the limits of `test-change` start when its build has the slot.
+  `BUILD_LOCK=0` bypasses the slots for one call; keep it for emergencies.

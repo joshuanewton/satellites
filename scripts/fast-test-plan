@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """fast-test-plan: write or check a fast per-change test plan.
 
+Experimental: it reads Swift as text, and it can wrongly put a logic test
+class in the UI group, which the fast plan skips. Run your full suite before
+you merge, and read --list after you change the tests.
+
 The fast plan runs every logic test class of one test target and skips the
 classes that put a real view in a window ("hosted" UI tests). The full plan
-still runs everything; run it on the final commit only.
+still runs everything; run it on the final commit, before you merge.
 
 A test class counts as hosted UI when any of these hold:
   - its name contains "Hosted";

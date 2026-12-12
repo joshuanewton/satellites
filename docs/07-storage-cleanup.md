@@ -33,9 +33,10 @@ the old path again, because a build may have made it anew. If your home
 folder has no Trash yet, `--apply` makes `~/.Trash` first, for you only (mode
 700). If the Trash is not a folder of yours, or is on another disk than the
 folder, the delete refuses and moves nothing. The space comes free when you
-empty the Trash. Simulators are the exception: `satellites job-sim delete`
-uses `simctl delete`, so that CoreSimulator knows. That cannot be undone, so
-it has the strictest checks (below).
+[empty the Trash](#empty-the-trash-to-get-the-space-back). Simulators are the
+exception: `satellites job-sim delete` uses `simctl delete`, so that
+CoreSimulator knows. That cannot be undone, so it has the strictest checks
+(below).
 
 | Category | `would-delete`, with the command | Only reported |
 |---|---|---|
@@ -63,17 +64,25 @@ The checks behind every `would-delete` line:
   (`.git`) anywhere inside, or a symlink that resolves outside the item, gets
   a `report` line instead. Swift package checkouts
   (`SourcePackages/checkouts`, which most apps have) are the exception: the
-  item keeps its `would-delete` line while every checkout is as git made it:
-  no changed, new or ignored file, no other repository inside, and no git
-  setting that could run a command (cleanup reads the settings first and
-  does not run git there)
+  item keeps its `would-delete` line while every checkout is as git made it.
+  That means: no changed, new or ignored file; no commit that is on no remote
+  branch and no tag; no stash; no file that git was told not to look at
+  (skip-worktree, assume-unchanged); a `.git` that is a folder, not a file;
+  no other repository inside; and no git setting that could run a command
+  (cleanup reads the settings first and does not run git there)
   ([what this check can miss](15-known-limits.md#limits-of-the-tools)).
+- **One command for folders inside each other.** If you list two roots, and
+  one lies inside a build folder of the other, only the folder at the top
+  gets a `would-delete` line. Its command takes the rest with it.
 - **Never an Xcode archive.** Not a folder named `*.xcarchive` or `Archives`,
   and not a folder that holds an `.xcarchive` anywhere inside.
 - **Idle means nothing inside changed**, not only the folder's own date.
-- **In use means kept.** A folder with an open file (`lsof`), or one named on
-  a command line (`ps`), is kept. If `lsof` or `ps` fails, the run stops and
-  suggests nothing more.
+- **In use means kept.** A folder with an open file (`lsof`) is kept, and so
+  is one that a command line names (`ps`), itself or something inside it.
+  That holds for the delete command's own parents too: a script that was
+  given the folder as an argument uses it, in the report and in the delete
+  alike. Only the words of the delete command itself, `delete <path>`, do not
+  count. If `lsof` or `ps` fails, the run stops and suggests nothing more.
 - **Simulators** are deleted only through `satellites job-sim delete <UDID>
   --apply`. It takes one whole UDID with a job-sim record of the same name,
   whose job no longer runs, and it repeats the report's own checks: Shutdown
@@ -104,13 +113,16 @@ Satellites proposes; the agent (or the person) chooses, item by item.
    a time. It is `<satellites> cleanup delete <path> --apply` for a folder,
    and `<satellites> job-sim delete <UDID> --apply` for a simulator, where
    `<satellites>` is the full path of the `satellites` command. If it refuses
-   (exit 1), keep the item and report the reason.
+   (exit 1), keep the item and report the reason. "In use" can mean the
+   process that runs the command: one that was given the folder as an
+   argument of its own counts as a user of it.
 5. Never delete by other means: no `rm`, no `simctl delete`, no Finder. An
    item with `"safe_to_delete": false` has a `why_not` and no command. Show it
    to the person.
 6. Tell the person what went to the Trash, and that the disk space comes free
-   only when they empty it. Each command prints the folder's new name and
-   the command that puts it back.
+   only when they [empty it](#empty-the-trash-to-get-the-space-back). Each
+   command prints the folder's new name and the command that puts it back.
+   Do not empty the Trash yourself.
 
 ```json
 {"version": 1, "free_gb": 83.2, "complete": true, "stopped": null, "items": [
@@ -134,6 +146,25 @@ Give these commands to the agent that the person asks to free space, not to
 background jobs: the
 [deny rules](11-background-agents.md#deny-risky-commands-in-agent-shells)
 keep `cleanup` and `job-sim` from job agents.
+
+### Empty the Trash to get the space back
+
+A deleted folder keeps its disk space until the Trash is emptied. With a
+screen, empty the Trash in the Finder. On a Mac that you reach only over SSH
+there is no Finder to do it, so remove the one item by the name that the
+delete command printed (`moved <path> to the Trash: <name in the Trash>`):
+
+```sh
+ls -d ~/.Trash/*                                 # what is in the Trash
+rm -rf ~/.Trash/"MyApp-abc 2026-12-12 09.30.00"  # one item, by its whole name
+```
+
+This is the step that cannot be undone, and the one place where `rm -rf` is
+the tool. A person runs it, not an agent, after a look at the name. Never
+run it with a pattern, or on `~/.Trash` itself. If macOS answers "Operation
+not permitted", the SSH session may not read the Trash: allow full disk
+access for remote logins (System Settings, General, Sharing, Remote Login),
+or empty the Trash in a screen-sharing session.
 
 ### Check nothing is running before you clean up
 
@@ -179,10 +210,11 @@ These examples come from one setup
 
 ## How to set it up
 
-1. Protect your own simulators: `satellites setup --protect <UDID>` (or
-   `satellites setup --protect-existing`, which lists every simulator first).
-   setup also makes the shared build folder (`~/.derived`) whose build
-   folders the report may suggest. Optional settings in
+1. Protect your own simulators: `satellites setup --protect <UDID>`. It also
+   makes the shared build folder (`~/.derived`) whose build folders the
+   report may suggest. (`satellites setup --protect-existing --apply`
+   protects every simulator that exists, and nothing more: run `satellites
+   setup` after it.) Optional settings in
    `~/.config/satellites/config`: `CLEANUP_DERIVED_ROOTS` (more build folders;
    Xcode's DerivedData is `~/Library/Developer/Xcode/DerivedData`),
    `CLEANUP_RESULT_ROOTS`, `CLEANUP_REPOS`, `DERIVED_DATA_ROOT`.
@@ -200,7 +232,8 @@ These examples come from one setup
    clones with `xcrun simctl --set testing delete <UDID>`, after a check, and
    clean Xcode's own DerivedData in Xcode, or list it in
    `CLEANUP_DERIVED_ROOTS`.
-4. Empty the Trash when you are sure. Only then is the space free.
+4. [Empty the Trash](#empty-the-trash-to-get-the-space-back) when you are
+   sure. Only then is the space free.
 5. To watch for low free space, use
    [`satellites health`](09-health-check-and-logging.md), and run the report
    more often when it says LOW-DISK.

@@ -54,9 +54,12 @@ These examples come from one setup with many agents
 ([how to read them](../README.md#example-numbers)).
 
 - The agents ran 70-150 jobs a day. On one day, 83 jobs used a simulator.
-- Each such job used about 4-6 GB for its Xcode build, plus its simulator: a
-  stock simulator used 10.6 GB while one app's fast test plan ran
-  ([Reduce simulator RAM](01-slim-simulators.md)).
+- Each such job needed about 8-10 GB for its Xcode build and its simulator
+  together (an estimate; see
+  [Choose limits that fit your Mac](13-sizing-the-mac.md#example-numbers)).
+  A simulator in a large test run can need more by itself: a stock one used
+  10.6 GB while one app's fast test plan ran
+  ([Reduce simulator RAM](01-slim-simulators.md#example-numbers)).
 
 ## How to set it up
 

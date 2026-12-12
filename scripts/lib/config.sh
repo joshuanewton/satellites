@@ -4,16 +4,19 @@
 #
 # The config file (~/.config/satellites/config, or $SATELLITES_CONFIG) is read
 # as data, never run. One KEY=value per line. Spaces around "=", quotes, a
-# trailing " # comment", "export " and Windows line ends are all accepted. An
-# unquoted value that is only a "# comment" is empty. A leading "~/" in a value
-# is your home folder. These stop the script (exit 64): a line that is not
-# KEY=value (for example the rest of a list pasted over several lines), a key
-# that is not a setting (SAT_KEYS below; a typo or small letters would switch
-# a rule off without a word), a quote that is not closed, text after a closing
-# quote (PROTECTED_SIMS="A","B" would lose B), and a file that cannot be read
-# (also one in a folder that cannot be searched). satlib.py reads it the same way.
+# trailing " # comment", "export " and Windows line ends are all accepted. A
+# setting without a value (KEY=, or KEY= # comment) keeps its default. A leading
+# "~/" in a value is your home folder. These stop the script (exit 64): a line
+# that is not KEY=value (for example the rest of a list pasted over several
+# lines), a key that is not a setting (SAT_KEYS below; a typo or small letters
+# would switch a rule off without a word), a key that stands on two lines (the
+# message names both; the first one must not win without a word), a quote that
+# is not closed, text after a closing quote (PROTECTED_SIMS="A","B" would lose
+# B), and a file that cannot be read (even one in a folder that cannot be
+# searched). satlib.py reads it the same way.
 # The environment wins over the file, except for PROTECTED_SIMS: the lists from
 # both places are joined, so an empty variable never switches protection off.
+# Two PROTECTED_SIMS lines in the file are joined in the same way.
 
 SAT_LIB=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)
 
@@ -68,7 +71,7 @@ sat_bad() { # message -> stops the script: exit 64
 }
 
 sat_load_config() {
-  local line key value rest file_protected="" n=0 d known
+  local line key value rest file_protected="" n=0 d known seen="" first
   case $SAT_CONFIG in /*) ;; *) sat_bad "SATELLITES_CONFIG must be an absolute path, not '$SAT_CONFIG'" ;; esac
   case $SAT_STATE in /*) ;; *) sat_bad "SATELLITES_STATE_DIR must be an absolute path, not '$SAT_STATE'" ;; esac
   if [ ! -e "$SAT_CONFIG" ] && [ ! -L "$SAT_CONFIG" ]; then
@@ -78,7 +81,7 @@ sat_load_config() {
       [ -L "$d" ] && [ ! -e "$d" ] && sat_bad "$d is a symlink to something that is not there, so the config cannot be read"
       d=${d%/*}
     done
-    # So may a folder above it that cannot be searched (-e is false then, also when the config is there).
+    # So may a folder above it that cannot be searched (-e is false then, even when the config is there).
     d=${SAT_CONFIG%/*}
     while [ -n "$d" ] && [ ! -e "$d" ]; do d=${d%/*}; done
     [ -z "$d" ] || { [ -d "$d" ] && [ -x "$d" ]; } ||
@@ -102,6 +105,15 @@ sat_load_config() {
     esac
     [ "$known" -eq 1 ] ||
       sat_bad "line $n of $SAT_CONFIG: '$key' is not a Satellites setting (the settings are in scripts/config.example and in each script's --help; they are in capital letters)"
+    # A key on two lines: neither one may win without a word. (PROTECTED_SIMS has no winner:
+    # its lines are joined, like the environment and the file.)
+    case " $seen " in
+      *" $key:"*)
+        first=${seen##* "$key":} && first=${first%% *}
+        [ "$key" = PROTECTED_SIMS ] ||
+          sat_bad "line $n of $SAT_CONFIG sets $key again (line $first sets it too); keep one of the two lines" ;;
+    esac
+    seen="$seen $key:$n"
     case $value in
       \"*\"* | \'*\'*) ;;
       \"* | \'*) sat_bad "line $n of $SAT_CONFIG: a quote is not closed (keep each value on one line)" ;;
@@ -122,13 +134,29 @@ sat_load_config() {
     esac
     value=${value%"${value##*[![:space:]]}"}
     value=$(sat_tilde "$value")
-    if [ "$key" = PROTECTED_SIMS ]; then
+    # A setting without a value keeps its default (and adds nothing to PROTECTED_SIMS).
+    if [ -z "$value" ]; then
+      continue
+    elif [ "$key" = PROTECTED_SIMS ]; then
       file_protected="$file_protected,$value"
     elif [ -z "${!key+set}" ]; then
       export "$key=$value"
     fi
   done <"$SAT_CONFIG"
   [ -z "$file_protected" ] || export PROTECTED_SIMS="${PROTECTED_SIMS:-}$file_protected"
+}
+
+# A yes/no setting: prints 1 for 1, true or yes, and 0 for 0, false or no (in any letter
+# case); unset or empty is the default. Returns 1, and prints nothing, for any other value:
+# the caller stops then (a value that it cannot read is never a "no"). Use it as
+#   on=$(sat_yesno BUILD_LOCK 1) || sat_bad "BUILD_LOCK $SAT_YESNO, not '$BUILD_LOCK'"
+SAT_YESNO="must be 1 or 0 (true or false, yes or no)"
+sat_yesno() { # KEY default
+  case $(printf '%s' "${!1:-$2}" | tr '[:upper:]' '[:lower:]') in
+    1 | true | yes) echo 1 ;;
+    0 | false | no) echo 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # A path setting: prints it with "~/" expanded, or the default when unset.
@@ -190,6 +218,14 @@ sat_ram_gb() { # whole GB of RAM, 0 when unknown
   b=$("$SAT_SYSCTL" -n hw.memsize 2>/dev/null)
   sat_isnum "$b" || b=0
   echo $((b / 1073741824))
+}
+
+# Swap in use, in bytes, from what `sysctl -n vm.swapusage` prints ("total = 2048.00M  used =
+# 512.25M  free = 1535.75M  (encrypted)"). Prints nothing for any other text: the caller
+# then counts the reading as one that cannot be read. health-check and heavy-slot add it to
+# compressed memory: what the kernel has swapped out is compressed memory that no longer fit.
+sat_swap_used() { # text
+  printf '%s\n' "$1" | LC_ALL=C awk '$4 == "used" && $6 ~ /^[0-9]+(\.[0-9]+)?M$/ { sub(/M$/, "", $6); printf "%.0f", $6 * 1048576 }'
 }
 
 # The most parallel test runners for one test run: TEST_WORKERS_MAX (1 to 4),
@@ -267,6 +303,10 @@ sat_flock_ok() { # 0 when locks work here (python3 with fcntl.flock)
 # registration. So work that the command left running stays counted. A group
 # that cannot be registered does not run: exit 125 (before the start when the
 # folder of the records cannot be written; else the command is stopped at once).
+# While the file that SATELLITES_SLOT_WAIT names exists, the time limit does not
+# run: the build lock makes that file while its xcodebuild waits for a build
+# slot, and removes it when the slot is there (test-change names one for each
+# of its steps). That wait has a limit of its own, BUILD_LOCK_WAIT_MAX.
 sat_timeout() { # [--job LABEL] secs command...
   local label=""
   if [ "${1:-}" = --job ]; then label=$2 && shift 2; fi
@@ -312,9 +352,12 @@ def group_left():
         return True
 
 deadline, rc, delay, noted = time.monotonic() + secs, None, 0.01, None
+waits = os.environ.get("SATELLITES_SLOT_WAIT", "")
 try:
     # The command is not reaped until its registration is gone: until then its group id stays ours.
     while group_left():
+        if waits and os.path.exists(waits):
+            deadline = time.monotonic() + secs  # it waits for a build slot: the limit starts when it has one
         if noted is None and satlib.child_ended(p):
             noted = time.monotonic()
         elif noted and time.monotonic() - noted > 30:

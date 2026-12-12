@@ -19,6 +19,8 @@ space" in [docs/07-storage-cleanup.md](docs/07-storage-cleanup.md).
    checks the item again. If it refuses, keep the item and report the reason.
    A folder goes to the Trash (the command prints where, and how to put it
    back); tell the person that the space comes free when they empty the Trash.
+   Do not empty it yourself. On a Mac without a screen, the same page says
+   how the person does it.
 4. Never delete by other means (`rm`, `simctl delete`, Finder). Show the
    person the other items, with their `why_not`.
 

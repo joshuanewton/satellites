@@ -4,22 +4,27 @@ name: Install check
 # the read-only commands and the disposable-simulator demo. From the clone it
 # then runs what the tests can only run against stubs: setup and undo with the
 # real launchctl, and the real xcodebuild through the build lock.
+# The clone job runs for every pull request and every push to main: the pages
+# say that this check runs on every change.
 on:
   workflow_dispatch:
   schedule:
     - cron: "17 5 * * 1"
+  push:
+    branches: [main]
   pull_request:
-    paths:
-      - ".github/workflows/install.yml"
-      - "packaging/**"
 
 permissions:
   contents: read
 
+concurrency:
+  group: install-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   homebrew:
-    # Tests the released version, so it does not run on a pull request.
-    if: github.event_name != 'pull_request'
+    # Tests the released version, not the change: it runs weekly and by hand only.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:

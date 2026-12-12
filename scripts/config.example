@@ -9,14 +9,17 @@
 # To use a setting, remove the "# " in front of its line and give it a value.
 #
 # Format: one KEY=value per line. Quotes, spaces around "=", "export " and a
-# trailing "# comment" are accepted; a value that is only a "# comment" is
-# empty. Lines that start with "#" are comments. Any other line without "="
-# stops the scripts (exit 64): keep each value on one line. So does a key that
-# is not a setting (the names are in capital letters; a typo must not switch a
-# rule off without a word), and text after a closing quote (KEY="a","b" would
-# lose b: put the whole value inside one pair of quotes). The file is read
-# as data. It is never run as a shell script. A path may start with "~/" (your
-# home folder); a relative path stops the scripts.
+# trailing "# comment" are accepted. A setting without a value, as in "KEY="
+# or "KEY= # comment", keeps its default. Lines that start with "#" are
+# comments. Any other line without "=" stops the scripts (exit 64): keep each
+# value on one line. So does a key that is not a setting (the names are in
+# capital letters; a typo must not switch a rule off without a word), a key
+# that stands on two lines (the message names both lines: keep one; only
+# PROTECTED_SIMS may stand twice, and both lists count), and text after a
+# closing quote (KEY="a","b" would lose b: put the whole value inside one
+# pair of quotes). A yes/no setting takes 1 or 0, true or false, yes or no.
+# The file is read as data. It is never run as a shell script. A path may
+# start with "~/" (your home folder); a relative path stops the scripts.
 #
 # The LaunchAgents read this file (setup gives them its path). They do not
 # see the variables of your shell, so keep your settings here.

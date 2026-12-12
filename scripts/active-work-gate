@@ -9,8 +9,8 @@
 #   20 gate_status=UNCERTAIN  a check failed, a protected simulator is missing, or a
 #                             setting is bad (the config file does not load,
 #                             PROTECTED_SIMS holds a bad entry, or
-#                             ACTIVE_WORK_BLOCK_ON_BOOTED is not 0 or 1). Treat it
-#                             like BUSY: delete nothing.
+#                             ACTIVE_WORK_BLOCK_ON_BOOTED is neither a yes nor a no).
+#                             Treat it like BUSY: delete nothing.
 #   64 a usage error (the gate takes no options); nothing was checked
 #
 # Checks:
@@ -18,7 +18,8 @@
 #     "xcodebuild xctest XCTestAgent"). Add "Xcode Simulator testmanagerd" for a
 #     stricter gate; on a Mac that runs agents all day such a gate rarely clears.
 #   - booted simulators: reported; they make the gate BUSY only with
-#     ACTIVE_WORK_BLOCK_ON_BOOTED=1 (0, the default, or 1; nothing else).
+#     ACTIVE_WORK_BLOCK_ON_BOOTED=1 (a yes/no setting: 1, true or yes; 0, false
+#     or no, the default; nothing else).
 #   - every UDID in PROTECTED_SIMS must be listed exactly once and be available.
 #     A protected simulator that disappeared is a reason to delete nothing.
 # simctl gets 120 seconds; a hung simctl makes the gate UNCERTAIN.
@@ -43,14 +44,12 @@ if ! sat_protected_sims; then
   echo "gate_status=UNCERTAIN"
   exit 20
 fi
-case ${ACTIVE_WORK_BLOCK_ON_BOOTED:-0} in
-  0 | 1) ;;
-  *)
-    echo "active-work-gate: ACTIVE_WORK_BLOCK_ON_BOOTED must be 0 or 1, not '$ACTIVE_WORK_BLOCK_ON_BOOTED'" >&2
-    echo "gate_error=bad_setting name=ACTIVE_WORK_BLOCK_ON_BOOTED"
-    echo "gate_status=UNCERTAIN"
-    exit 20 ;;
-esac
+if ! block_on_booted=$(sat_yesno ACTIVE_WORK_BLOCK_ON_BOOTED 0); then
+  echo "active-work-gate: ACTIVE_WORK_BLOCK_ON_BOOTED $SAT_YESNO, not '$ACTIVE_WORK_BLOCK_ON_BOOTED'" >&2
+  echo "gate_error=bad_setting name=ACTIVE_WORK_BLOCK_ON_BOOTED"
+  echo "gate_status=UNCERTAIN"
+  exit 20
+fi
 
 busy=0 uncertain=0
 set -f # the names are names: never patterns for the files of the current folder
@@ -70,7 +69,7 @@ if ! list=$(sat_timeout 120 xcrun simctl list devices 2>&1); then
 else
   booted=$(printf '%s\n' "$list" | grep -c '(Booted)')
   echo "booted_simulators=$booted"
-  [ "$booted" -eq 0 ] || [ "${ACTIVE_WORK_BLOCK_ON_BOOTED:-0}" != 1 ] || busy=1
+  [ "$booted" -eq 0 ] || [ "$block_on_booted" -ne 1 ] || busy=1
   upper_list=$(printf '%s\n' "$list" | tr '[:lower:]' '[:upper:]')
   for p in $SAT_PROTECTED; do
     lines=$(printf '%s\n' "$upper_list" | grep -F "($p)")

@@ -107,7 +107,11 @@ and tests will give other numbers, and step 3 below measures them.
   default).
 - **Never let slimming stop a job.** If simslim fails, switch the services
   back on (`off`), continue with a stock simulator, and note which kind the
-  job got. `job-sim` does this.
+  job got. `job-sim` does this, and prints the slim status that simslim
+  reports before the job starts. If simslim is not installed, it says so
+  once and the simulator stays stock. If switching back fails too, the job
+  runs on a partly slim simulator
+  ([known limits](15-known-limits.md#rare-cases-and-what-to-do)).
 - **Parallel test clones are not slimmed.** `xcodebuild` clones the simulator
   for parallel test workers, and the clones are stock.
 - **Never call simslim directly.** Only the guard keeps `watch`, `erase`,

@@ -11,7 +11,9 @@ It reads the numbers from the kernel (libproc), so a check costs a few
 milliseconds of CPU.
   - Over --mem (for example 8G or 4096M): every group of the job gets TERM,
     then KILL after --grace seconds. Exit 125.
-  - Over --time: the same. Exit 124.
+  - Over --time: the same. Exit 124. The time counts from the start of the
+    command, including any wait inside it for a build slot or a heavy slot:
+    set the limit above the longest wait for a slot.
   - The memory of a process cannot be read 5 times in a row: the same, exit
     125. A limit that cannot be checked is not a limit.
   - TERM, INT or HUP to capped-run: the same; exit 128 + the signal number.

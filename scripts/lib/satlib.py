@@ -131,8 +131,10 @@ def read_config():
     """[(key, value)] of the config file; [] when there is none. Raises ValueError when the file
     exists but cannot be read, when it (or a folder above it) is a symlink that points to nothing
     (that config may hold protections: keep everything), when it holds a line that is not
-    KEY=value (a list pasted over several lines must not lose its other lines without a word), or
-    when a key is not a setting (KEYS): a typo, or small letters, must not switch a rule off."""
+    KEY=value (a list pasted over several lines must not lose its other lines without a word),
+    when a key is not a setting (KEYS): a typo, or small letters, must not switch a rule off, or
+    when a key stands on two lines: the first one must not win without a word. (Two
+    PROTECTED_SIMS lines are joined instead, like the environment and the file.)"""
     try:
         with open(CONFIG, encoding="utf-8") as f:
             text = f.read()
@@ -145,7 +147,7 @@ def read_config():
         return []
     except (OSError, ValueError) as e:
         raise ValueError(f"{CONFIG} cannot be read ({e})")
-    pairs = []
+    pairs, seen = [], {}
     for n, line in enumerate(text.split("\n"), 1):
         line = line.rstrip("\r").strip()
         if not line or line.startswith("#"):
@@ -159,6 +161,10 @@ def read_config():
         if key not in KEYS:
             raise ValueError(f"line {n} of {CONFIG}: '{key}' is not a Satellites setting (the settings are in "
                              "scripts/config.example and in each script's --help; they are in capital letters)")
+        if key in seen and key != "PROTECTED_SIMS":  # PROTECTED_SIMS has no winner: its lines are joined
+            raise ValueError(f"line {n} of {CONFIG} sets {key} again (line {seen[key]} sets it too); keep one of "
+                             "the two lines")
+        seen[key] = n
         try:
             # Nothing of a value may be dropped: PROTECTED_SIMS="A","B" stops, it never means only A.
             pairs.append((key, parse_value(value, key)))
@@ -170,9 +176,9 @@ def read_config():
 def load_config():
     """Put KEY=value lines of the config file into os.environ. The environment wins,
     except for PROTECTED_SIMS: the lists from both places are joined, so an empty
-    variable can never switch the protection off. A file that exists but cannot be
-    read, a bad line, or a config or state path that is not absolute stops the script
-    (exit 64)."""
+    variable can never switch the protection off. A setting without a value (KEY=)
+    keeps its default. A file that exists but cannot be read, a bad line, or a config
+    or state path that is not absolute stops the script (exit 64)."""
     global _config_seen
     check_paths()
     try:
@@ -181,10 +187,26 @@ def load_config():
         bad_setting(str(e))
     _config_seen = _config_seen or os.path.exists(CONFIG)
     for key, value in pairs:
+        if not value:
+            continue
         if key == "PROTECTED_SIMS":
             os.environ[key] = ",".join(p for p in (os.environ.get(key, ""), value) if p)
         else:
             os.environ.setdefault(key, value)
+
+
+def yes(key, default=False):
+    """A yes/no setting: 1, true or yes is True and 0, false or no is False, in any letter
+    case; unset or empty is the default. Any other value stops the script (exit 64): a value
+    that cannot be read is never a "no". config.sh has the same rule (sat_yesno)."""
+    raw = os.environ.get(key, "").strip()
+    if raw.lower() in ("1", "true", "yes"):
+        return True
+    if raw.lower() in ("0", "false", "no"):
+        return False
+    if raw:
+        bad_setting(f"{key} must be 1 or 0 (true or false, yes or no), not '{raw}'")
+    return default
 
 
 def path_setting(key, default=""):
@@ -908,7 +930,7 @@ def sim_records():
 
 
 def remove_sim_record(udid):
-    """Remove the record of one simulator. -> None when there is no record now (also when
+    """Remove the record of one simulator. -> None when there is no record now (even when
     there was none), else why it could not be removed."""
     try:
         os.remove(os.path.join(SIMS_DIR, udid.upper()))
@@ -1071,7 +1093,8 @@ def repository_inside(path, deadline=None):
     """The first .git (a folder, a file or a symlink of that name, in any letter case) at any
     depth inside a folder, as a path relative to it, or None. One .git does not count: the one at
     the top of a Swift package checkout (a folder directly in a SourcePackages/checkouts
-    folder), which Xcode fetched and can fetch again. Reads every folder, follows no symlink.
+    folder), which Xcode fetched and can fetch again, while it is a real folder: a file or a
+    symlink there names a repository somewhere else. Reads every folder, follows no symlink.
     Raises OSError when a folder cannot be read, and TimeoutError past `deadline` (a
     time.monotonic() value): then nothing is proven."""
     todo = [path]
@@ -1084,31 +1107,58 @@ def repository_inside(path, deadline=None):
                 if e.name.lower() == ".git":
                     rel = os.path.relpath(e.path, path)
                     above = rel.lower().split(os.sep)[:-1]
-                    if above[-3:-1] != ["sourcepackages", "checkouts"]:
+                    if above[-3:-1] != ["sourcepackages", "checkouts"] or not e.is_dir(follow_symlinks=False):
                         return rel
                 elif e.is_dir(follow_symlinks=False):
                     todo.append(e.path)
     return None
 
 
+def checkout_above(path):
+    """The nearest folder above `path` that holds a .git, or None: `path` then lies inside that
+    git checkout, as a source folder does. It looks from the folder's parent upward: as far as
+    the home folder for a folder inside it, else to the top of the disk tree. Both the path as
+    given and the path without symlinks are looked at."""
+    homes = {HOME, os.path.realpath(HOME)}
+    for start in (os.path.abspath(path), os.path.realpath(path)):
+        up = os.path.dirname(start)
+        while True:
+            if os.path.lexists(os.path.join(up, ".git")):
+                return up
+            if up in homes or up == os.path.dirname(up):
+                break
+            up = os.path.dirname(up)
+    return None
+
+
+class Unproven(str):
+    """A reason of broad_reason that is no answer about the folder: the check itself could not
+    be made (a folder that cannot be read, or not in time). It proves nothing, for any folder."""
+
+
 def broad_reason(path, never=None, seconds=None):
     """Why a folder must stay in the backup (setup --time-machine), or None when it is proven
-    to be none of these: the home folder, a folder above it, a broad folder, a git checkout, or
-    a folder that holds a git repository at any depth (repository_inside). A folder that cannot
-    be read, or not within `seconds`, is not proven: that is a reason too."""
+    to be none of these: the home folder, a folder above it, a broad folder, a git checkout, a
+    folder inside a git checkout (checkout_above), or a folder that holds a git repository at
+    any depth (repository_inside). A folder that cannot be read, or not within `seconds`, is
+    not proven: the reason is then an Unproven, and the caller excludes nothing at all."""
     try:
         if identity(path) in (never_ids() if never is None else never):
             return "your home folder, a folder above it, or a broad folder"
     except OSError as e:
-        return f"cannot read it ({e.strerror})"
+        return Unproven(f"cannot read it ({e.strerror})")
     if os.path.lexists(os.path.join(path, ".git")):
         return "a git checkout"
+    above = checkout_above(path)
+    if above:
+        return f"it is inside a git checkout ({above})"
     try:
         inside = repository_inside(path, None if seconds is None else time.monotonic() + seconds)
     except TimeoutError:
-        return f"it holds more than could be read in {seconds:g} seconds, so it is not proven to hold no git repository"
+        return Unproven(f"it holds more than could be read in {seconds:g} seconds, so it is not proven to hold no "
+                        "git repository")
     except OSError as e:
-        return f"cannot read all of it ({e.filename or path}: {e.strerror})"
+        return Unproven(f"cannot read all of it ({e.filename or path}: {e.strerror})")
     if inside:
         return f"it holds a git repository ({inside})"
     return None
@@ -1201,12 +1251,15 @@ def own_line():
 
 
 class InUse:
-    """One listing of every open file (lsof) and every command line (ps). With asked=True the
-    command lines of this process and of the processes that started it do not count: they name
-    an item only to ask for its delete. Compared without regard to letter case (a disk that
-    ignores case opens one file under several spellings), so it errs on the side of "in use"."""
+    """One listing of every open file (lsof) and every command line (ps). `asked` is the path or
+    the UDID that a delete command was asked for: the process that asks names it, and so may
+    the shells that run that command. Only those words, "delete <asked>", are left out of the
+    command lines of this process and of the processes that started it. Any other mention
+    there counts, as it does in the report: a script that was given the folder as its own
+    argument uses it. Compared without regard to letter case (a disk that ignores case opens
+    one file under several spellings), so it errs on the side of "in use"."""
 
-    def __init__(self, asked=False):
+    def __init__(self, asked=None):
         try:
             lsof = subprocess.run(["/usr/sbin/lsof", "-nP", "-w", "-Fpn"], capture_output=True, text=True,
                                   errors="replace", timeout=120, env=UTF8_ENV)
@@ -1218,11 +1271,12 @@ class InUse:
         if lsof.returncode != 0 or ps.returncode != 0 or f"\np{os.getpid()}\n" not in "\n" + lsof.stdout:
             raise ScanFailed(f"process scan incomplete (lsof exit {lsof.returncode}, ps exit {ps.returncode})")
         mine = own_line() if asked else set()
+        # The request, as a shell shows it: after "delete", with quotes or a comma around it at most.
+        request = re.compile(r"""delete[\s"',\\]+""" + re.escape(asked or "") + r"""(?=$|[\s"',\\\]])""", re.I)
         lines = []
         for line in ps.stdout.splitlines():
             pid = (line.split(None, 1) or [""])[0]
-            if not (pid.isdigit() and int(pid) in mine):
-                lines.append(line)
+            lines.append(request.sub("delete", line) if pid.isdigit() and int(pid) in mine else line)
         self.open_files, self.commands = lsof.stdout.lower(), "\n".join(lines).lower()
 
     def uses(self, paths, udid=None):

@@ -6,7 +6,7 @@ You want more agents building and testing your app at once. Do you need more
 cores, more memory or a faster chip? And which Satellites settings fit the Mac
 that you have? Apple silicon memory cannot be upgraded later.
 
-## Example measurements
+## Example numbers
 
 These examples come from two Macs
 ([how to read them](../README.md#example-numbers)). They show what to look
@@ -22,16 +22,18 @@ load stayed under 10.
 | CPU | 10 cores (4 performance) | 18 cores |
 | RAM | 24 GB | 64 GB |
 | Disk | 512 GB | 1 TB |
-| Typical peak | load 100+, swap 6-21 GB | load 40-70; swap 0 during the queue readings |
+| Typical peak | load 100+, swap 6-21 GB | load 40-70; swap 0 during the queue readings, 5.1 GB on another day |
 | Heavy jobs at once in these examples | 2 | 2-6 (decided by memory) |
 
 - One heavy job (Xcode build plus simulator) needed about 8-10 GB. Everything
   else (agent apps, sessions, a browser, design tools) needed about 15-20 GB.
-  Both are estimates from the load logs, not careful measurements.
+  Both are estimates from the load logs, not careful measurements. A job in
+  a large test run can need more: one stock simulator alone used 10.6 GB
+  while one app's fast test plan ran
+  ([Reduce simulator RAM](01-slim-simulators.md#example-numbers)).
 - With 6 heavy jobs, the jobs wanted about 75-80 GB on Mac B (an estimate:
   memory in use plus compressed data).
 - The GPU barely mattered for builds and tests.
-- Swap is not always 0 on Mac B: on another day, 5.1 GB of swap was in use.
 
 ## The limits that Satellites picks, by RAM
 

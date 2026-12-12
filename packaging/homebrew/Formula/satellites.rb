@@ -1,8 +1,9 @@
-# Homebrew formula for Satellites: a template until the first release.
-# It lives in the tap repository joshuanewton/homebrew-tap as Formula/satellites.rb.
-# The sha256 below is a placeholder: `brew install` fails until a release sets
-# the real url and sha256 (see packaging/homebrew/README.md in the satellites
-# repository). simslim is optional; it is not a dependency.
+# Homebrew formula for Satellites: the template of the formula in the tap.
+# The formula that Homebrew reads is Formula/satellites.rb in the tap repository
+# joshuanewton/homebrew-tap. This copy does not install: its url and sha256 are
+# placeholders, and each release fills them in there (see
+# packaging/homebrew/README.md in the satellites repository). simslim is
+# optional; it is not a dependency.
 class Satellites < Formula
   desc "Keep a Mac responsive while many Xcode builds and iOS simulators run"
   homepage "https://github.com/joshuanewton/satellites"

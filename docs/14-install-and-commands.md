@@ -7,8 +7,8 @@ agent that sets up Satellites follows [SETUP.md](../SETUP.md) instead.
 ## What you need
 
 - Xcode 16 or later, with an iOS simulator runtime. On a new or headless Mac,
-  [three commands](../SETUP.md#step-1-look-at-the-mac-read-only) get Xcode
-  ready.
+  [a few commands](../SETUP.md#step-1-check-that-the-mac-is-ready-read-only)
+  get Xcode ready.
 - Python 3.9 or later (`/usr/bin/python3` from Xcode's command line tools; the
   slots and the build lock use its `fcntl` module), and the stock `/bin/bash`
   and `zsh`.
@@ -16,10 +16,11 @@ agent that sets up Satellites follows [SETUP.md](../SETUP.md) instead.
   simulators (`brew install mobai-app/tap/simslim`). Everything else works
   without it.
 
-macOS 15 and GitHub's newest macOS runner are tested, and older versions are
-not ([what is tested](15-known-limits.md#what-is-tested-and-what-is-not)).
+The tests run on GitHub's `macos-15` and `macos-latest` runners, and on no
+other version of macOS
+([what is tested](15-known-limits.md#what-is-tested-and-what-is-not)).
 
-## Install with Homebrew
+## Install the latest release with Homebrew
 
 ```sh
 brew install joshuanewton/tap/satellites
@@ -33,7 +34,7 @@ is in the tap `joshuanewton/homebrew-tap`
 `brew upgrade satellites` and then `satellites setup` again, which reloads
 the LaunchAgents. They keep their modes.
 
-## Install from a clone
+## Follow `main` from a clone
 
 ```sh
 git clone https://github.com/joshuanewton/satellites.git ~/satellites
@@ -46,13 +47,19 @@ git clone https://github.com/joshuanewton/satellites.git ~/satellites
 commas. To protect every simulator that exists now, run
 `~/satellites/bin/satellites setup --protect-existing` (it lists them; add
 `--apply` to save the list). It leaves out the simulators that job-sim made
-and the ones whose runtime is not available.
+and the ones whose runtime is not available. It only saves the list in the
+config: run `satellites setup` after it for the build folder and the
+LaunchAgents.
 
 The LaunchAgents run the scripts from this folder. Keep it where it is, and
 not in Documents, Desktop, Downloads or a cloud folder: macOS keeps background
 jobs out of those. To call `satellites` by its name, add this line to
 `~/.zshenv`, which zsh reads for every shell, including `zsh -c` and the
-shells that agents start. For bash, add it to `~/.bash_profile`:
+shells that agents start. If you set `ZDOTDIR`, add it to `$ZDOTDIR/.zshenv`
+as well: a zsh that starts with `ZDOTDIR` set reads that file, and not
+`~/.zshenv`. For bash, add it to `~/.bash_profile`, which login shells read
+(`bash -lc`); a plain `bash -c` reads no start file, so use the full path
+there:
 
 ```sh
 export PATH="$HOME/satellites/bin:$PATH"
@@ -63,11 +70,12 @@ Commands that `satellites` runs find `satellites` by themselves, so
 without that line. To update, run `git -C ~/satellites pull` and then
 `satellites setup` again.
 
-## What each `setup` option does
+## Choose what setup installs
 
 - `--protect <UDID>[,<UDID>...]`: add your own simulators to `PROTECTED_SIMS`.
 - `--protect-existing [--apply]`: list every simulator; with `--apply`,
-  protect the listed ones.
+  save the listed ones as protected in the config. It does nothing else: no
+  build folder, no LaunchAgents.
 - `--build-lock`: the `xcodebuild` lock in `~/.local/share/satellites/bin`,
   first in `PATH` through a marked block in `~/.zshenv`, `~/.zprofile` and
   `~/.zshrc` ([Stop builds competing for the CPU](04-build-lock.md)).
@@ -88,12 +96,14 @@ without that line. To update, run `git -C ~/satellites pull` and then
   ([with one limit](15-known-limits.md#limits-of-the-tools)).
 - Undo removes the whole marked `PATH` block, with any line that you added
   inside it; a copy of the old file stays next to it. A start file that setup
-  made, and that holds only the block, is removed instead, without a copy.
+  made, and that holds nothing outside the block, is removed instead: without
+  a copy while it is exactly what setup wrote, with a copy if you added a line
+  inside the block.
 - It changes the mode only of folders that it made.
 - `--time-machine` excludes only a folder that its safety check finds safe
   ([which ones](08-spotlight-and-time-machine.md#keep-backups-small)).
 
-## Wrap the heavy work
+## Queue builds and limit test runs
 
 ```sh
 # A job that builds and tests: a slot, then its own (slim) simulator in $SIM_UDID.
@@ -109,11 +119,13 @@ satellites test-change --sim "$SIM_UDID" --scheme MyApp SettingsHostedTests
 None of these commands needs `satellites setup`. The limits in them are
 examples: without `--time` and `--mem`, `capped-run` uses 1 hour and half of
 RAM. At a limit, every process of the run gets TERM, then KILL, and the exit
-code is 124 (time) or 125 (memory).
+code is 124 (time) or 125 (memory). A time limit counts a wait for a slot
+inside it, so set it above your longest wait.
 
-Wrappers inside each other (`job-sim` around `capped-run`) form one job: the
-outer one counts the inner one's memory, stops its processes too, and gives it
-a shorter grace. What the limits do not cover is in the
+Wrappers inside each other (`job-sim` around `capped-run`) form one job. The
+outer one stops the inner one's processes too, and gives it a shorter grace.
+An outer `capped-run` also counts the inner one's memory; `job-sim` has a time
+limit and no memory limit. What the limits do not cover is in the
 [known limits](15-known-limits.md#limits-of-the-tools).
 
 ## What each script may delete or stop
@@ -124,22 +136,22 @@ a shorter grace. What the limits do not cover is in the
 | [simslim-guard](../scripts/simslim-guard) | lets only safe simslim commands through; slims only simulators that job-sim created | no |
 | [job-sim](../scripts/job-sim) | a disposable simulator per job, recorded, deleted after the job; `reap` lists what a killed job left | its own simulator at the end of its own run; `delete` is a dry run without `--apply`, and refuses a simulator that is not shut down, not idle or in use; `reap` only reports |
 | [heavy-slot](../scripts/heavy-slot) | runs a heavy job in a slot that opens by load and memory | no |
-| [xcodebuild-lock](../scripts/xcodebuild-lock) | build slots for your user account; caps test workers | no |
+| [xcodebuild-lock](../scripts/xcodebuild-lock) | build slots for your user account; caps test workers (experimental) | no |
 | [memguard](../scripts/memguard) | stops runaway job work that a Satellites wrapper started | only with `--apply`; observes by default |
 | [capped-run](../scripts/capped-run) | time and memory limit for one command and the registered process groups of its job | its own job's process groups |
 | [health-check](../scripts/health-check) | read-only report with an OK / WAIT / STOP / UNKNOWN / LOW-DISK verdict | no |
 | [load-logger](../scripts/load-logger) | logs what runs when the Mac is busy | no |
 | [active-work-gate](../scripts/active-work-gate) | says if builds or tests run right now | no |
 | [dev-cleanup](../scripts/dev-cleanup) | lists idle build output, finished test runs and job simulators that Satellites made, each with the command to delete it by hand; reports the rest; `--json` for agents | the report: no, never; `delete <path> --apply`: one listed folder, checked again, moved to the Trash |
-| [fast-test-plan](../scripts/fast-test-plan) | generates and checks the fast test plan | rewrites only a fast plan that it made |
-| [test-change](../scripts/test-change) | the test check for each change | no; it prints the size of old results |
+| [fast-test-plan](../scripts/fast-test-plan) | generates and checks the fast test plan (experimental) | rewrites only a fast plan that it made |
+| [test-change](../scripts/test-change) | the test check for each change (experimental) | no; it prints the size of old results |
 
 Run each one through the `satellites` command, as `satellites <script> ...`.
 `satellites health` runs health-check, and `satellites cleanup` runs
 dev-cleanup. Each command prints its usage when `--help` or `-h` is its first
 argument, and changes nothing; a usage error exits 64.
 
-## Settings
+## Change a limit or a path
 
 Settings come from environment variables, or from
 `~/.config/satellites/config` (see [config.example](../scripts/config.example)).
@@ -151,12 +163,17 @@ These commands read that file: `setup`, `status`, `health`, `cleanup`,
 
 An environment variable wins, except for `PROTECTED_SIMS`: both lists count.
 `PROTECTED_SIMS` takes whole UDIDs, with commas or spaces between them, on one
-line. A line that is not `KEY=value`, or a key that is not a setting, stops
-every command that reads the file (exit 64; the gate answers UNCERTAIN), so a
-typo never switches a rule off. A relative path for one of Satellites' own
-files or folders stops the commands that use it; a path may start with `~/`.
-Each command's `--help` describes the settings that it reads. Sizes in GB are
-binary everywhere (1 GB is 1,073,741,824 bytes).
+line. A line that is not `KEY=value`, a key that is not a setting, or a key
+that stands on two lines stops every command that reads the file (exit 64,
+with the line numbers; the gate answers UNCERTAIN), so a typo never switches a
+rule off and no line wins over another without a word. Only `PROTECTED_SIMS`
+may stand on two lines: both lists count. A setting without a value (`KEY=`)
+keeps its default. A yes/no setting (`JOB_SIM_SLIM`, `BUILD_LOCK`,
+`ACTIVE_WORK_BLOCK_ON_BOOTED`) takes `1` or `0`, `true` or `false`, `yes` or
+`no`; any other value stops the command, like any bad setting. A relative path
+for one of Satellites' own files or folders stops the commands that use it; a
+path may start with `~/`. Each command's `--help` describes the settings that
+it reads. Sizes in GB are binary everywhere (1 GB is 1,073,741,824 bytes).
 
 The defaults of the limits follow the Mac: RAM, cores and disk size
 ([Choose limits that fit your Mac](13-sizing-the-mac.md) has the rules).
@@ -166,11 +183,19 @@ The defaults of the limits follow the Mac: RAM, cores and disk size
 ```sh
 satellites undo            # a dry run: what it would remove
 satellites undo --apply    # LaunchAgents, build lock, PATH blocks, Time Machine exclusions
-brew uninstall satellites  # or, for a clone: rm -rf ~/satellites
+brew uninstall satellites  # a Homebrew install
 ```
 
 `undo --apply` removes only the files that setup recorded, one by one, and
 only if they are unchanged. Then it removes, with `rmdir`, the empty folders
-that setup made. It never deletes a folder with what is in it, and never your
-home folder or the config file's folder. It keeps your config, logs, state
-and build folders, and every folder that is not empty.
+that setup made. It never deletes a folder that still holds something, and
+never your home folder or the config file's folder. It keeps your config,
+logs, state and build folders.
+
+To remove a clone, first look for files of your own in it, then move it to
+the Trash (in the Finder, or with `mv`):
+
+```sh
+git -C ~/satellites status --short --ignored   # anything listed here is yours
+mv ~/satellites ~/.Trash/
+```

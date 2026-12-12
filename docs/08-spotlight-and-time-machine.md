@@ -1,4 +1,4 @@
-# Give your builds more CPU
+# Keep Spotlight, backups and cloud sync off your build files
 
 ## The problem
 
@@ -11,9 +11,10 @@ all of it costs CPU and disk while your builds run.
 
 ## What to do
 
-### Stop Spotlight indexing your build folders
+### Give your builds more CPU
 
-Spotlight should skip the Xcode build folders and the agents' checkouts.
+Spotlight indexes every file that a build writes, while the build runs. It
+should skip the Xcode build folders and the agents' checkouts.
 There is no supported command to exclude one folder, so do it in System
 Settings: Spotlight, then Search Privacy (the names differ a little between
 macOS versions). Add:
@@ -46,10 +47,15 @@ satellites setup --time-machine --no-agents
 This runs `tmutil addexclusion` for DerivedData, `~/.derived` and
 `XCTestDevices`, and records them in setup's manifest; `satellites undo
 --apply` removes exactly those again. It excludes a folder only when its
-safety check says that it is safe: never your home folder or a folder above
-it, a broad folder, or a folder that holds a git repository (Swift package
-checkouts apart). If the check itself fails, setup excludes nothing, says why
-and exits 1. To do it by hand, use `tmutil addexclusion <folder>`;
+safety check says that it is safe. The check refuses your home folder and
+the folders above it, a broad folder (`Documents`, `Developer`, ...), a
+folder inside a git checkout (it looks for a `.git` in the folders above, as
+far as your home folder), and a folder that holds a git repository at any
+depth. The checkouts that Xcode fetches for Swift packages do not count,
+while the `.git` at their top is a folder. A folder that the check refuses
+stays in the backup, and setup exits 1. If the check cannot read a folder to
+the end, it proves nothing: setup then excludes nothing at all, says why and
+exits 1. To do it by hand, use `tmutil addexclusion <folder>`;
 `tmutil isexcluded <folder>` shows the result.
 
 For dependency folders inside your projects (CocoaPods `Pods`, Carthage

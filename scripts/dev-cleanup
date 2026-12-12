@@ -42,9 +42,13 @@ Categories (with the setting for the idle time, and its default):
                 Xcode archive; and a build folder that holds a git repository,
                 a symlink that leads out of it, or a Swift package checkout
                 (SourcePackages/checkouts) that is not as git made it: with a
-                changed, a new or an ignored file, with another repository
-                inside, or with git settings that could run a command (git
-                is not run there).
+                changed, a new or an ignored file, with a commit that is on no
+                remote branch and no tag, with a stash, with a file that git
+                was told not to look at (skip-worktree, assume-unchanged), with
+                a .git that is a file, with another repository inside, or with
+                git settings that could run a command (git is not run there).
+                Two roots, one inside a build folder of the other: only the
+                folder at the top gets a line, and its command takes the rest.
   test-results  would-delete: test-change run folders that test-change marked
                 complete, idle CLEANUP_RESULTS_IDLE_DAYS (3), in the build
                 folders of the same roots. A run folder is not listed while
@@ -65,9 +69,13 @@ Categories (with the setting for the idle time, and its default):
                 no command that a repository's own settings name: where
                 they name one that cannot be switched off (a filter), git
                 is not run, and the report says so.
-An item in use is kept: a process has a file open inside it, or names it on
-its command line. If that cannot be read (ps or lsof fails), the run stops
-(exit 20). A run ends after about CLEANUP_BUDGET_SECS (900) seconds.
+An item in use is kept: a process has a file open inside it, or names it (or
+something inside it) on its command line. That holds for the processes that
+started the command too: `cleanup delete` leaves out only its own words,
+"delete PATH", where they stand in its own command line and in those of the
+shells that run it. So the report and the delete agree. If that cannot be
+read (ps or lsof fails), the run stops (exit 20). A run ends after about
+CLEANUP_BUDGET_SECS (900) seconds.
 
 --json prints one object:
   {"version": 1, "free_gb": 83.2, "complete": true, "stopped": null, "items": [...]}
@@ -313,13 +321,13 @@ def job_runs(rec):
 
 
 class Reporter:
-    def __init__(self, collect=False, sizes=True, asked=False):
+    def __init__(self, collect=False, sizes=True, asked=None):
         self.suggested = 0
         self.offered = {}  # {path or UDID: True when its line is a would-delete line} for every line so far
         self.quiet = 0  # above 0: look only (offers_build); no line is printed, kept or counted
         self.items = [] if collect else None  # collect: the items for --json and delete, nothing printed
         self.sizes = sizes
-        self.asked = asked  # dev-cleanup delete: its own command line (and its parents') names the path
+        self.asked = asked  # dev-cleanup delete: the path that it was asked for (see satlib.InUse)
         self.last_change = None
         self.deadline = time.monotonic() + satlib.number("CLEANUP_BUDGET_SECS", 900, minimum=1)
         self.inuse = None
@@ -361,11 +369,14 @@ class Reporter:
 
     def unclean_checkout(self, item, checkouts):
         """Why a Swift package checkout inside `item` keeps the item report-only, or None when git
-        says that every one of them is as git made it: no changed file, no new one, and no file
-        that git ignores (a .gitignore can hide the only copy of a file). git gets the place of
+        says that every one of them is as git made it: no changed file, no new one, no file
+        that git ignores (a .gitignore can hide the only copy of a file), no file that git was
+        told not to look at (skip-worktree, assume-unchanged: an edit there shows in no status),
+        no commit that is on no remote branch and no tag, and no stash. git gets the place of
         the repository, so it never looks for one above the checkout, and that place must be a
-        real folder. git is asked only about a checkout whose own settings are proven to name no
-        command (odd_setting), and then as every git call here runs (see GIT_ENV)."""
+        real folder (a .git file names a repository somewhere else). git is asked only about a
+        checkout whose own settings are proven to name no command (odd_setting), and then as
+        every git call here runs (see GIT_ENV)."""
         for path in checkouts:
             self.check_budget()
             rel = os.path.relpath(path, item)
@@ -389,6 +400,19 @@ class Reporter:
                 return f"holds a Swift package checkout with local changes ({rel}){HELD}"
             if lines:
                 return f"holds a Swift package checkout with ignored files ({rel}){HELD}"
+            # What that status cannot show. Every file of the index must be a plain one ("H"): "S" is
+            # skip-worktree, a small letter assume-unchanged. And every commit that HEAD, a branch,
+            # the stash or another ref of the checkout holds must also be on a remote branch or a tag.
+            files = self.git(path, *place, "ls-files", "-v", "-z")
+            local = self.git(path, *place, "rev-list", "--count", "--all", "--not", "--remotes", "--tags")
+            if files is None or local is None:
+                return f"git could not say whether a Swift package checkout is clean ({rel}){HELD}"
+            if any(not entry.startswith("H ") for entry in files.split("\0") if entry):
+                return ("holds a Swift package checkout with a file that git does not look at (skip-worktree or "
+                        f"assume-unchanged, in {rel}){HELD}")
+            if local.strip() != "0":
+                return ("holds a Swift package checkout with a commit that is on no remote branch and no tag, or "
+                        f"with a stash ({rel}){HELD}")
         return None
 
     def size(self, path):
@@ -521,6 +545,20 @@ class Reporter:
                 self.quiet -= 1
         return self.offered.get(path, False)
 
+    def covered(self, roots, root):
+        """For a root that lies inside a build folder of another opted-in root (or is one): that
+        build folder, when it has a would-delete line (the outermost one, if several do), else
+        None. Its command takes everything in `root` with it, so nothing in `root` gets a command
+        of its own: a command for a folder inside another one's would fail once the first has run."""
+        real, found = os.path.realpath(root), []
+        for r, secs, held in roots:
+            base = os.path.realpath(r)
+            if held is None and real.startswith(base + os.sep):
+                top = os.path.join(base, os.path.relpath(real, base).split(os.sep)[0])
+                if self.offers_build(r, secs, top):
+                    found.append(top)
+        return min(found, key=len) if found else None
+
     # ---- simulators ----
     def sim_list(self, testing=False):
         args = ["xcrun", "simctl"] + (["--set", "testing"] if testing else []) + ["list", "--json", "devices"]
@@ -585,7 +623,7 @@ class Reporter:
             # The command only removes the record; job-sim delete checks the job again.
             facts = dict(key=udid, name=recs[udid]["name"], kind="simulator-record",
                          what="the job-sim record of a simulator that is gone; the command removes the record only")
-            if udid in PROTECTED:  # job-sim delete refuses a protected UDID, also when the simulator is gone
+            if udid in PROTECTED:  # job-sim delete refuses a protected UDID, even when the simulator is gone
                 self.emit("keep", cat, f"{recs[udid]['name']} {udid}", "protected", **facts)
                 continue
             running = job_runs(recs[udid])
@@ -737,7 +775,7 @@ def derived_roots(idle):
     folders are only reported. Opted in: a folder in CLEANUP_DERIVED_ROOTS, and the shared
     build folder (DERIVED_DATA_ROOT) while it holds the file that setup or test-change wrote
     there. Xcode's own DerivedData is opted in by the list only: a file in it proves nothing,
-    also when setup made the folder as DERIVED_DATA_ROOT."""
+    even when setup made the folder as DERIVED_DATA_ROOT."""
     listed = satlib.path_list("CLEANUP_DERIVED_ROOTS")
     shared = satlib.path_setting("DERIVED_DATA_ROOT", "~/.derived")
     listed_ids = set()
@@ -790,6 +828,16 @@ def derived(c, roots, only=None):
     for r, secs, held in roots:
         what = ("a folder in a build-folder root that Satellites made or that you listed" if held is None
                 else "a folder in a build-folder root that you did not opt in")
+        top = c.covered(roots, r) if held is None else None
+        if top:
+            # This root lies inside a build folder that has a would-delete line (or is that folder,
+            # which has its line already): one command, for that folder.
+            real = os.path.realpath(r)
+            if (only or real) != top and (only is None or os.path.dirname(only) == real):
+                c.emit("keep", "derived-data", only or real, f"it is inside {top}, which has a would-delete line of "
+                       "its own: that command takes this folder with it", key=only or real,
+                       name=os.path.basename(only or real), what=what, kind=None if only else "root")
+            continue
         c.folder_children("derived-data", r, secs, markers=derived_markers, report_only=held, what=what, only=only)
 
 
@@ -799,8 +847,8 @@ def results(c, roots, secs, only=None):
     what = "a folder in a test-change-runs folder"
     for r, build_secs, held in roots:
         base = c.safe_root("test-results", r)
-        if base is None:
-            continue
+        if base is None or (held is None and c.covered(roots, r)):
+            continue  # no root, or one whose folders all go with a build folder of another root (see derived)
         # Only <root>/<real folder>/test-change-runs: never through a symlink, never outside the root.
         for runs in sorted(glob.glob(os.path.join(glob.escape(base), "*", "test-change-runs"))):
             if only is not None and os.path.dirname(only) != runs:
@@ -842,7 +890,7 @@ def delete(path, apply):
         before = os.lstat(path)
     except OSError as e:
         return refuse(f"cannot read it ({e.strerror})")
-    c = Reporter(collect=True, sizes=not apply, asked=True)  # no du between the in-use check and the delete
+    c = Reporter(collect=True, sizes=not apply, asked=path)  # no du between the in-use check and the delete
     roots = derived_roots(idle)
     try:
         derived(c, roots, only=path)

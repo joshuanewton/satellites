@@ -16,7 +16,7 @@ report numbers before and after the fix.
 3. **Attach** to the running app and record.
 4. Export the data as XML and read it.
 
-## Example results
+## Example numbers
 
 This is what worked and what did not on a simulator, with one Xcode version.
 Newer versions can differ:

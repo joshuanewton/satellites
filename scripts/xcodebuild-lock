@@ -21,6 +21,9 @@
 #     python3 is missing, a part of Satellites is gone), xcodebuild runs
 #     without the lock, after one warning line: a broken lock must not stop
 #     every build. BUILD_LOCK=0 bypasses the slots for one call.
+#   - A config file that does not load, or a bad setting, is not such a case:
+#     it stops every call (exit 64, with the reason), even one that only asks
+#     for information, until the line is fixed.
 #   - A wait longer than BUILD_LOCK_WAIT_MAX ends with exit 75; nothing ran.
 #   - A Satellites script that tests on a simulator (test-change) names that
 #     simulator in SATELLITES_TEST_SIM. The wait for a slot can take hours, so
@@ -28,6 +31,10 @@
 #     simulator is protected by then, or the config cannot be read, nothing
 #     runs (exit 64). No other call is checked: PROTECTED_SIMS binds the
 #     Satellites scripts, not your own xcodebuild on your own simulator.
+#   - test-change also names a file (SATELLITES_SLOT_WAIT) that the lock makes
+#     while such a call waits for a slot, and removes when the slot is there:
+#     the time limit of test-change starts only then. The time limit of any
+#     other wrapper around xcodebuild (capped-run, job-sim) counts the wait.
 # Not covered: `xcrun xcodebuild`, calls by absolute path, launchd jobs (their
 # PATH is /usr/bin:/bin:/usr/sbin:/sbin), Xcode's own builds, `swift build`,
 # and other user accounts (the lock folder is in your home folder).
@@ -39,7 +46,9 @@
 # A value that is not a whole number in its range stops the call (exit 64).
 #   BUILD_LOCK_DIR       lock folder (default ~/.cache/satellites/build-lock); absolute or ~/
 #   XCODEBUILD_REAL      the real xcodebuild (default /usr/bin/xcodebuild)
-#   BUILD_LOCK=0         bypass the slots for one call (the test cap still applies)
+#   BUILD_LOCK=0         bypass the slots for one call (the test cap still applies). A yes/no
+#                        setting: 0, false or no; 1, true or yes is the default. Any other
+#                        value stops the call (exit 64).
 #
 # Every other argument goes to xcodebuild as it is. `xcodebuild-lock --help`
 # (or -h) prints this text. Through the "xcodebuild" of setup, -h and --help
@@ -82,6 +91,7 @@ fi
 WORKERS=$(sat_test_workers) || exit 64
 WAIT_MAX=${BUILD_LOCK_WAIT_MAX:-14400}
 sat_isnum "$WAIT_MAX" || sat_bad "BUILD_LOCK_WAIT_MAX must be a whole number of seconds, not '$WAIT_MAX'"
+lock_on=$(sat_yesno BUILD_LOCK 1) || sat_bad "BUILD_LOCK $SAT_YESNO, not '$BUILD_LOCK'"
 
 # Cap the test runners. On a busy Mac one uncapped test run started 4-5
 # simulator clones at once and pushed the load past 1,000. Only a whole number
@@ -120,18 +130,27 @@ if [ "$is_test" -eq 1 ]; then
 fi
 [ ${#args[@]} -eq 0 ] || set -- "${args[@]}"
 
-if [ "${BUILD_LOCK:-1}" = 0 ] || [ -n "${BUILD_LOCK_HELD:-}" ]; then
+if [ "$lock_on" -eq 0 ] || [ -n "${BUILD_LOCK_HELD:-}" ]; then
   exec "$REAL" "$@"
 fi
 
 # A call that only asks for information never builds: it never waits for a slot.
 if sat_xcodebuild_asks "$@"; then exec "$REAL" "$@"; fi
 
+# A Satellites script that gives this call a time limit (test-change) names a file in
+# SATELLITES_SLOT_WAIT. The lock makes that file when this call starts to wait for a slot, and
+# removes it before xcodebuild starts: the limit then starts when the build does (sat_timeout
+# in config.sh). It makes a new file only, and removes only the file that it made.
+wait_mark=${SATELLITES_SLOT_WAIT:-} wait_made=0
+unset SATELLITES_SLOT_WAIT
+wait_over() { [ "$wait_made" -eq 0 ] || rm -f "$wait_mark"; }
+
 # A lock that cannot work at all must not stop every build of this user: xcodebuild runs
 # without the lock, after one warning line.
 no_lock() { # reason
   echo "xcodebuild: the Satellites build lock is unavailable ($1); running xcodebuild without it" >&2
   export BUILD_LOCK_HELD=1 # a build that this one starts does not warn again
+  wait_over
   exec "$REAL" ${args[@]+"${args[@]}"}
 }
 # The simulator of a Satellites script (SATELLITES_TEST_SIM), looked at again once the slot
@@ -156,6 +175,7 @@ while :; do
     sat_flock 16
     rc=$?
     if [ "$rc" -eq 0 ]; then
+      wait_over
       if [ -n "${SATELLITES_TEST_SIM:-}" ] && ! why=$(sim_refusal "$SATELLITES_TEST_SIM"); then
         exec 16>&- # the slot is free again
         echo "xcodebuild: $why. Nothing ran." >&2
@@ -170,10 +190,12 @@ while :; do
   done
   now=$(date +%s)
   if [ $((now - begin)) -ge "$WAIT_MAX" ]; then
+    wait_over
     echo "xcodebuild: no build slot within ${WAIT_MAX}s. Nothing ran." >&2
     exit 75
   fi
   if [ "$said" -eq 0 ]; then
+    if [ -n "$wait_mark" ] && (set -C && : >"$wait_mark") 2>/dev/null; then wait_made=1; fi
     # Every slot was busy a moment ago. Name the processes that hold a slot open now (an
     # info file can be older than its holder); the info file says what the build is.
     busy="" n=1
