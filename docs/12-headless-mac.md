@@ -2,16 +2,16 @@
 
 ## The problem
 
-Your agent Mac builds and tests the app all day. It often has no screen and
-no person in front of it. macOS expects both. Small defaults then stop all
-work: a lock screen, a stack of simulator crash dialogs, a restart.
+A Mac that runs agents builds and tests the app all day. It often has no
+screen and no person in front of it. macOS expects both. Small defaults then
+stop all work: a lock screen, a stack of simulator crash dialogs, a restart.
 
-## What we do
+## What to do
 
 | Setting | Why |
 |---|---|
-| Screen saver never starts | A fresh macOS starts it after 20 minutes, with "require password" at once. Our headless Mac locked itself 25 minutes after each login. GUI automation and browser tools then saw only the wallpaper. |
-| Crash dialogs off | Simulator crashes stacked up "quit unexpectedly" dialogs: 29 of them in 45 minutes once. |
+| Screen saver never starts | A fresh macOS starts it after 20 minutes, with "require password" at once. Example: one headless Mac locked itself 25 minutes after each login. GUI automation and browser tools then saw only the wallpaper. |
+| Crash dialogs off | Simulator crashes stack up "quit unexpectedly" dialogs. Example: 29 of them in 45 minutes. |
 | Ethernet, not Wi-Fi | A Wi-Fi drop cuts remote access to the Mac. |
 | Look at dialogs first | A pending password or permission dialog hung every simulator for two hours at low load. |
 | FileVault restart plan | After a restart, nothing of yours runs until someone unlocks the disk and logs in. |
@@ -36,8 +36,8 @@ defaults write com.apple.CrashReporter UseUNC 1
 defaults -currentHost write com.apple.CrashReporter DialogType none
 ```
 
-`DialogType none` alone still let a simulator crash dialog through for us. The
-three lines together stopped them.
+In one example, `DialogType none` alone still let a simulator crash dialog
+through. The three lines together stopped them.
 
 Sleep: `sudo pmset -a sleep 0 displaysleep 0` (as an administrator), and run
 jobs under `caffeinate -ims`.
@@ -54,8 +54,8 @@ After a restart with FileVault on:
 - **Never let an agent answer a password or permission dialog.** Only a person
   does that. While one dialog is open, macOS also holds back new permission
   checks, so other tools hang too.
-- **Give a permission to the one tool that needs it, never to a shell.** After
-  a move to a new Mac, one of our LaunchAgents lost write access to iCloud
+- **Give a permission to the one tool that needs it, never to a shell.**
+  Example: after a move to a new Mac, a LaunchAgent lost write access to iCloud
   Drive. A shell with Full Disk Access would "fix" that, but then every command
   that an agent runs in that shell gets Full Disk Access too. Grant the
   permission to the specific program, and check each LaunchAgent's log after a

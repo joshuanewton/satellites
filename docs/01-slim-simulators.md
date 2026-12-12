@@ -8,18 +8,20 @@ Store, health, photos, messaging and more. Most tests use few of them. Each
 service costs memory. With several agents, each with its own simulator,
 memory runs out first.
 
-## What we do
+## How it works
 
-We use **simslim** to switch off the services that our tests do not use.
+Satellites uses **simslim** to switch off the services that your tests do not
+use.
 
 - simslim is a third-party, open-source tool (MIT license) by MobAI:
   <https://github.com/MobAI-App/simslim>. All credit for it goes to its
   authors. Satellites does not include or change its code. It is a separate
   install, and optional: `brew install mobai-app/tap/simslim`.
-- We slim only **disposable** simulators: the ones that a job creates and
-  deletes (see [Disposable simulators](02-disposable-simulators.md)).
-- Release test runs stay on stock simulators.
-- We call simslim only through a guard,
+- Satellites slims only **disposable** simulators: the ones that a job
+  creates and deletes (see
+  [Disposable simulators](02-disposable-simulators.md)).
+- Keep release test runs on stock simulators.
+- Satellites calls simslim only through a guard,
   [`simslim-guard`](../scripts/simslim-guard). It refuses `on`, `off` and
   `measure` for any simulator that `job-sim` did not create and record, every
   option except `--except` and `--keep`, and every command for a protected
@@ -31,7 +33,7 @@ We use **simslim** to switch off the services that our tests do not use.
 ### Keep services on per job
 
 simslim groups the services. `simslim profiles` lists the groups and what stops
-when a group is off. In the version we use, the groups are: widgets, siri,
+when a group is off. At the time of writing, the groups are: widgets, siri,
 search, icloud, store, pim (contacts, calendar, reminders), web, family,
 health, photos, apps, messaging, connectivity, telemetry, mdm, other.
 
@@ -52,12 +54,12 @@ groups on for that job only:
 If you are not sure which group a test needs, use a stock simulator for that
 job. Do not guess twice.
 
-## Our numbers
+## Example numbers
 
-Measured with the private scripts that Satellites was rewritten from, on one
-app's fast test plan, on one Mac, on the same commit. One reading for each
-simulator, taken once while the tests ran, not repeated. Treat it as one
-example, not a benchmark; step 3 below shows how to measure your own:
+Example: one app's fast test plan, on one Mac, on the same commit, with an
+earlier, unpublished version of Satellites. One reading for each simulator,
+taken once while the tests ran, not repeated. Treat it as one example, not a
+benchmark; step 3 below shows how to measure your own:
 
 | | Stock simulator | Slim simulator |
 |---|---|---|

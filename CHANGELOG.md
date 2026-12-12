@@ -6,14 +6,23 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- README rewritten: features, example numbers, install, quick start, commands,
+  safety and docs, in under 200 lines. The details that left the README
+  (install by hand, setup options, wrapping heavy work, the scripts, settings
+  and undo) are on a new page, `docs/14-install-and-commands.md`.
+- Pages, SETUP.md and CONTRIBUTING.md describe defaults as rules that follow
+  the Mac, and label measurements as examples.
+
 ## [0.1.0] - 2026-12-11
 
-First public version: an **alpha**. The scripts are small rewrites of private
-scripts that ran on one agent Mac. They pass hermetic tests (a fake home
-folder, stub commands, harmless processes) and one smoke check on the
-maintainer's Mac (macOS 27.2, Xcode 27.2: 21 protected simulators untouched,
-one slim job simulator, capped-run's memory and time limits fired). The
-measured numbers in the pages come from the private scripts.
+First public version: an **alpha**. The scripts are small rewrites of
+earlier, unpublished scripts. They pass hermetic tests (a fake home folder,
+stub commands, harmless processes) and one smoke check on a real Mac (macOS
+27.2, Xcode 27.2: 21 protected simulators untouched, one slim job simulator,
+capped-run's memory and time limits fired). The measured numbers in the pages
+come from the earlier scripts.
 
 ### Added
 

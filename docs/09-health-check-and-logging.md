@@ -5,7 +5,7 @@
 Your Xcode build is slow, or the simulator hangs. You want to know why
 **now**. When it was slow an hour ago, you want to know why **then**.
 
-## What we do
+## How it works
 
 1. **A health check before heavy work.**
    [`health-check`](../scripts/health-check) (`satellites health`) is
@@ -25,17 +25,20 @@ Your Xcode build is slow, or the simulator hangs. You want to know why
    names only, never command lines or paths, and only your own processes. After
    a spike, read this log first.
 
-## Our numbers
+## Example numbers
 
-On a 10-core, 24 GB Mac:
+These examples come from two Macs. Your numbers will differ.
+
+Example: on a 10-core, 24 GB Mac:
 
 - Load above 20: the Mac was struggling. Load above 50: remote sessions
   dropped.
 - The worst loads were 349 (two builds and 6-10 simulators) and 1,008 (one
   uncapped test run with 4-5 clones). Swap reached 6-21 GB.
 
-On an 18-core, 64 GB Mac, swap was 0 in the readings of our queue test, and
-memory became the limit (see [Heavy-job queue](03-heavy-job-queue.md)).
+Example: on an 18-core, 64 GB Mac, swap was 0 in the readings of the queue
+test, and memory became the limit (see
+[Heavy-job queue](03-heavy-job-queue.md)).
 
 ## How to set it up
 

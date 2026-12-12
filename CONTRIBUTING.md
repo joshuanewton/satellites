@@ -56,9 +56,13 @@ shellcheck, on macOS.
 - Start from an iOS developer's day: Xcode builds, simulators, test runs.
 - Plain, short sentences (in the style of ASD-STE100 Simplified Technical
   English). One instruction per sentence. No hype.
-- Each page: the problem, what we do, the numbers, how to set it up, pitfalls.
+- Each page: the problem, how it works (or what to do), example numbers, how
+  to set it up, pitfalls.
 - Give numbers with their unit, what was measured, and on what (one app, one
-  Mac). Say when something is an estimate.
+  Mac). Label them as examples, not as values for everyone. Say when
+  something is an estimate.
+- Describe defaults as rules that follow the Mac (RAM, cores, disk), not as
+  one person's choice. Write for any reader's Mac: no "we use" or "our Mac".
 - No personal data: no names, email addresses, home paths, host names,
   simulator UDIDs, team IDs or bundle IDs from your own setup. Use `$HOME`,
   `<UDID>` and `MyApp`. Remove them from logs before you paste logs in an issue.

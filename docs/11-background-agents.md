@@ -7,7 +7,7 @@ work to other agents: an Xcode build, a review, a test run. If it runs them in
 the foreground, the chat freezes until they finish. If they share one
 checkout, their edits mix.
 
-## What we do
+## What to do
 
 - **Every agent job runs in the background.** A small launcher starts the job
   detached (`nohup ... &`) and returns in under a second. The chat keeps
@@ -28,7 +28,7 @@ checkout, their edits mix.
 
 ### Deny rules for agent shells
 
-Agent CLIs let you deny shell commands. We deny, for every job:
+Agent CLIs let you deny shell commands. Deny these for every job:
 
 - git commands that change history or remotes: `push`, `commit`, `reset`,
   `rebase`, `checkout`, `switch`, `branch`, `stash`, `worktree`, `clean`, ...
@@ -56,14 +56,16 @@ its own disposable simulator (see
   test (code and exact test name) to each finding. Someone else runs the test.
   A finding that its test reproduces blocks the change.
 
-## Our numbers
+## Example numbers
+
+Examples from one setup with many agents. Your numbers will differ.
 
 - A foreground agent run once froze the chat for 10 minutes.
 - In one week, heavy jobs waited 103 hours in the queue against 133 hours of
   work (median wait 74 minutes). Reviews were about 60% of the heavy jobs.
 - One feature took 9 review rounds and 9 fix jobs in about 33 hours. Each round
-  found one more small gap. We now stop after 3 review rounds and look at the
-  design again from the start.
+  found one more small gap. The lesson: after 3 review rounds, stop and look
+  at the design again from the start.
 - Fix jobs took 1.5-3 hours, of which the tests took about 20 minutes. Each
   started a new agent session and read the code again.
 - A dead job's leftovers kept running: one `xctest` ran at 360% CPU fifteen

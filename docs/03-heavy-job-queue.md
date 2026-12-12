@@ -9,14 +9,15 @@ goes past 100, and remote sessions drop. If you fix the number of heavy jobs,
 the number is wrong most of the time: too low when the Mac is quiet, too high
 when your own Xcode builds also run.
 
-## What we do
+## How it works
 
 A queue with a floor, a ceiling and a look at the Mac in between:
 
 - **Floor (`HEAVY_MIN`):** these heavy jobs can always run. When one ends, the
   next starts at once. Default: 1 below 32 GB of RAM, else 2.
 - **Ceiling (`HEAVY_MAX`):** at most this many heavy jobs. Default: 2 below
-  32 GB, 3 below 64 GB, else 4. We use 6 on our 64 GB Mac, after tuning.
+  32 GB of RAM, 3 below 64 GB, else 4. To change it, see
+  [Sizing the Mac](13-sizing-the-mac.md).
 - **Between:** a waiting job takes a slot above the floor only while the Mac
   has room:
   - the 1-minute load average is at or under the number of CPU cores, **and**
@@ -37,9 +38,11 @@ The kernel frees the slot when the last of them exits, also after a crash or
 `kill -9`. A child that outlives the job (a server it started) keeps the slot
 until it exits; `satellites heavy-slot --status` lists every process that holds a slot.
 
-## Our numbers
+## Example numbers
 
-**Memory is the limit, not the load.** On one 64 GB, 18-core Mac we took 279
+These examples come from one setup. Your numbers will differ.
+
+**Memory is the limit, not the load.** Example: on a 64 GB, 18-core Mac, 279
 readings, one every 15 s, with a fixed limit of 4 heavy jobs:
 
 | Booted simulators | Readings over the memory guard's line |
@@ -58,8 +61,8 @@ readings, one every 15 s, with a fixed limit of 4 heavy jobs:
   into about 25 GB, about 5 GB free. Swap was 0 during those readings; it is
   not 0 on every day. The jobs wanted about 75-80 GB (an estimate).
 
-**More slots cut the wait more than a smarter order.** We replayed one month of
-real launch times (238 heavy jobs) on an older Mac:
+**More slots cut the wait more than a smarter order.** Example: a replay of one
+month of real launch times (238 heavy jobs) on an older Mac:
 
 | Heavy slots | Jobs that waited | Wait of the jobs that waited |
 |---|---|---|
@@ -92,8 +95,8 @@ test to each finding. Someone else runs the test.
    `HEAVY_GAP`, `HEAVY_MEM_DIVISOR`. See the table by RAM in
    [Sizing the Mac](13-sizing-the-mac.md).
 4. Raise the build slots together with the heavy slots
-   (see [Build lock](04-build-lock.md)). With one build slot, 3-4 heavy jobs
-   waited for the build lock for about a quarter of their time.
+   (see [Build lock](04-build-lock.md)). In one example with one build slot,
+   3-4 heavy jobs waited for the build lock for about a quarter of their time.
 
 ## Pitfalls
 
@@ -111,6 +114,6 @@ test to each finding. Someone else runs the test.
 - **heavy-slot needs python3.** It takes its lock through Python's `fcntl`
   module. It checks this at start and exits 69 if it cannot lock. The command
   runs with your own umask and environment.
-- **An idea we have not built:** take the slot at a job's first build instead
-  of at its start. In our replay that cut the mean wait of building jobs from
-  89 to 27 minutes.
+- **An idea that is not built yet:** take the slot at a job's first build
+  instead of at its start. In the replay above, that cut the mean wait of
+  building jobs from 89 to 27 minutes.

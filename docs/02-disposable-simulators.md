@@ -7,7 +7,7 @@ agents also need simulators. Agents that share simulators get in each other's
 way: one agent resets a simulator that another agent tests on. An agent
 erases the simulator that you use by hand. Old simulators also fill the disk.
 
-## What we do
+## How it works
 
 - **One new simulator per job.** The job creates it when it gets a heavy slot
   (see [Heavy-job queue](03-heavy-job-queue.md)), and deletes it when it ends.
@@ -50,14 +50,16 @@ erases the simulator that you use by hand. Old simulators also fill the disk.
   be shut down (it never shuts one down), idle for `CLEANUP_SIM_IDLE_DAYS`
   (2 days), and not in use.
 
-## Our numbers
+## Example numbers
 
-- Our agents ran 70-150 jobs a day. On one day, 83 jobs used a simulator.
+Examples from one setup with many agents. Your numbers will differ.
+
+- The agents ran 70-150 jobs a day. On one day, 83 jobs used a simulator.
 - Each such job used about 4-6 GB for its Xcode build, plus its simulator (a
-  stock simulator used 10.6 GB while our fast test plan ran; see
+  stock simulator used 10.6 GB while one app's fast test plan ran; see
   [Slim simulators](01-slim-simulators.md)).
-- Killed or crashed test runs left parallel-test clones behind. Once we found
-  299 GB of them in `~/Library/Developer/XCTestDevices`.
+- Killed or crashed test runs left parallel-test clones behind. Once, 299 GB
+  of them were in `~/Library/Developer/XCTestDevices`.
 
 ## How to set it up
 

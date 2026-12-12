@@ -3,7 +3,7 @@
 This file is for an AI coding agent (Claude Code, Codex or another).
 The person asked you to set up Satellites on this Mac. Satellites lets many iOS
 simulators and Xcode builds run at once, without running out of memory or
-disk: a guide, small scripts and this file. Follow the steps in order. Talk to the person in plain, short
+disk space: a guide, small scripts and this file. Follow the steps in order. Talk to the person in plain, short
 sentences.
 
 ## Rules for you
@@ -144,8 +144,9 @@ is expected.
 Then ask about each option on its own. Run `satellites setup` again with the
 option only after a "yes". Show `--dry-run` first.
 
-- `--build-lock`: one build lock for every `xcodebuild` of this user, and at
-  most 2 test workers per test run. It puts a small `xcodebuild` in
+- `--build-lock`: one build lock for every `xcodebuild` of this user, and a
+  cap on test workers per test run (1 below 32 GB of RAM, else 2; the number
+  of build slots also follows RAM). It puts a small `xcodebuild` in
   `~/.local/share/satellites/bin`. If the shell from step 1 is zsh, it adds
   that folder to the front of `PATH` with a marked block in `~/.zshenv` (also
   read by the shells that agents start), `~/.zprofile` (login shells) and
@@ -176,7 +177,7 @@ between macOS versions), and add:
 On a Mac that only runs agents, they may instead turn indexing off for the
 whole disk: `sudo mdutil -a -i off` (they run it; undo: `sudo mdutil -a -i on`).
 
-## Step 6: cloud files on a dedicated agent Mac (ask first)
+## Step 6: cloud files on a Mac that only runs agents (ask first)
 
 Only if the Mac runs agents and nobody uses it by hand: ask if Xcode projects
 are in iCloud Drive (or in synced Desktop and Documents folders), Dropbox,
@@ -244,5 +245,6 @@ Leave out the rows for steps that did not happen. Then give the next steps:
 - Run `satellites cleanup` when the disk fills up. It lists what can go, with
   the command for each item; it deletes nothing. Automatic cleanup comes in a
   later version.
-- Wrap heavy agent jobs: see "Wrap the heavy work" in the README, and the agent
-  brief in `docs/11-background-agents.md`.
+- Wrap heavy agent jobs: see "Wrap the heavy work" in
+  `docs/14-install-and-commands.md`, and the agent brief in
+  `docs/11-background-agents.md`.
