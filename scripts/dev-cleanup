@@ -422,7 +422,15 @@ class Reporter:
     def clones(self, idle_s):
         """Report only: parallel-test clones are made by Xcode, not by Satellites."""
         folder = os.path.join(DEV, "XCTestDevices")
-        for udid, dev in sorted(self.sim_list(testing=True).items()):
+        try:
+            devs = self.sim_list(testing=True)
+        except Stop:
+            # A Mac that never ran parallel tests has no "testing" set, and simctl fails for it.
+            # With no XCTestDevices folder there are no clones to report.
+            if os.path.lexists(folder):
+                raise
+            return
+        for udid, dev in sorted(devs.items()):
             self.check_budget()
             path = os.path.join(folder, udid)
             if udid in PROTECTED or not UUID_RE.match(udid) or dev.get("state") != "Shutdown":

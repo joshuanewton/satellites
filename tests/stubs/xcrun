@@ -56,6 +56,8 @@ args = args[1:]
 which = "default"
 if args[:2] == ["--set", "testing"]:
     which, args = "testing", args[2:]
+    if os.environ.get("STUB_TESTING_SET_FAIL"):
+        sys.exit(1)
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-26-0"
 
 if args[:1] == ["list"]:

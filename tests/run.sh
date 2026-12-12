@@ -1303,6 +1303,14 @@ test_dev_cleanup_simulators() {
   old "$HOME/Library/Developer/CoreSimulator"
   "$S/dev-cleanup" --only simulators >"$T/out" 2>&1
   check "a report exits 0" is "$?" 0
+  # A Mac that never ran parallel tests: simctl fails for the "testing" set, and there is no folder.
+  STUB_TESTING_SET_FAIL=1 "$S/dev-cleanup" --only test-clones >"$T/noclones" 2>&1
+  check "no test clones and no testing set: the report still exits 0" is "$?" 0
+  check "and it does not stop" hasnt "$T/noclones" "STOPPED"
+  mkdir -p "$HOME/Library/Developer/XCTestDevices"
+  STUB_TESTING_SET_FAIL=1 "$S/dev-cleanup" --only test-clones >"$T/clonesfail" 2>&1
+  check "a clones folder that simctl cannot list still stops the report" has "$T/clonesfail" "STOPPED: simctl list failed"
+  rmdir "$HOME/Library/Developer/XCTestDevices"
   check "a recorded, idle, shut-down simulator gets a would-delete line" has "$T/out" "would-delete .*iPhone-done-aaaaaa"
   check "with the job-sim command that checks it again" has "$T/out" "by hand: $SAT_BIN job-sim delete $JOB --apply"
   check "a stock simulator that matches the prefix is never a candidate" hasnt "$T/out" "would-delete .*iPhone 17"
