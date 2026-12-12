@@ -1,3 +1,5 @@
+<img src="docs/assets/satellites-icon.png" width="72" height="72" alt="Satellites icon" align="right">
+
 # Satellites
 
 [![CI](https://github.com/joshuanewton/satellites/actions/workflows/ci.yml/badge.svg)](https://github.com/joshuanewton/satellites/actions/workflows/ci.yml)
@@ -256,6 +258,7 @@ mode for a week, and read its log, before you switch it on. Known limits are in 
   through `simslim-guard` and does not include its code.
 - [Asimov](https://github.com/stevegrunwell/asimov) excludes dependency folders
   from Time Machine (see [page 08](docs/08-spotlight-and-time-machine.md)).
+- The satellite in the icon is from [Lucide](https://lucide.dev) (ISC license).
 
 ## Contributing and security
 
