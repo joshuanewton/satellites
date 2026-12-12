@@ -2899,8 +2899,8 @@ test_help() {
   # Apple's /usr/bin/python3 may write its own bytecode cache under ~/Library/Caches/com.apple.python
   # (seen on GitHub's runners). That is the system's, not Satellites', so it is left out of the comparison.
   check "no help call made a file, wrote a log or took a lock" is \
-    "$(find "$T" | grep -v '/Library/Caches/com\.apple\.python' | LC_ALL=C sort)" \
-    "$(printf '%s\n' "$before" | grep -v '/Library/Caches/com\.apple\.python')"
+    "$(find "$T" | grep -Ev '/home/Library(/Caches(/com\.apple\.python(/.*)?)?)?$' | LC_ALL=C sort)" \
+    "$(printf '%s\n' "$before" | grep -Ev '/home/Library(/Caches(/com\.apple\.python(/.*)?)?)?$')"
   check "  none of them ran simctl, xcodebuild, launchctl or tmutil" [ ! -s "$STUB_STATE/calls" ]
 
   new_env help_options
