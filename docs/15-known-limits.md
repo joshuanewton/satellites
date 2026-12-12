@@ -12,8 +12,9 @@ macOS is tested.
 
 One check uses real tools. For every pull request and every push to `main`,
 the install check runs on a clean `macos-latest` runner: the read-only
-commands, one `job-sim run`, `setup` twice and `undo --apply` with the real
-`launchctl`, and `xcodebuild -version` through the build lock. One run by
+commands, one `job-sim run`, `setup` twice, the automatic cleanup loaded
+in watch mode and `undo --apply` with the real `launchctl`, and
+`xcodebuild -version` through the build lock. One run by
 hand on one Mac, with version 0.1.0, also covered a slim job simulator and the
 time and memory limits of `capped-run`.
 
@@ -27,8 +28,8 @@ Three tools are **experimental**, because no test has run them for real:
   (`xcodebuild -version` takes none).
 
 Nor have these run on a real Mac: `satellites cleanup delete` into the real
-Trash, memguard in acting mode as a LaunchAgent, the automatic cleanup
-(`auto-cleanup`) as a LaunchAgent, in either mode, and `setup
+Trash, memguard in acting mode as a LaunchAgent, a round of the automatic
+cleanup (`auto-cleanup`) as a LaunchAgent, in either mode, and `setup
 --time-machine` with the real `tmutil`.
 
 ## Limits of the tools
@@ -83,10 +84,18 @@ Trash, memguard in acting mode as a LaunchAgent, the automatic cleanup
   cleanup uses the same checks, and what it deletes in act mode is gone: opt
   in only for folders that hold build output and nothing else.
 - **Nothing is cleaned automatically until you opt in**, and then only build
-  folders and leftover job simulators
+  folders, recordings in the folders that you list, and leftover job
+  simulators
   ([how](07-storage-cleanup.md#keep-your-disk-from-filling-up)). Test
   results, test clones, worktrees and the folders of agent jobs stay for the
   report.
+- **Recordings are known by the names that xctrace writes.** A `.trace`
+  document counts only with `form.template` or a `.run` folder at its top, and
+  a raw recording only as `instruments*.ktrace`. A recording of another tool,
+  or of an Xcode that writes other names, is kept, and the report says why.
+- **The disk line of the heavy-job queue reads one disk:** the one that
+  holds your home folder. A build that writes to another disk does not wait
+  for that disk.
 - **The automatic cleanup waits for a quiet Mac.** It skips a round while a
   build or a test runs or holds a slot, so on a Mac that never rests it does
   nothing: its log shows each skipped round. It sees only work that leaves a

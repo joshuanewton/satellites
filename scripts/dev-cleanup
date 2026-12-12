@@ -11,8 +11,8 @@ line and, below it, the command that deletes that one item by hand. Every
 other item gets a line that says why it is kept ("keep") or left to you
 ("report"). The checks behind a would-delete line are in
 docs/07-storage-cleanup.md. The automatic cleanup, if you opt in to it, runs
-these checks and deletes such build folders and simulators by itself (see:
-satellites auto-cleanup --help).
+these checks and deletes such build folders, simulators and recordings by
+itself (see: satellites auto-cleanup --help).
 
   --only     only these categories (see below)
   --json     one JSON object instead of the text, for agents (see below)
@@ -21,23 +21,30 @@ satellites auto-cleanup --help).
              FILE.1 that it did not make)
   --dry-run  accepted, and changes nothing; --apply is refused (exit 64)
 
-delete moves one folder that the report lists with a would-delete line to your
-Trash (~/.Trash), and nothing else. It takes PATH exactly as the report prints
-it, and runs the report's checks again for that folder. Without --apply it is
-a dry run. It prints the folder's new name in the Trash and the command that
-puts the folder back. If your home folder has no Trash yet (an account that
-never used the Finder), delete --apply makes ~/.Trash first, for you only
-(mode 700). If the Trash is not a folder of yours, or is on another disk than
-the folder, it refuses and moves nothing. The space comes free when you empty
-the Trash. A simulator is deleted only with `satellites job-sim delete <UDID>
---apply`, which runs the same checks.
+delete moves one folder (or one raw Instruments recording, a file) that the
+report lists with a would-delete line to your Trash (~/.Trash), and nothing
+else. It takes PATH exactly as the report prints it, and runs the report's
+checks again for that item. Without --apply it is a dry run. It prints the
+item's new name in the Trash and the command that puts it back. If your home
+folder has no Trash yet (an account that never used the Finder), delete
+--apply makes ~/.Trash first, for you only (mode 700). If the Trash is not a
+folder of yours, or is on another disk than the item, it refuses and moves
+nothing. The space comes free when you empty the Trash. A simulator is
+deleted only with `satellites job-sim delete <UDID> --apply`, which runs the
+same checks.
 
 Categories (with the setting for the idle time, and its default):
   derived-data  would-delete: the build folders in your build-folder roots,
                 idle CLEANUP_SHARED_DERIVED_IDLE_HOURS (72). A root is
                 DERIVED_DATA_ROOT (default ~/.derived) when `satellites setup`
                 or test-change made it, or a folder that you list in
-                CLEANUP_DERIVED_ROOTS. Never offered: Xcode's own DerivedData,
+                CLEANUP_DERIVED_ROOTS. A build folder is Xcode build output:
+                it holds an info.plist with a WorkspacePath, or
+                Build/Intermediates.noindex, or only the Swift packages that
+                Xcode downloaded and its logs (SourcePackages with Xcode's
+                workspace-state.json, checkouts or repositories; Logs with a
+                LogStoreManifest.plist), and nothing else. Never offered:
+                Xcode's own DerivedData,
                 unless you list it (then idle CLEANUP_DERIVED_IDLE_HOURS, 24;
                 as DERIVED_DATA_ROOT alone it is only reported);
                 a folder that is not Xcode build output, or that holds an
@@ -64,8 +71,15 @@ Categories (with the setting for the idle time, and its default):
   test-clones   reported only, without a command: the clones that parallel
                 test runs leave in ~/Library/Developer/XCTestDevices, idle
                 CLEANUP_CLONE_IDLE_HOURS (6).
-  instruments   reported only: Instruments recordings (instruments*.ktrace)
-                in the user temp folder, idle 1 hour.
+  instruments   would-delete: Instruments recordings that xctrace wrote, in
+                the folders that you list in CLEANUP_TRACE_ROOTS (none by
+                default), idle CLEANUP_TRACE_IDLE_DAYS (7): a .trace document
+                (the guide's `xctrace record --output`) with its
+                form.template or a .run folder at the top, and a raw
+                instruments*.ktrace file. Such a folder must not be a
+                build-folder root, or inside one. Reported only: the raw
+                recordings in the user temp folder, idle 1 hour, unless you
+                list that folder.
   worktrees     reported only: linked git worktrees of the repos in
                 CLEANUP_REPOS, idle CLEANUP_WORKTREE_IDLE_DAYS (14). git runs
                 no command that a repository's own settings name: where
@@ -103,6 +117,7 @@ or bad settings.
 from __future__ import annotations
 
 import datetime
+import fnmatch
 import glob
 import json
 import os
@@ -135,6 +150,7 @@ HOUR = 3600
 ROOT_MARK = ".satellites-root"
 RUN_MARK = ".satellites-run"
 XCODE_CACHES = {"ModuleCache.noindex", "SDKStatCaches.noindex", "SymbolCache.noindex", "CompilationCache.noindex"}
+TRACE_PATTERNS = ("*.trace", "instruments*.ktrace")  # what xctrace writes: a .trace document, a raw recording
 SAT = satlib.satellites_command()
 SAT_SHOWN = shlex.quote(SAT)  # in a printed command: the path may hold spaces
 NOT_LISTED = "not created by satellites setup and not in CLEANUP_DERIVED_ROOTS, so never deleted"
@@ -238,6 +254,38 @@ def root_marked(root):
         os.close(fd)
 
 
+def downloads_and_logs(path, names):
+    """True for a build folder in which Xcode keeps only what it downloaded and logged for a
+    workspace, and no build: SourcePackages and Logs, and nothing else at the top (a .DS_Store of
+    the Finder aside). Each one must be a real folder that holds what Xcode writes there, as a name
+    proves nothing: SourcePackages its workspace-state.json, or its checkouts or repositories
+    folder; Logs a LogStoreManifest.plist in one of its folders (Logs/Build, Logs/Package, ...)."""
+    kept = names - {".DS_Store"}
+    if not kept or not kept <= {"SourcePackages", "Logs"}:
+        return False
+
+    def real(p, kind):  # a real file or folder of this kind, never a symlink
+        try:
+            return kind(os.lstat(p).st_mode)
+        except OSError:
+            return False
+
+    sp, logs = os.path.join(path, "SourcePackages"), os.path.join(path, "Logs")
+    if "SourcePackages" in kept and not (real(sp, stat.S_ISDIR) and (
+            real(os.path.join(sp, "workspace-state.json"), stat.S_ISREG)
+            or any(real(os.path.join(sp, n), stat.S_ISDIR) for n in ("checkouts", "repositories")))):
+        return False
+    if "Logs" in kept:
+        try:
+            inner = os.listdir(logs) if real(logs, stat.S_ISDIR) else []
+        except OSError:
+            inner = []
+        if not any(real(os.path.join(logs, n), stat.S_ISDIR) and real(os.path.join(logs, n, "LogStoreManifest.plist"),
+                                                                       stat.S_ISREG) for n in inner):
+            return False
+    return True
+
+
 def derived_markers(path):
     """None when the folder is Xcode DerivedData (exact names), else why it is left alone."""
     name = os.path.basename(path)
@@ -258,7 +306,10 @@ def derived_markers(path):
             pass
     if "Build" in names and "Intermediates.noindex" in os.listdir(os.path.join(path, "Build")):
         return None
-    return "not Xcode DerivedData (no info.plist with WorkspacePath, no Build/Intermediates.noindex)"
+    if downloads_and_logs(path, names):
+        return None
+    return ("not Xcode DerivedData (no info.plist with WorkspacePath, no Build/Intermediates.noindex, and not only "
+            "the SourcePackages and Logs that Xcode keeps)")
 
 
 def ownership(item, checkouts):
@@ -305,6 +356,30 @@ def run_markers(path):
 
 def result_markers(path):
     return None if os.path.isfile(os.path.join(path, "Info.plist")) else "not a result bundle (no Info.plist)"
+
+
+def trace_markers(path):
+    """None for an Instruments recording that xctrace wrote, else why it is left alone: a raw
+    instruments*.ktrace file, or a .trace document with the recording template (form.template)
+    or a run folder (Trace1.run, ...) at its top. A .trace name alone proves nothing."""
+    name = os.path.basename(path)
+    if fnmatch.fnmatchcase(name, "instruments*.ktrace"):
+        return None if os.path.isfile(path) else "not a raw recording of xctrace (not a file)"
+    if not os.path.isdir(path):
+        return "not an Instruments recording (a .trace document is a folder)"
+    files, folders = set(), set()
+    try:
+        with os.scandir(path) as entries:
+            for e in entries:
+                if e.is_file(follow_symlinks=False):
+                    files.add(e.name)
+                elif e.is_dir(follow_symlinks=False):
+                    folders.add(e.name)
+    except OSError as e:
+        return f"cannot read: {e.strerror}"
+    if "form.template" in files or any(n.endswith(".run") for n in folders):
+        return None
+    return "not an Instruments recording (no form.template and no .run folder that xctrace writes)"
 
 
 def job_runs(rec):
@@ -472,8 +547,10 @@ class Reporter:
                         report_only=None, what="", only=None, inside=None):
         """Report idle, unused direct children (or matches up to `depth` levels) of root: with a
         would-delete line and its command, or with report_only: a report line. `what` says what the
-        items are (for --json). With `only`, look at that one path and skip every other one. With
-        `inside` (a real path), root must lie inside that registered root by its real path."""
+        items are (for --json). `pattern` is one glob pattern or a tuple of them. is_file: True for
+        regular files only, False for folders only, None for both. With `only`, look at that one
+        path and skip every other one. With `inside` (a real path), root must lie inside that
+        registered root by its real path."""
         raw = root
         root = self.safe_root(cat, root)
         if root is None:
@@ -485,9 +562,11 @@ class Reporter:
         root_dev = os.lstat(root).st_dev
         idle = []
         hours = f"idle {idle_s / HOUR:.0f}h"
+        patterns = (pattern,) if isinstance(pattern, str) else pattern
         for depth_n in range(1, depth + 1):
             # glob.escape: a root such as "dd [x]" is a name, not a pattern that matches "dd x".
-            for path in sorted(glob.glob(os.path.join(glob.escape(root), *(["*"] * (depth_n - 1)), pattern))):
+            above = os.path.join(glob.escape(root), *(["*"] * (depth_n - 1)))
+            for path in sorted({p for pat in patterns for p in glob.glob(os.path.join(above, pat))}):
                 if only is not None and path != only:
                     continue
                 self.check_budget()
@@ -496,7 +575,8 @@ class Reporter:
                 try:
                     st = os.lstat(path)
                     real_ok = os.path.realpath(path) == path and not stat.S_ISLNK(st.st_mode)
-                    kind_ok = stat.S_ISREG(st.st_mode) if is_file else stat.S_ISDIR(st.st_mode)
+                    kind_ok = stat.S_ISDIR(st.st_mode) if is_file is False else stat.S_ISREG(st.st_mode) if is_file \
+                        else stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)
                     if not (real_ok and kind_ok and path.startswith(root + os.sep)):
                         continue
                     if st.st_dev != root_dev:
@@ -821,10 +901,12 @@ def settings():
     satlib.job_prefix()
     idle = {k: satlib.number(k, d, minimum=0.01) for k, d in (
         ("CLEANUP_DERIVED_IDLE_HOURS", 24), ("CLEANUP_SHARED_DERIVED_IDLE_HOURS", 72), ("CLEANUP_RESULTS_IDLE_DAYS", 3),
-        ("CLEANUP_CLONE_IDLE_HOURS", 6), ("CLEANUP_SIM_IDLE_DAYS", 2), ("CLEANUP_WORKTREE_IDLE_DAYS", 14))}
+        ("CLEANUP_CLONE_IDLE_HOURS", 6), ("CLEANUP_SIM_IDLE_DAYS", 2), ("CLEANUP_WORKTREE_IDLE_DAYS", 14),
+        ("CLEANUP_TRACE_IDLE_DAYS", 7))}
     # Check every path setting before anything runs: a relative one stops the run (exit 64).
     satlib.path_list("CLEANUP_RESULT_ROOTS")
     satlib.path_list("CLEANUP_REPOS")
+    satlib.path_list("CLEANUP_TRACE_ROOTS")
     return idle
 
 
@@ -879,10 +961,58 @@ def results(c, roots, secs, only=None):
                           what="a result bundle in CLEANUP_RESULT_ROOTS", only=only)
 
 
+def user_temp():
+    """The user temp folder (getconf DARWIN_USER_TEMP_DIR), where xctrace leaves its raw recordings; "" when unknown."""
+    try:
+        return subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True,
+                              timeout=10).stdout.strip()
+    except (subprocess.SubprocessError, OSError):
+        return ""
+
+
+def trace_roots(idle):
+    """[(root, idle seconds)] for the folders of Instruments recordings that you listed (CLEANUP_TRACE_ROOTS)."""
+    secs = idle["CLEANUP_TRACE_IDLE_DAYS"] * 24 * HOUR
+    return [(r, secs) for r in satlib.path_list("CLEANUP_TRACE_ROOTS")]
+
+
+def traces(c, roots, idle, only=None):
+    """Instruments recordings that xctrace wrote (TRACE_PATTERNS, trace_markers). A would-delete line
+    only in a folder that you listed in CLEANUP_TRACE_ROOTS, and never in a build-folder root or a
+    folder inside one (roots: derived_roots), whose checks are another's. The user temp folder,
+    where xctrace leaves its raw recordings, is only reported, unless you listed it."""
+    builds = [os.path.realpath(r) for r, _, _ in roots]
+    listed = set()
+    for r, secs in trace_roots(idle):
+        real = os.path.realpath(r)
+        if any(real == b or real.startswith(b + os.sep) for b in builds):
+            if only is None:
+                c.emit("refused", "instruments", real, "a build-folder root, or a folder inside one: list a folder in "
+                       "CLEANUP_TRACE_ROOTS or as a build-folder root, not as both", key=real,
+                       name=os.path.basename(real), what="a folder that the instruments check looks in", kind="root")
+            continue
+        try:
+            listed.add(identity(r))
+        except OSError:
+            pass
+        c.folder_children("instruments", r, secs, pattern=TRACE_PATTERNS, is_file=None, markers=trace_markers,
+                          what="an Instruments recording in a folder of CLEANUP_TRACE_ROOTS", only=only)
+    tmp = user_temp() if only is None else ""
+    try:
+        if not tmp or identity(tmp) in listed:
+            return
+    except OSError:
+        return
+    c.folder_children("instruments", tmp, HOUR, pattern="instruments*.ktrace", is_file=True,
+                      report_only="in the user temp folder, which is not in CLEANUP_TRACE_ROOTS, so never deleted; "
+                      "delete it by hand",
+                      what="an Instruments recording in the user temp folder")
+
+
 def delete(path, apply):
-    """dev-cleanup delete: move one folder that the report lists with a would-delete line to the
-    Trash. It runs the report's own checks again, for that one path, and moves it only if every one
-    of them passes."""
+    """dev-cleanup delete: move one item that the report lists with a would-delete line to the
+    Trash: a folder, or a raw Instruments recording (a file). It runs the report's own checks
+    again, for that one path, and moves it only if every one of them passes."""
     def refuse(why):
         print(f"{ME}: refusing {path}: {why}. Nothing was moved or deleted.", file=sys.stderr)
         return 1
@@ -899,6 +1029,7 @@ def delete(path, apply):
     try:
         derived(c, roots, only=path)
         results(c, roots, idle["CLEANUP_RESULTS_IDLE_DAYS"] * 24 * HOUR, only=path)
+        traces(c, roots, idle, only=path)
     except Stop as e:
         return refuse(f"the in-use check failed ({e})")
     except Budget:
@@ -914,7 +1045,8 @@ def delete(path, apply):
         return refuse(f"cannot read it ({e.strerror})")
     if broad:
         return refuse("your home folder, a folder above it, or a broad folder")
-    if (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino) or not stat.S_ISDIR(now.st_mode):
+    if (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino) or stat.S_IFMT(now.st_mode) != stat.S_IFMT(before.st_mode) \
+            or not (stat.S_ISDIR(now.st_mode) or mine[0]["kind"] == "instruments" and stat.S_ISREG(now.st_mode)):
         return refuse("it changed during the checks")
     if not apply:
         size = mine[0]["size_bytes"]
@@ -992,17 +1124,10 @@ def main(argv):
         print(f"{ME}: report only, nothing is deleted; {int(free_gb)} GB free")
     results_s = idle["CLEANUP_RESULTS_IDLE_DAYS"] * 24 * HOUR
 
-    def instruments():
-        tmp = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True,
-                             timeout=10).stdout.strip()
-        c.folder_children("instruments", tmp, HOUR, pattern="instruments*.ktrace", is_file=True,
-                          report_only="made by xctrace, so never deleted; delete it by hand",
-                          what="an Instruments recording in the user temp folder")
-
     steps = {
         "derived-data": lambda: derived(c, roots),
         "test-results": lambda: results(c, roots, results_s),
-        "instruments": instruments,
+        "instruments": lambda: traces(c, roots, idle),
         "test-clones": lambda: c.clones(idle["CLEANUP_CLONE_IDLE_HOURS"] * HOUR),
         "simulators": lambda: c.sims(idle["CLEANUP_SIM_IDLE_DAYS"] * 24 * HOUR),
         "worktrees": lambda: c.worktrees(idle["CLEANUP_WORKTREE_IDLE_DAYS"]),

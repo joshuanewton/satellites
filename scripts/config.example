@@ -54,6 +54,12 @@
 # HEAVY_MAX=
 # HEAVY_GAP=600
 
+# No heavy job starts while less than this many GB are free on the disk: it
+# waits, as it waits for memory, because a build on a full disk fails
+# halfway. Default: the STOP line of `satellites health` (5% of the disk, at
+# most 15 GB). 0 switches it off.
+# HEAVY_MIN_FREE_GB=
+
 # Shared build folders, one per checkout (test-change makes them). Default
 # ~/.derived. `satellites cleanup` suggests deleting idle ones (the report
 # deletes nothing; `satellites cleanup delete` moves one to the Trash;
@@ -69,6 +75,16 @@
 # CLEANUP_RESULT_ROOTS=
 # CLEANUP_REPOS=
 
+# Folders where you keep Instruments recordings: the folder that you record
+# into with `xcrun xctrace record --output <folder>/<name>.trace`.
+# Comma-separated; none by default. In these folders only, `satellites
+# cleanup` gives a would-delete line to each recording that xctrace wrote (a
+# .trace document, a raw instruments*.ktrace file) and that nobody used for
+# so many days (default 7), and the automatic cleanup (below) deletes it.
+# Nothing in the temp folders is deleted unless you list one here.
+# CLEANUP_TRACE_ROOTS=
+# CLEANUP_TRACE_IDLE_DAYS=
+
 # How long an item must be idle before `satellites cleanup` gives it a
 # would-delete line, and before the automatic cleanup (below) deletes it: a
 # build folder in the folders above so many hours (default 72), a simulator
@@ -79,8 +95,9 @@
 # The automatic cleanup. It is off until you opt in (satellites setup
 # --auto-cleanup), and it starts in watch mode: it logs what it would delete,
 # and deletes nothing, until you switch it to act mode (satellites setup
-# --apply-auto-cleanup). Then it deletes the build folders and the leftover
-# job simulators that `satellites cleanup` shows with a would-delete line.
+# --apply-auto-cleanup). Then it deletes the build folders, the leftover job
+# simulators and the recordings that `satellites cleanup` shows with a
+# would-delete line.
 #
 # Its free-space target, in GB. While less than this is free on the disk, it
 # deletes sooner: the longest idle items first, and only as many as the gap

@@ -63,6 +63,9 @@ new_env() { # name -> a fresh fake HOME and stub state; clears every setting; cd
   export SATELLITES_LAUNCHCTL=$STUBS/launchctl SATELLITES_TMUTIL=$STUBS/tmutil
   # The gate looks for these process names; none of them runs.
   export ACTIVE_WORK_PROCESSES="satellites-test-none-$$"
+  # heavy-slot reads the real disk: a test runner low on disk space must not make every queued job wait.
+  # test_heavy_slot_disk sets its own line.
+  export HEAVY_MIN_FREE_GB=0
   cd "$T" || exit 1 # a relative path that a script wrongly uses lands here, inside tests/.tmp
 }
 
@@ -1320,6 +1323,61 @@ test_heavy_slot_room() {
   check "  the command ran" [ -e "$T/ran-room" ]
   touch "$T/release"
   wait "$bg"
+  unset HEAVY_MIN HEAVY_MAX HEAVY_GAP HEAVY_WAIT_MAX
+}
+
+# A heavy job needs free disk space: below HEAVY_MIN_FREE_GB (by default the STOP line of
+# `satellites health`) no heavy job starts, not even in a slot up to HEAVY_MIN. It waits, as it
+# waits for memory, and holds no slot meanwhile. The disk is the real one: the settings put the
+# line above or below its free space.
+test_heavy_slot_disk() {
+  new_env heavy_slot_disk
+  unset HEAVY_MIN_FREE_GB
+  local H=$HOME/.cache/satellites/heavy bg low="[0-9]* GB free; heavy jobs start at 99999999 GB or more"
+  export HEAVY_MIN=1 HEAVY_MAX=2 HEAVY_GAP=0 HEAVY_WAIT_MAX=0
+  HEAVY_MIN_FREE_GB=99999999 "$S/heavy-slot" -- sh -c 'echo ran >"$0"' "$T/ran-low" >"$T/out" 2>&1
+  check "below HEAVY_MIN_FREE_GB no heavy job starts, not even in slot 1 (exit 75)" is "$?" 75
+  check "  the command did not run" [ ! -e "$T/ran-low" ]
+  check "  the message says disk, with the reading and the line" has "$T/out" \
+    "^heavy-slot: no slot within 0s: too little free disk space ($low); nothing ran$"
+  HEALTH_STOP_FREE_GB=99999999 "$S/heavy-slot" -- sh -c 'echo ran >"$0"' "$T/ran-health" >"$T/out" 2>&1
+  check "without HEAVY_MIN_FREE_GB the line is the STOP line of health (HEALTH_STOP_FREE_GB): exit 75" is "$?" 75
+  check "  the command did not run" [ ! -e "$T/ran-health" ]
+  HEAVY_MIN_FREE_GB=0 HEALTH_STOP_FREE_GB=99999999 "$S/heavy-slot" -- sh -c 'echo ran >"$0"' "$T/ran-off" >"$T/out" 2>&1
+  check "HEAVY_MIN_FREE_GB=0 switches the line off (exit 0)" is "$?" 0
+  check "  the command ran" [ -e "$T/ran-off" ]
+  HEAVY_MIN_FREE_GB=1 "$S/heavy-slot" -- sh -c 'echo ran >"$0"' "$T/ran-room" >"$T/out" 2>&1
+  check "with free space above the line, the job starts (exit 0)" is "$?" 0
+  check "  the command ran" [ -e "$T/ran-room" ]
+  HEAVY_MIN_FREE_GB=lots "$S/heavy-slot" -- true >"$T/out" 2>&1
+  check "a line that is not a whole number of GB is a bad setting (exit 64)" is "$?" 64
+
+  HEAVY_WAIT_MAX=600 HEAVY_MIN_FREE_GB=99999999 "$S/heavy-slot" -- sh -c 'echo ran >"$0"' "$T/ran-wait" >"$T/wait" 2>&1 &
+  bg=$!
+  waitfor "$T/wait" "this is normal"
+  check "a job that waits for disk space says so, with the reading and the line" has "$T/wait" \
+    "^heavy-slot: waiting for free disk space ($low)"
+  check "  and what frees it" has "$T/wait" "waiting alone does not free it: satellites cleanup"
+  HEAVY_MIN_FREE_GB=0 "$S/heavy-slot" -- true >"$T/out" 2>&1
+  check "  it holds no slot while it waits: slot 1 is free for another job (exit 0)" is "$?" 0
+  kill "$bg" 2>/dev/null
+  wait "$bg" 2>/dev/null
+  check "  the waiting command never ran" [ ! -e "$T/ran-wait" ]
+
+  HEAVY_MIN_FREE_GB=99999999 "$S/heavy-slot" --status >"$T/status" 2>&1
+  check "--status shows the disk reading and the line" has "$T/status" "^disk now: no ($low)$"
+  HEAVY_MIN_FREE_GB=0 "$S/heavy-slot" --status >"$T/status" 2>&1
+  check "  and when the line is off" has "$T/status" "^disk now: not checked (HEAVY_MIN_FREE_GB=0)$"
+  rm -rf "$H"
+  HEAVY_MIN_FREE_GB=99999999 "$S/setup" --status >"$T/out" 2>&1
+  check "satellites status shows it, also before any heavy slot was used" has "$T/out" "^heavy disk now: no ($low)$"
+  check "  and makes no lock folder" [ ! -e "$H" ]
+  unset HEAVY_MIN_FREE_GB
+  "$S/heavy-slot" --status >"$T/status" 2>&1
+  HEALTH_LOW_FREE_GB=0 "$S/health-check" >"$T/health" 2>&1
+  check "by default, the line is the STOP line of satellites health for this disk" is \
+    "$(sed -n 's/^disk now: .*heavy jobs start at \([0-9]*\) GB or more)$/\1/p' "$T/status")" \
+    "$(sed -n 's/^== disk: .*, STOP below \([0-9]*\)$/\1/p' "$T/health")"
   unset HEAVY_MIN HEAVY_MAX HEAVY_GAP HEAVY_WAIT_MAX
 }
 
@@ -3418,6 +3476,172 @@ EOF
   unset CLEANUP_REPOS DERIVED_DATA_ROOT
 }
 
+# A build folder in which Xcode keeps only the Swift packages that it downloaded and its logs
+# (SourcePackages, Logs: no info.plist, no Build) is Xcode build output too. In a root that you
+# opted into it is offered like any idle build folder, after the same checks, and the automatic
+# cleanup deletes it. A folder that only has those names, or that holds anything else, is kept.
+test_cleanup_packages_and_logs() {
+  new_env cleanup_packages_and_logs
+  mktrash
+  local R=$T/roots/shared X=$HOME/Library/Developer/Xcode/DerivedData d holder
+  packages() { # folder -> SourcePackages as Xcode leaves it: its workspace state, a bare copy, a clean checkout
+    mkdir -p "$1/SourcePackages/repositories/Pkg-1a2b3c" "$1/SourcePackages/checkouts" &&
+      echo '{"version": 6}' >"$1/SourcePackages/workspace-state.json" && mkpkg "$1/SourcePackages/checkouts/Pkg"
+  }
+  logs() { # folder -> Logs as Xcode leaves it: a log store with its manifest
+    mkdir -p "$1/Logs/Build" && /usr/bin/plutil -create xml1 "$1/Logs/Build/LogStoreManifest.plist" &&
+      echo x >"$1/Logs/Build/1A2B.xcactivitylog"
+  }
+  mkdir -p "$R"
+  echo "made by satellites setup" >"$R/.satellites-root"
+  for d in packages both edited open; do
+    if ! packages "$R/App-$d"; then
+      skip "git cannot make a repository here: build folders with only packages and logs were not tested"
+      return
+    fi
+  done
+  logs "$R/App-logs" && logs "$R/App-both" && logs "$R/App-more"
+  echo "let answer = 43 // my fix" >"$R/App-edited/SourcePackages/checkouts/Pkg/Sources/Lib.swift"
+  mkdir -p "$R/App-more/Notes" "$R/App-names/SourcePackages" "$R/App-names/Logs/Build"
+  echo "my notes" >"$R/App-more/Notes/todo.txt"
+  echo x >"$R/App-names/Logs/Build/notes.txt" # only the names: nothing that Xcode writes there
+  logs "$X/App-xcode"                         # Xcode's own DerivedData: not opted in
+  old "$R" "$X"
+  (exec 3<"$R/App-open/SourcePackages/workspace-state.json"; echo open >"$T/held"; exec sleep 120) &
+  holder=$!
+  waitfor "$T/held"
+  export DERIVED_DATA_ROOT=$R CLEANUP_AUTO_FREE_TARGET_GB=0
+  "$S/dev-cleanup" --only derived-data >"$T/out" 2>&1
+  check "a report exits 0" is "$?" 0
+  for d in packages logs both; do
+    check "a build folder with only Xcode's ${d/both/packages and logs} gets a would-delete line" has "$T/out" \
+      "^would-delete derived-data .* $R/App-$d (idle 72h, not in use)$"
+  done
+  check "  with its command" has "$T/out" "by hand: $SAT_BIN cleanup delete $R/App-packages --apply$"
+  check "with an edit of yours in a package checkout it is only reported" has "$T/out" \
+    "^report .*App-edited (holds a Swift package checkout with local changes (SourcePackages/checkouts/Pkg)"
+  check "in use, it is kept" has "$T/out" "^keep .*App-open (in use)"
+  check "a folder that holds something else besides is not build output" has "$T/out" "^keep .*App-more (not Xcode DerivedData"
+  check "a folder that only has the names is not build output" has "$T/out" "^keep .*App-names (not Xcode DerivedData"
+  check "in Xcode's own DerivedData, which you did not list, it is only reported" has "$T/out" "^report .*App-xcode (idle "
+  "$S/dev-cleanup" delete "$R/App-packages" --apply >"$T/del" 2>&1
+  check "cleanup delete moves one to the Trash (exit 0)" is "$?" 0
+  check "  whole, with its package checkout" test -f "$HOME/.Trash/App-packages "*/SourcePackages/checkouts/Pkg/Sources/Lib.swift
+  "$S/auto-cleanup" >"$T/out" 2>&1
+  check "the automatic cleanup in watch mode names the other two" is "$(grep -c '^would-delete .*(build folder, idle ' "$T/out")" 2
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "in act mode it deletes them" test ! -e "$R/App-logs" -a ! -e "$R/App-both"
+  check "  and only them" is "$(grep -c '^deleted ' "$T/out")" 2
+  check "  the edit in the package checkout is still there" has "$R/App-edited/SourcePackages/checkouts/Pkg/Sources/Lib.swift" "my fix"
+  check "  the folder in use is still there" [ -f "$R/App-open/SourcePackages/workspace-state.json" ]
+  check "  and the ones that are not build output" test -f "$R/App-more/Notes/todo.txt" -a -f "$R/App-names/Logs/Build/notes.txt"
+  check "  and Xcode's own DerivedData" [ -d "$X/App-xcode/Logs" ]
+  kill "$holder" 2>/dev/null
+  wait "$holder" 2>/dev/null
+  unset DERIVED_DATA_ROOT CLEANUP_AUTO_FREE_TARGET_GB
+}
+
+# Instruments recordings: in a folder that you list in CLEANUP_TRACE_ROOTS, an idle recording
+# that xctrace wrote (a .trace document, a raw instruments*.ktrace file) is offered like an idle
+# build folder, and the automatic cleanup deletes it. Nothing else in that folder, nothing in a
+# folder that is not listed, and nothing in the temp folder unless you list it.
+test_cleanup_traces() {
+  new_env cleanup_traces
+  mktrash
+  local P=$T/traces O=$T/other-traces F=$T/tmp holder d
+  trace() { # folder -> a .trace document as xctrace writes one: its recording template and a run folder at the top
+    mkdir -p "$1/Trace1.run" "$1/instrument_data" && echo x >"$1/form.template" && echo x >"$1/Trace1.run/data"
+  }
+  mkdir -p "$P" "$O" "$F"
+  for d in slow-screen launch fresh open with-repo two-days; do trace "$P/$d.trace"; done
+  mkdir -p "$P/with-repo.trace/work/.git" "$P/MyApp.trace/Sources"
+  echo "let answer = 42" >"$P/MyApp.trace/Sources/main.swift" # a .trace name, but not a recording
+  echo x >"$P/instruments1A2B.ktrace"
+  echo x >"$P/instrumentsC3D4.ktrace"
+  echo x >"$P/notes.txt"
+  trace "$O/old.trace"
+  echo x >"$F/instruments9Z.ktrace"
+  old "$P" "$O" "$F"
+  touch "$P/fresh.trace/Trace1.run/data"
+  aged 48 "$P/two-days.trace"
+  (exec 3<"$P/open.trace/form.template"; echo open >"$T/held"; exec sleep 120) &
+  holder=$!
+  waitfor "$T/held"
+  export CLEANUP_AUTO_FREE_TARGET_GB=0
+  "$S/dev-cleanup" --only instruments >"$T/out" 2>&1
+  check "without CLEANUP_TRACE_ROOTS no recording gets a would-delete line" hasnt "$T/out" "^would-delete"
+  check "  the folder with the recordings is not looked at" hasnt "$T/out" "$P"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "  and the automatic cleanup deletes none" [ -d "$P/slow-screen.trace" ]
+
+  export CLEANUP_TRACE_ROOTS=$P
+  "$S/dev-cleanup" --only instruments >"$T/out" 2>&1
+  check "a report exits 0" is "$?" 0
+  check "an idle .trace document in a folder that you listed gets a would-delete line" has "$T/out" \
+    "^would-delete instruments .* $P/slow-screen.trace (idle 168h, not in use)$"
+  check "  with its command" has "$T/out" "by hand: $SAT_BIN cleanup delete $P/slow-screen.trace --apply$"
+  check "an idle raw recording of xctrace gets one too" has "$T/out" "^would-delete instruments .* $P/instruments1A2B.ktrace (idle "
+  check "a fresh recording is kept" has "$T/out" "^keep .*fresh.trace (changed recently"
+  check "a recording in use is kept" has "$T/out" "^keep .*open.trace (in use)"
+  check "a recording two days old is kept for CLEANUP_TRACE_IDLE_DAYS (7)" has "$T/out" "^keep .*two-days.trace (changed recently"
+  check "a recording that holds a git repository is only reported" has "$T/out" "^report .*with-repo.trace (holds a git repository"
+  check "a .trace folder that xctrace did not write is kept" has "$T/out" "^keep .*MyApp.trace (not an Instruments recording"
+  check "other files there get no line" hasnt "$T/out" "notes.txt"
+  check "a folder that you did not list is not looked at" hasnt "$T/out" "$O"
+  CLEANUP_TRACE_IDLE_DAYS=1 "$S/dev-cleanup" --only instruments >"$T/out" 2>&1
+  check "CLEANUP_TRACE_IDLE_DAYS=1: the recording two days old gets a would-delete line" has "$T/out" \
+    "^would-delete instruments .* $P/two-days.trace (idle 24h, not in use)$"
+  "$S/dev-cleanup" --json --only instruments >"$T/json" 2>/dev/null
+  check "--json: kind instruments, safe to delete, with the command" is \
+    "$(jget "$T/json" "[it['$P/slow-screen.trace'][k] for k in ('kind', 'safe_to_delete')] + it['$P/slow-screen.trace']['delete_command'][1:]")" \
+    "[\"instruments\", true, \"cleanup\", \"delete\", \"$P/slow-screen.trace\", \"--apply\"]"
+  "$S/dev-cleanup" delete "$P/instruments1A2B.ktrace" --apply >"$T/del" 2>&1
+  check "cleanup delete moves a raw recording, a file, to the Trash (exit 0)" is "$?" 0
+  check "  it is in the Trash" test -f "$HOME/.Trash/instruments1A2B.ktrace "*
+  "$S/dev-cleanup" delete "$P/MyApp.trace" --apply >"$T/del" 2>&1
+  check "cleanup delete refuses a .trace folder that xctrace did not write (exit 1)" is "$?" 1
+  "$S/auto-cleanup" >"$T/out" 2>&1
+  check "the automatic cleanup in watch mode names the idle recordings" has "$T/out" \
+    "^would-delete  *[0-9.]*GB $P/slow-screen.trace (Instruments recording, idle [0-9]* days)$"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "in act mode it deletes the idle recordings" test ! -e "$P/slow-screen.trace" -a ! -e "$P/launch.trace"
+  check "  a raw recording, a file, too" [ ! -e "$P/instrumentsC3D4.ktrace" ]
+  check "  and only them" is "$(grep -c '^deleted ' "$T/out")" 3
+  check "  no record of a move is left" is "$(find "$HOME/.cache/satellites/auto-cleanup/moved" -type f | wc -l | tr -d ' ')" 0
+  check "  the fresh, the open and the newer recordings are still there" test -d "$P/fresh.trace" -a -d "$P/open.trace" -a -d "$P/two-days.trace"
+  check "  and the one with a repository, the folder that xctrace did not write, the other files" \
+    test -d "$P/with-repo.trace/work/.git" -a -f "$P/MyApp.trace/Sources/main.swift" -a -f "$P/notes.txt"
+  check "  and the folder that you did not list" [ -d "$O/old.trace" ]
+  check "  no quarantine folder is left" [ ! -e "$P/.satellites-quarantine" ]
+  mkdir -p "$T/roots/shared/x.trace"
+  CLEANUP_TRACE_ROOTS=$T/roots/shared DERIVED_DATA_ROOT=$T/roots/shared "$S/dev-cleanup" --only instruments >"$T/out" 2>&1
+  check "a build-folder root is never a folder for recordings too" has "$T/out" "^refused .*$T/roots/shared (a build-folder root"
+  kill "$holder" 2>/dev/null
+  wait "$holder" 2>/dev/null
+
+  # The user temp folder (here a stand-in for it, given in the environment): its raw recordings
+  # are only reported, unless you list it.
+  local temp_report='mod.user_temp = lambda: os.environ["FAKE_TEMP"]
+sys.exit(mod.main(["--only", "instruments"]))'
+  dc_py() {
+    python3 -c 'import importlib.machinery, importlib.util, os, sys
+path = sys.argv[1]
+sys.argv = [path]
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("dev_cleanup", path)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("dev_cleanup", loader))
+loader.exec_module(mod)
+'"$1" "$S/dev-cleanup"
+  }
+  FAKE_TEMP=$F CLEANUP_TRACE_ROOTS=$P dc_py "$temp_report" >"$T/out" 2>&1
+  check "a raw recording in the temp folder is only reported" has "$T/out" "^report .*$F/instruments9Z.ktrace (idle 1h; "
+  check "  it gets no would-delete line" hasnt "$T/out" "^would-delete .*instruments9Z"
+  FAKE_TEMP=$F CLEANUP_TRACE_ROOTS=$P,$F dc_py "$temp_report" >"$T/out" 2>&1
+  check "with the temp folder listed, it gets a would-delete line" has "$T/out" "^would-delete instruments .* $F/instruments9Z.ktrace (idle 168h"
+  check "  and only that one line" is "$(grep -cE '^(report|would-delete|keep) .*instruments9Z' "$T/out")" 1
+  unset CLEANUP_TRACE_ROOTS CLEANUP_AUTO_FREE_TARGET_GB
+}
+
 # A Homebrew install: the commands that Satellites prints name the stable opt path, not the
 # versioned Cellar path, so they still work after `brew upgrade`.
 test_homebrew_paths() {
@@ -5415,6 +5639,13 @@ test_workflows() {
   check "  and for every push to main" is "$(awk '/^  push:$/ { on = 1; next } on { print; exit }' "$W/install.yml")" "    branches: [main]"
   check "  its job that installs from the clone runs for every event" is \
     "$(awk '/^  clone:$/ { on = 1; next } on && /^  [a-z]/ { exit } on && /^    if:/' "$W/install.yml")" ""
+  # On the real Mac the install check also installs the automatic cleanup: in watch mode only, and undone.
+  check "install.yml installs the automatic cleanup from the clone" has "$W/install.yml" "^ *satellites setup --auto-cleanup$"
+  check "  it checks that the LaunchAgent is loaded in watch mode" has "$W/install.yml" "agent auto-cleanup: installed, loaded, watch mode"
+  check "  it never switches it to act mode, and runs no round with --apply" hasnt "$W/install.yml" \
+    "apply-auto-cleanup\|auto-cleanup --apply"
+  check "  undo checks that it is gone, like the other LaunchAgents" has "$W/install.yml" \
+    "^ *for agent in memguard load-logger auto-cleanup; do$"
   check "CI runs on the two runners that the pages name" is "$(sed -n 's/^ *os: *//p' "$W/ci.yml")" "[macos-15, macos-latest]"
   check "  the known limits name both" has "$REPO/docs/15-known-limits.md" 'macos-15' &&
     check "  (the second one)" has "$REPO/docs/15-known-limits.md" 'macos-latest'
@@ -5687,7 +5918,10 @@ for n, line in enumerate(log.splitlines(), 1):
         path = line[6:]
     identity = (part == "header" and line.startswith(("Author:", "Commit:"))) or \
         (part == "message" and TRAILER.match(line) is not None)
-    scan(path, line, f"git log -p HEAD line {n} (commit {commit}, {path})", identity)
+    # A changed line starts with the mark of the diff (+, - or a space), which is no part of the file:
+    # scanned without it, the line is scanned as the file holds it.
+    text = line[1:] if part == "changes" and line[:1] in ("+", "-", " ") else line
+    scan(path, text, f"git log -p HEAD line {n} (commit {commit}, {path})", identity)
 EOF
 }
 
@@ -5745,6 +5979,13 @@ test_privacy_history() {
   check "with SATELLITES_MAINTAINER_CHECK=1 the identities are scanned: an email address is a finding" has "$T/out" "(commit header)): email address$"
   check "  for the author and the committer of every commit, and the sign-off line" is "$(count "$T/out" "email address")" 7
   check "  the address itself is never printed" hasnt "$T/out" "$domain"
+  # The mark of the diff in front of a changed line is no part of the file: a Python decorator at
+  # the start of a line is no email address, in the history as in the file.
+  printf 'import contextlib\n\n\n%s.contextmanager\ndef held():\n    yield\n' "@contextlib" >"$R/c.py"
+  fgit add c.py
+  as_contributor commit -q -m "a decorator"
+  (cd "$R" && privacy_scanner) >"$T/out" 2>&1
+  check "a decorator at the start of a changed line is no email address" is "$(cat "$T/out")" ""
   # The text of a change and of a commit message is scanned for everyone.
   printf 'ask %s\n' "$mail" >"$R/b.txt"
   fgit add b.txt
@@ -5814,10 +6055,10 @@ test_runner() {
 
 all="protected_config_variants config_parsing config_paths config_keys config_example_lines simslim_guard job_sim job_sim_delete_checks
   job_sim_delete_recheck job_sim_says_what_happened job_sim_reap space_in_path job_sim_protection gate heavy_slot_and_build_lock heavy_slot_status
-  heavy_slot_room build_lock_unavailable limits_by_ram capped_run capped_run_unreadable_registry nohup_keeps_jobs end_groups group_registry registration_required test_change_group memguard memguard_apply
+  heavy_slot_room heavy_slot_disk build_lock_unavailable limits_by_ram capped_run capped_run_unreadable_registry nohup_keeps_jobs end_groups group_registry registration_required test_change_group memguard memguard_apply
   memguard_recheck memguard_groups test_change_args test_change_runs test_change_protection protection_after_build_slot test_change_slot_wait fast_test_plan dev_cleanup
   dev_cleanup_results dev_cleanup_simulators dev_cleanup_json dev_cleanup_delete dev_cleanup_ownership dev_cleanup_opt_in
-  dev_cleanup_package_checkouts dev_cleanup_runs_no_repo_command homebrew_paths
+  dev_cleanup_package_checkouts dev_cleanup_runs_no_repo_command cleanup_packages_and_logs cleanup_traces homebrew_paths
   auto_cleanup_watch auto_cleanup_act auto_cleanup_recheck auto_cleanup_crash auto_cleanup_target auto_cleanup_gate
   setup_and_undo setup_folders setup_safety setup_undo_checks setup_options setup_protect_existing setup_protect_unavailable
   setup_modes setup_auto_cleanup setup_shells log_rotation version_agrees dispatcher health_verdicts free_space_number health_and_logger help doc_links

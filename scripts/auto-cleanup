@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""auto-cleanup: delete old build folders and leftover job simulators by itself, so that the
-disk does not fill up. `satellites auto-cleanup` runs one round of it.
+"""auto-cleanup: delete old build folders, leftover job simulators and old Instruments recordings
+by itself, so that the disk does not fill up. `satellites auto-cleanup` runs one round of it.
 
   satellites auto-cleanup [--dry-run | --apply]
   satellites auto-cleanup --check     check the settings and the log, then exit (0 good;
@@ -17,21 +17,25 @@ but only after a round in watch mode has finished: read its log first.
 `satellites setup --watch-auto-cleanup` switches back. `satellites status` shows the mode and
 the last run, and `satellites undo` removes the LaunchAgent.
 
-What a round deletes, and nothing else: two kinds of items that the report (`satellites
+What a round deletes, and nothing else: three kinds of items that the report (`satellites
 cleanup`) shows with a would-delete line. The report's own checks decide, and they run again
 right before each delete:
   - build folders in the build-folder roots that you opted into (DERIVED_DATA_ROOT when
     `satellites setup` or test-change made it, and the folders in CLEANUP_DERIVED_ROOTS),
     idle CLEANUP_SHARED_DERIVED_IDLE_HOURS (72; for Xcode's own DerivedData, if you list
-    it: CLEANUP_DERIVED_IDLE_HOURS, 24);
+    it: CLEANUP_DERIVED_IDLE_HOURS, 24). A build folder in which Xcode keeps only the
+    packages that it downloaded and its logs (SourcePackages, Logs) is one too;
   - simulators that job-sim created and recorded, shut down, whose job no longer runs,
     idle CLEANUP_SIM_IDLE_DAYS (2). They are deleted with `satellites job-sim delete`, which
-    checks each one again, twice, and never shuts a simulator down.
-Kept, as in the report: an item in use; a build folder that may hold work of yours (a git
-repository, a Swift package checkout that is not as git made it, a symlink that leads out
-of it, an Xcode archive); a protected simulator, one without a record, a booted one. Never
-looked at in this version: test-change run folders (they go with their build folder), test
-clones, git worktrees and the folders of agent jobs.
+    checks each one again, twice, and never shuts a simulator down;
+  - Instruments recordings that xctrace wrote (a .trace document, a raw instruments*.ktrace
+    file) in the folders that you list in CLEANUP_TRACE_ROOTS (none by default), idle
+    CLEANUP_TRACE_IDLE_DAYS (7). Nothing in the temp folders, unless you list one.
+Kept, as in the report: an item in use; a build folder or a recording that may hold work of
+yours (a git repository, a Swift package checkout that is not as git made it, a symlink that
+leads out of it, an Xcode archive); a protected simulator, one without a record, a booted one.
+Never looked at in this version: test-change run folders (they go with their build folder),
+test clones, git worktrees and the folders of agent jobs.
 
 The free-space target: while less than CLEANUP_AUTO_FREE_TARGET_GB is free on the disk of an
 item, the idle times shorten. A round then also deletes items that were idle for a shorter
@@ -61,7 +65,8 @@ A round that dies between two of these steps leaves the folder at its path or in
 quarantine folder: the next round in act mode finishes the delete. A folder that is in use
 there, and whose old path exists again, waits until nothing uses it. Only a folder with a
 record of its move is ever removed from a quarantine folder. The removal follows no
-symlink, and never leaves the disk of the root.
+symlink, and never leaves the disk of the root. A recording goes the same way, in the
+quarantine folder of the folder that you listed for it.
 
 Every round appends its lines to ~/Library/Logs/satellites/auto-cleanup.log, and prints
 them: one line for each item that it deleted or would delete, with its size; one for each
@@ -94,6 +99,7 @@ import ctypes
 import datetime
 import errno
 import fcntl
+import fnmatch
 import importlib.machinery
 import importlib.util
 import json
@@ -126,7 +132,9 @@ DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 # such an item. A later part (the folders of agent jobs, old git worktrees, the clones in
 # XCTestDevices) gets a line here, a setting of its own that switches it on, and a function that
 # deletes one item of it. Until then nothing in this script looks at those items or deletes them.
-PARTS = {"derived-data": "build folder", "simulator": "job simulator"}
+# Build folders and recordings are both deleted through the quarantine folder of their root.
+PARTS = {"derived-data": "build folder", "simulator": "job simulator", "instruments": "Instruments recording"}
+IN_ROOTS = ("derived-data", "instruments")
 DELETED, KEPT, PUT_BACK, WAITING, STOP, TIME = "deleted", "kept", "put-back", "waiting", "stop", "time"
 GATE_WORDS = {
     "protected_simulator_missing": "a protected simulator is missing", "simctl_failed": "simctl could not list the simulators",
@@ -197,7 +205,7 @@ def settings():
                            "was used in the last hour")
     FLOOR_S = floor * HOUR
     floors = {"CLEANUP_SHARED_DERIVED_IDLE_HOURS": floor, "CLEANUP_DERIVED_IDLE_HOURS": floor,
-              "CLEANUP_SIM_IDLE_DAYS": floor / 24}
+              "CLEANUP_SIM_IDLE_DAYS": floor / 24, "CLEANUP_TRACE_IDLE_DAYS": floor / 24}
     IDLE = dict(usual, **{key: max(usual[key], least) for key, least in floors.items()})
     SHORT = dict(usual, **floors)
     TARGET_GB = optional("CLEANUP_AUTO_FREE_TARGET_GB")
@@ -372,7 +380,8 @@ def work_runs(left):
 # One file in MOVED for each build folder that is in a quarantine folder, named like the folder's
 # name there: a JSON object with the root, the folder's old name, its device and inode numbers,
 # the time of the move and its size. It is written before the move. A folder in a quarantine
-# folder without such a record was not put there by this script, and is never removed.
+# folder without such a record was not put there by this script, and is never removed. A raw
+# recording (a file) moves the same way; its record says "file": true.
 
 def write_record(rec):
     os.makedirs(MOVED, mode=0o700, exist_ok=True)
@@ -422,7 +431,8 @@ def read_records():
                     and isinstance(rec.get("root"), str) and os.path.isabs(rec["root"])
                     and isinstance(rec.get("name"), str) and rec["name"] not in ("", ".", "..") and "/" not in rec["name"]
                     and type(rec.get("dev")) is int and type(rec.get("ino")) is int
-                    and (rec.get("size") is None or type(rec["size"]) is int)):
+                    and (rec.get("size") is None or type(rec["size"]) is int)
+                    and (rec.get("file") is None or type(rec["file"]) is bool)):
                 raise ValueError(name)
         except FileNotFoundError:
             continue
@@ -439,15 +449,22 @@ def read_records():
 # through a path: a path that changes meanwhile cannot lead a rename or a removal out of the root.
 
 def opted_roots(idle):
-    """({real path: idle seconds}, the folders that are never a root) for the build-folder roots that
-    you opted into, as they are now, by the report's own rules (dev-cleanup: derived_roots, safe_root)."""
+    """({real path: (kind, idle seconds)}, the folders that are never a root) for the roots that you
+    opted into, as they are now, by the report's own rules (dev-cleanup: derived_roots, safe_root,
+    traces): the build-folder roots (kind derived-data), and the folders for Instruments
+    recordings (kind instruments) that are no build-folder root and lie inside none."""
     c = REPORT.Reporter(collect=True, sizes=False, trash=False)
     c.quiet = 1  # look only: no line
-    found = {}
+    found, builds = {}, []
     for root, secs, held in REPORT.derived_roots(idle):
+        builds.append(os.path.realpath(root))
         real = c.safe_root("derived-data", root) if held is None else None
         if real:
-            found[real] = secs
+            found[real] = ("derived-data", secs)
+    for root, secs in REPORT.trace_roots(idle):
+        real = c.safe_root("instruments", root)
+        if real and not any(real == b or real.startswith(b + os.sep) for b in builds):
+            found.setdefault(real, ("instruments", secs))
     return found, c.never
 
 
@@ -548,30 +565,42 @@ def remove_tree(parent_fd, name, ident, check):
     os.rmdir(name, dir_fd=parent_fd)
 
 
+def remove_file(parent_fd, name, ident):
+    """Remove the file `name` of an open folder: a raw recording that a round moved there. It must
+    be the regular file `ident` (device, inode); a symlink is never followed."""
+    st = os.lstat(name, dir_fd=parent_fd)
+    if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != ident:
+        raise OSError(errno.ESTALE, "it is not the file that was checked", name)
+    os.unlink(name, dir_fd=parent_fd)
+
+
 # ---------------------------------------------------------------- one delete
 
 def spellings(root, name):
-    """The paths by which a build may name the folder `name` of a root: one for each root in the
-    settings that is this root (a root in the settings can be a symlink to it)."""
-    return {os.path.join(r, name) for r, _, held in REPORT.derived_roots(IDLE) if held is None and os.path.realpath(r) == root}
+    """The paths by which a build or a tool may name the item `name` of a root: one for each root in
+    the settings that is this root (a root in the settings can be a symlink to it)."""
+    listed = [r for r, _, held in REPORT.derived_roots(IDLE) if held is None] + [r for r, _ in REPORT.trace_roots(IDLE)]
+    return {os.path.join(r, name) for r in listed if os.path.realpath(r) == root}
 
 
 def settle(root, root_fd, q_fd, rec, secs, check):
-    """Decide about one folder in a quarantine folder (rec: the record of its move), and act.
+    """Decide about one folder in a quarantine folder (rec: the record of its move), and act. A raw
+    recording (a file: its record says so) is decided in the same way.
     secs: for a folder that this round has just moved there, the idle time that it must still
     pass; None for a folder that an earlier round left there, which must only be unused.
     -> (what happened, why):
     DELETED; PUT_BACK: it is at its old path again, and its record is gone; WAITING: it stays, with
     its record, for a later round; KEPT: it is not the recorded folder, and is never touched; STOP:
     the in-use check could not run; TIME: the time limit came."""
-    entry, name = rec["entry"], rec["name"]
+    entry, name, is_file = rec["entry"], rec["name"], rec.get("file") is True
     path, qpath = os.path.join(root, name), os.path.join(root, QUARANTINE, entry)
     fresh, end = secs is not None, None
     try:
         st = os.lstat(entry, dir_fd=q_fd)
     except OSError as e:
         return WAITING, f"cannot read it ({e.strerror or e})"
-    if not stat.S_ISDIR(st.st_mode) or (st.st_dev, st.st_ino) != (rec["dev"], rec["ino"]):
+    kind_ok = stat.S_ISREG(st.st_mode) if is_file else stat.S_ISDIR(st.st_mode)
+    if not kind_ok or (st.st_dev, st.st_ino) != (rec["dev"], rec["ino"]):
         if not fresh:
             return KEPT, "it is not the folder that was moved there"
         why = "it is not the folder that was checked"
@@ -590,7 +619,10 @@ def settle(root, root_fd, q_fd, rec, secs, check):
             why = f"cannot read all of it ({e.strerror or e})"
     if why is None:
         try:
-            remove_tree(q_fd, entry, (st.st_dev, st.st_ino), check)
+            if is_file:
+                remove_file(q_fd, entry, (st.st_dev, st.st_ino))
+            else:
+                remove_tree(q_fd, entry, (st.st_dev, st.st_ino), check)
         except REPORT.Budget:
             return TIME, None  # what is left of it stays, with its record: the next round goes on
         except OSError as e:
@@ -609,20 +641,29 @@ def settle(root, root_fd, q_fd, rec, secs, check):
     return end or (WAITING, f"{why}; it is removed when nothing uses it")
 
 
+def look(c, kind, idle, path):
+    """The report's look at one item of a root, as `satellites cleanup delete` runs it."""
+    if kind == "derived-data":
+        REPORT.derived(c, REPORT.derived_roots(idle), only=path)
+    else:
+        REPORT.traces(c, REPORT.derived_roots(idle), idle, only=path)
+
+
 def delete_build(item, idle, check, deadline):
-    """Delete one build folder: the report's checks again, then the move into the quarantine folder
-    of its root, then settle. -> (what happened, why, its path in the quarantine folder)."""
+    """Delete one build folder, or one Instruments recording: the report's checks again, then the
+    move into the quarantine folder of its root, then settle. -> (what happened, why, its path in
+    the quarantine folder)."""
     path = item.key
     root, name = os.path.split(path)
     try:
         before = os.lstat(path)
     except OSError as e:
         return KEPT, f"cannot read it ({e.strerror or e})", None
-    # The report's checks again, now, for this one folder: as `satellites cleanup delete` runs them.
+    # The report's checks again, now, for this one item: as `satellites cleanup delete` runs them.
     c = REPORT.Reporter(collect=True, sizes=False, trash=False)
     c.deadline = deadline
     try:
-        REPORT.derived(c, REPORT.derived_roots(idle), only=path)
+        look(c, item.kind, idle, path)
     except REPORT.Stop as e:
         return STOP, str(e), None
     mine = [i for i in c.items if i["path_or_udid"] == path]
@@ -630,15 +671,18 @@ def delete_build(item, idle, check, deadline):
     if no or not mine:
         return KEPT, no[0] if no else "the report no longer lists it", None
     roots, never = opted_roots(idle)
-    if root not in roots or name.startswith(".") or os.path.realpath(path) != path:
-        return KEPT, "it is not a folder directly in a root that you opted into", None
+    if roots.get(root, ("",))[0] != item.kind or name.startswith(".") or os.path.realpath(path) != path:
+        return KEPT, "it is not an item directly in a root that you opted into", None
+    is_file = item.kind == "instruments" and stat.S_ISREG(before.st_mode)
     rec = {"version": 1, "entry": time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(4), "root": root, "name": name,
            "dev": before.st_dev, "ino": before.st_ino, "moved": int(time.time()), "size": item.size}
+    if is_file:
+        rec["file"] = True
     try:
         with opened(root, never, make=True) as (root_fd, root_st, q_fd):
             now = os.lstat(name, dir_fd=root_fd)
-            if not stat.S_ISDIR(now.st_mode) or (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino) \
-                    or now.st_dev != root_st.st_dev:
+            kind_ok = stat.S_ISREG(now.st_mode) if is_file else stat.S_ISDIR(now.st_mode)
+            if not kind_ok or (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino) or now.st_dev != root_st.st_dev:
                 raise Kept("it changed during the checks")
             try:
                 write_record(rec)  # first the record, then the move: no folder is ever in quarantine without one
@@ -649,7 +693,7 @@ def delete_build(item, idle, check, deadline):
             except OSError:
                 drop_record(rec["entry"])
                 raise
-            return settle(root, root_fd, q_fd, rec, roots[root], check) + (os.path.join(root, QUARANTINE, rec["entry"]),)
+            return settle(root, root_fd, q_fd, rec, roots[root][1], check) + (os.path.join(root, QUARANTINE, rec["entry"]),)
     except Kept as e:
         return KEPT, str(e), None
     except OSError as e:
@@ -815,20 +859,25 @@ class Round:
 
     def found(self, idle, roots):
         """The items that the report calls safe to delete with these idle times, one at a time. Each
-        build folder of each root gets the report's look for that one folder (as `satellites cleanup
-        delete` asks for it), so that a round with much to look at still gets to delete; then come
-        the simulators. Never an item that was used within the floor."""
+        build folder of each root, and each recording in a folder for recordings, gets the report's
+        look for that one item (as `satellites cleanup delete` asks for it), so that a round with
+        much to look at still gets to delete; then come the simulators. Never an item that was used
+        within the floor."""
         for root in sorted(roots):
+            kind = roots[root][0]
             try:
                 with os.scandir(root) as entries:
-                    names = sorted(e.name for e in entries if not e.name.startswith(".") and e.is_dir(follow_symlinks=False))
+                    if kind == "derived-data":
+                        names = [e.name for e in entries if not e.name.startswith(".") and e.is_dir(follow_symlinks=False)]
+                    else:
+                        names = [e.name for e in entries if any(fnmatch.fnmatchcase(e.name, p) for p in REPORT.TRACE_PATTERNS)]
             except OSError:
                 continue  # the root is gone, or cannot be read: nothing in it is looked at
-            for name in names:
+            for name in sorted(names):
                 self.check()
                 c = REPORT.Reporter(collect=True, trash=False)
                 c.deadline = self.deadline
-                REPORT.derived(c, REPORT.derived_roots(idle), only=os.path.join(root, name))
+                look(c, kind, idle, os.path.join(root, name))
                 yield from self.safe(c.items, roots, os.path.join(root, name))
         self.check()
         c = REPORT.Reporter(collect=True, trash=False)
@@ -844,8 +893,11 @@ class Round:
                 continue
             last = datetime.datetime.strptime(it["last_used"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
             idle = self.began - last.timestamp()
-            if it["kind"] == "derived-data":
-                usual, unit, label, where = roots.get(os.path.dirname(key)), HOUR, key, os.path.dirname(key)
+            if it["kind"] in IN_ROOTS:
+                kind, usual = roots.get(os.path.dirname(key), (None, None))
+                if kind != it["kind"]:
+                    continue
+                unit, label, where = HOUR if kind == "derived-data" else DAY, key, os.path.dirname(key)
             else:
                 usual, unit, label, where = IDLE["CLEANUP_SIM_IDLE_DAYS"] * DAY, DAY, f"{it['name']} {key}", self.sims_on
             if usual is not None and idle >= FLOOR_S:  # directly in a root that you opted into, and not used within the floor
@@ -888,7 +940,7 @@ class Round:
         limit came. A check that cannot run ends the round."""
         idle = SHORT if p.sooner else IDLE
         try:
-            if p.kind == "derived-data":
+            if p.kind in IN_ROOTS:
                 what, why, qpath = delete_build(p, idle, self.check, self.deadline)
             else:
                 what, why, qpath = delete_sim(p, idle, self.deadline - clock())
@@ -1002,8 +1054,10 @@ def main(argv):
             satlib.bad_setting(f"the log of the automatic cleanup cannot be written ({trouble})")
         target = "no free-space target" if TARGET_GB == 0 else \
             f"sooner while less than {target_bytes(satlib.HOME) / GB:g} GB is free, but never before {FLOOR_S / HOUR:g} h"
+        recordings = (f", Instruments recordings idle {IDLE['CLEANUP_TRACE_IDLE_DAYS']:g} days"
+                      if REPORT.trace_roots(IDLE) else "")
         print(f"{ME}: settings OK: build folders idle {IDLE['CLEANUP_SHARED_DERIVED_IDLE_HOURS']:g} h, job simulators idle "
-              f"{IDLE['CLEANUP_SIM_IDLE_DAYS']:g} days; {target}")
+              f"{IDLE['CLEANUP_SIM_IDLE_DAYS']:g} days{recordings}; {target}")
         return 0
     lock = take_lock()
     if lock is None:

@@ -33,6 +33,24 @@ All notable changes to this project are listed here. The format follows
   last run of the automatic cleanup, and `satellites health` shows its last
   run in one line. `satellites auto-cleanup` runs one round by hand: in watch
   mode, unless you add `--apply`.
+- **No heavy job starts on a nearly full disk.** `heavy-slot` waits, as it
+  waits for memory, while less than `HEAVY_MIN_FREE_GB` is free (by default
+  the STOP line of `satellites health`), and its message says disk. It holds
+  no slot meanwhile. `satellites status` and `heavy-slot --status` show the
+  free space against that line.
+- **Build folders that hold only downloaded packages and logs are cleaned
+  too.** A build folder with nothing but Xcode's `SourcePackages` and `Logs`
+  was kept as "not Xcode DerivedData". In a folder that you opted into, the
+  report and the automatic cleanup now treat it like any idle build folder,
+  with the same checks (in use, edits in package checkouts).
+- **Old Instruments recordings can go too.** List the folder where you keep
+  them in `CLEANUP_TRACE_ROOTS` (none by default). The report and the
+  automatic cleanup then offer each recording that `xctrace` wrote there (a
+  `.trace` document, a raw `instruments*.ktrace` file) once it is idle 7
+  days (`CLEANUP_TRACE_IDLE_DAYS`). The temp folders stay untouched unless
+  you list one.
+- The install check in CI also installs the automatic cleanup in watch mode
+  on a real Mac, checks that it loads, and removes it again.
 
 ## [0.1.1] - 2026-12-12
 

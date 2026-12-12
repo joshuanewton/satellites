@@ -46,7 +46,8 @@
 #   - --auto-cleanup: installs one more LaunchAgent, the automatic cleanup
 #     (auto-cleanup). Setup never installs it unless you ask for it, with this
 #     option or by its name in --agents. Every 15 minutes it runs one round:
-#     it deletes idle build folders and leftover job simulators, the items
+#     it deletes idle build folders, leftover job simulators and old
+#     recordings in the folders that you list, the items
 #     that `satellites cleanup` shows with a would-delete line (see:
 #     satellites auto-cleanup --help). It starts in watch mode: it logs what
 #     it would delete, and deletes nothing. --apply-auto-cleanup switches it
@@ -394,11 +395,12 @@ status() {
   else
     say "build lock:   not installed (satellites setup --build-lock)"
   fi
-  heavy=$(sat_path HEAVY_DIR "$SAT_STATE/heavy") || fail=1
-  if [ -d "$heavy" ]; then
+  # Read-only: --status makes no lock folder and no slot file. It shows the disk line too, also
+  # before any heavy slot was used.
+  if sat_path HEAVY_DIR "$SAT_STATE/heavy" >/dev/null; then
     "$SCRIPTS/heavy-slot" --status | sed 's/^/heavy /'
   else
-    say "heavy slots: none used yet"
+    fail=1
   fi
   if [ -n "$(ls -A "$SAT_STATE/sims" 2>/dev/null)" ]; then
     "$SCRIPTS/job-sim" list 2>&1 | sed 's/^/job simulator: /'

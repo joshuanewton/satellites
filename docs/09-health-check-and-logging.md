@@ -19,7 +19,7 @@ verdict:
 |---|---|---|
 | `OK` | 0 | Start the work. |
 | `WAIT` | 1 | The Mac is busy: wait, or queue the work. The load is above the core count, compressed memory is above a quarter of RAM, or the kernel's memory pressure level is "warning". Swap in use is shown, but does not count: macOS keeps it long after the pressure has passed. |
-| `STOP` | 2 | The Mac is overloaded (the load is above three times the core count, compressed memory is above half of RAM, or the pressure level is "critical"), or less than 5% of the disk is free (a line of at most 15 GB): fix that first. |
+| `STOP` | 2 | The Mac is overloaded (the load is above three times the core count, compressed memory is above half of RAM, or the pressure level is "critical"), or less than 5% of the disk is free (a line of at most 15 GB): fix that first. Below this disk line `heavy-slot` starts no heavy job (`HEAVY_MIN_FREE_GB`). |
 | `UNKNOWN` | 3 | A reading could not be read: treat it like `STOP`. |
 | `LOW-DISK` | 4 | Less than 15% of the disk is free (a line of at most 50 GB): start, but free space soon, because waiting does not free it. Below this line the automatic cleanup, if you opted in, deletes sooner. |
 
