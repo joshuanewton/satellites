@@ -20,6 +20,7 @@ under 10.
 |---|---|---|
 | CPU | 10 cores (4 performance) | 18 cores |
 | RAM | 24 GB | 64 GB |
+| above 64 GB | 2, 4 (default) | 4 (default, from 80 GB) | 2 (default) | a third / half of RAM |
 | Disk | 512 GB | 1 TB |
 | Typical peak | load 100+, swap 6-21 GB | load 40-70; swap 0 during the queue readings |
 | Heavy jobs at once in these examples | 2 | 2-6 (decided by memory, see [queue](03-heavy-job-queue.md)) |
@@ -41,6 +42,7 @@ same rules.
 
 | RAM | Heavy slots, floor and ceiling (`HEAVY_MIN`, `HEAVY_MAX`) | Build slots (`BUILD_LOCK_SLOTS`) | Test workers (`TEST_WORKERS_MAX`) | memguard: one process / compressed |
 |---|---|---|---|---|
+| 8 GB | 1, 2 (default) | 1 (default) | 1 (default) | 2.7 GB / 4 GB |
 | 16 GB | 1, 2 (default) | 1 (default) | 1 (default) | 5.3 GB / 8 GB |
 | 24 GB | 1, 2 (default) | 1 (default) | 1 (default) | 8 GB / 12 GB |
 | 32-48 GB | 2, 3 (default) | 1-2 (default) | 2 (default) | a third / half of RAM |
