@@ -14,7 +14,8 @@
   recorded simulators are ever slimmed or deleted.
 - quiet_since(), InUse: the idle and in-use checks of dev-cleanup's report, also
   used by `job-sim delete`.
-- move_to_trash(): every folder that Satellites deletes goes to the user's Trash.
+- move_to_trash(): every folder that a person deletes with a Satellites command goes to the
+  user's Trash. (Only auto-cleanup removes a folder for good; it has its own steps for that.)
 - broad_reason(), log_open(), rotate_stderr(): folders that are never a root;
   logs that are rotated only when Satellites made them.
 """
@@ -41,7 +42,8 @@ KEYS = frozenset("""
     BUILD_LOCK_SLOTS BUILD_LOCK_WAIT_MAX BUILD_LOCK_DIR TEST_WORKERS_MAX XCODEBUILD_REAL HEAVY_MIN HEAVY_MAX HEAVY_GAP
     HEAVY_MEM_DIVISOR HEAVY_WAIT_MAX HEAVY_DIR DERIVED_DATA_ROOT CLEANUP_DERIVED_ROOTS CLEANUP_RESULT_ROOTS CLEANUP_REPOS
     CLEANUP_DERIVED_IDLE_HOURS CLEANUP_SHARED_DERIVED_IDLE_HOURS CLEANUP_RESULTS_IDLE_DAYS CLEANUP_CLONE_IDLE_HOURS
-    CLEANUP_SIM_IDLE_DAYS CLEANUP_WORKTREE_IDLE_DAYS CLEANUP_BUDGET_SECS MEMGUARD_LIMIT_MB MEMGUARD_GROUP_MIN_MB
+    CLEANUP_SIM_IDLE_DAYS CLEANUP_WORKTREE_IDLE_DAYS CLEANUP_BUDGET_SECS CLEANUP_AUTO_FREE_TARGET_GB
+    CLEANUP_AUTO_FLOOR_HOURS MEMGUARD_LIMIT_MB MEMGUARD_GROUP_MIN_MB
     MEMGUARD_COMP_MB MEMGUARD_INTERVAL MEMGUARD_COOLDOWN MEMGUARD_PROTECT_NAMES MEMGUARD_ALERT_CMD MEMGUARD_OFF_FILE
     MEMGUARD_LOG HEALTH_WAIT_LOAD HEALTH_STOP_LOAD HEALTH_LOW_FREE_GB HEALTH_STOP_FREE_GB LOAD_LOG_THRESHOLD LOAD_LOG_FILE
     ACTIVE_WORK_PROCESSES ACTIVE_WORK_BLOCK_ON_BOOTED TEST_CHANGE_WORKSPACE TEST_CHANGE_PROJECT TEST_CHANGE_SCHEME
@@ -952,10 +954,11 @@ def owner_alive(rec):
 
 # ---------------------------------------------------------------- the Trash
 #
-# Satellites never deletes a folder outright: it moves it into the user's Trash
-# (~/.Trash), under a new name. That is one rename on the same disk, so a wrong
-# choice can always be put back. The space comes free when the Trash is emptied.
-# A home folder without a Trash gets one when a delete runs, never before.
+# A delete command never deletes a folder outright: it moves it into the user's
+# Trash (~/.Trash), under a new name. That is one rename on the same disk, so a
+# wrong choice can always be put back. The space comes free when the Trash is
+# emptied. A home folder without a Trash gets one when a delete runs, never
+# before. (The automatic cleanup, scripts/auto-cleanup, does not use the Trash.)
 
 class TrashError(Exception):
     """The item cannot be moved to the Trash; the message says why. Nothing was moved."""

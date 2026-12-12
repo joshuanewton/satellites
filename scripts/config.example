@@ -69,6 +69,28 @@
 # CLEANUP_RESULT_ROOTS=
 # CLEANUP_REPOS=
 
+# How long an item must be idle before `satellites cleanup` gives it a
+# would-delete line, and before the automatic cleanup (below) deletes it: a
+# build folder in the folders above so many hours (default 72), a simulator
+# that job-sim created so many days (default 2).
+# CLEANUP_SHARED_DERIVED_IDLE_HOURS=
+# CLEANUP_SIM_IDLE_DAYS=
+
+# The automatic cleanup. It is off until you opt in (satellites setup
+# --auto-cleanup), and it starts in watch mode: it logs what it would delete,
+# and deletes nothing, until you switch it to act mode (satellites setup
+# --apply-auto-cleanup). Then it deletes the build folders and the leftover
+# job simulators that `satellites cleanup` shows with a would-delete line.
+#
+# Its free-space target, in GB. While less than this is free on the disk, it
+# deletes sooner: the longest idle items first, and only as many as the gap
+# to the target needs. Default: the LOW-DISK line of `satellites health` (15%
+# of the disk, at most 50 GB). 0 switches the target off.
+# CLEANUP_AUTO_FREE_TARGET_GB=
+# Its floor, in hours: it never deletes an item that was used in the last so
+# many hours, also when the disk is nearly full. Default 6; 1 or more.
+# CLEANUP_AUTO_FLOOR_HOURS=
+
 # memguard: a command (an absolute path, or with "~/") that gets one argument,
 # the alert text. Use it to send yourself a push message or an email. More
 # process names whose groups are never stopped: they add to the default list

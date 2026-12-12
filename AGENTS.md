@@ -23,6 +23,10 @@ space" in [docs/07-storage-cleanup.md](docs/07-storage-cleanup.md).
    how the person does it.
 4. Never delete by other means (`rm`, `simctl delete`, Finder). Show the
    person the other items, with their `why_not`.
+5. The automatic cleanup is the person's choice. You may tell them about it
+   (`satellites setup --auto-cleanup`: it starts in watch mode and deletes
+   nothing). Never switch it to act mode (`--apply-auto-cleanup`) and never
+   run `satellites auto-cleanup --apply` yourself: act mode deletes for good.
 
 ## The person asked you to change Satellites itself
 

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The automatic cleanup: one round of auto-cleanup every 15 minutes.
+  `satellites setup` installs it only when you ask for it (setup's option
+  auto-cleanup), to ~/Library/LaunchAgents, and fills in the placeholders,
+  among them the path of your config file. The mode argument is dry-run (watch
+  mode: it logs what it would delete, and deletes nothing) unless you switched
+  it to act mode with setup's option apply-auto-cleanup.
+  Remove: `satellites undo` (or launchctl bootout gui/$(id -u)/local.satellites.auto-cleanup).
+  ProcessType Background and LowPriorityIO: a round reads every file of the
+  build folders, and must not slow down what you do. It runs only while no
+  build and no test runs, so nothing is lost when launchd holds it back.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.satellites.auto-cleanup</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__SCRIPTS__/auto-cleanup</string>
+    <string>--__MODE__</string>
+  </array>
+  <key>StartInterval</key><integer>900</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>LowPriorityIO</key><true/>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>SATELLITES_CONFIG</key><string>__CONFIG__</string>
+    <key>SATELLITES_STATE_DIR</key><string>__STATE__</string>
+  </dict>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/satellites/auto-cleanup.err</string>
+</dict>
+</plist>

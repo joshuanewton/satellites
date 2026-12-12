@@ -1,0 +1,1027 @@
+#!/usr/bin/env python3
+"""auto-cleanup: delete old build folders and leftover job simulators by itself, so that the
+disk does not fill up. `satellites auto-cleanup` runs one round of it.
+
+  satellites auto-cleanup [--dry-run | --apply]
+  satellites auto-cleanup --check     check the settings and the log, then exit (0 good;
+                                      64 bad settings, or a log that cannot be written);
+                                      it makes no file
+
+Without --apply a round runs in watch mode: it writes down what it would delete and how much
+space that would free, and deletes nothing. With --apply it runs in act mode, and deletes
+those items for good: they do not go to the Trash.
+
+`satellites setup --auto-cleanup` installs it as a LaunchAgent that runs one round every 15
+minutes, in watch mode. `satellites setup --apply-auto-cleanup` switches that to act mode,
+but only after a round in watch mode has finished: read its log first.
+`satellites setup --watch-auto-cleanup` switches back. `satellites status` shows the mode and
+the last run, and `satellites undo` removes the LaunchAgent.
+
+What a round deletes, and nothing else: two kinds of items that the report (`satellites
+cleanup`) shows with a would-delete line. The report's own checks decide, and they run again
+right before each delete:
+  - build folders in the build-folder roots that you opted into (DERIVED_DATA_ROOT when
+    `satellites setup` or test-change made it, and the folders in CLEANUP_DERIVED_ROOTS),
+    idle CLEANUP_SHARED_DERIVED_IDLE_HOURS (72; for Xcode's own DerivedData, if you list
+    it: CLEANUP_DERIVED_IDLE_HOURS, 24);
+  - simulators that job-sim created and recorded, shut down, whose job no longer runs,
+    idle CLEANUP_SIM_IDLE_DAYS (2). They are deleted with `satellites job-sim delete`, which
+    checks each one again, twice, and never shuts a simulator down.
+Kept, as in the report: an item in use; a build folder that may hold work of yours (a git
+repository, a Swift package checkout that is not as git made it, a symlink that leads out
+of it, an Xcode archive); a protected simulator, one without a record, a booted one. Never
+looked at in this version: test-change run folders (they go with their build folder), test
+clones, git worktrees and the folders of agent jobs.
+
+The free-space target: while less than CLEANUP_AUTO_FREE_TARGET_GB is free on the disk of an
+item, the idle times shorten. A round then also deletes items that were idle for a shorter
+time: the longest idle first, and only until the sizes of what it deleted cover the gap to
+the target. The floor: an item that was used in the last CLEANUP_AUTO_FLOOR_HOURS (6) is
+never deleted, whatever the free space and the other settings are.
+
+A round does nothing, and says why in one line:
+  - while a build or a test runs or holds a slot: the active-work gate (`satellites
+    active-work-gate`) must say CLEAR, and no build slot and no heavy slot may be held. A
+    round asks again before each delete, and ends when work has started;
+  - when a check cannot run (the gate cannot tell, lsof or ps fails, simctl cannot list the
+    simulators). A round tries each of them before its first delete: when one fails, it
+    deletes nothing. When one fails later, the round ends there (exit 20);
+  - while the file auto-cleanup-off exists next to the config file
+    (~/.config/satellites/auto-cleanup-off): act mode then deletes nothing, and writes
+    down what it would delete;
+  - while another round runs.
+A round ends after about CLEANUP_BUDGET_SECS (900) seconds. The rest waits for the next one.
+
+How a build folder is deleted. The report's checks run again for that folder. Then the
+folder is renamed into the quarantine folder of its root (<root>/.satellites-quarantine, on
+the same disk), after a record of the move is written to ~/.cache/satellites/auto-cleanup.
+There it is checked once more: it must be the folder that was checked, nothing may use it,
+and nothing in it may have changed meanwhile. Then it is removed; otherwise it is put back.
+A round that dies between two of these steps leaves the folder at its path or in the
+quarantine folder: the next round in act mode finishes the delete. A folder that is in use
+there, and whose old path exists again, waits until nothing uses it. Only a folder with a
+record of its move is ever removed from a quarantine folder. The removal follows no
+symlink, and never leaves the disk of the root.
+
+Every round appends its lines to ~/Library/Logs/satellites/auto-cleanup.log, and prints
+them: one line for each item that it deleted or would delete, with its size; one for each
+item that it kept at the last moment, put back, or left in quarantine; and one last line
+with the space that was freed and the free space before and after. (The log moves to .1 at
+1 MB; never over a .1 that auto-cleanup did not make.) As a LaunchAgent, its error output
+goes to ~/Library/Logs/satellites/auto-cleanup.err, which moves to .1 at 1 MB under the same
+rule.
+
+Settings (environment, or ~/.config/satellites/config):
+  CLEANUP_AUTO_FREE_TARGET_GB   the free-space target, in GB. Default: the LOW-DISK line of
+                                `satellites health` (HEALTH_LOW_FREE_GB, or 15% of the
+                                disk, at most 50 GB). 0: no target, so the idle times
+                                never shorten.
+  CLEANUP_AUTO_FLOOR_HOURS      the floor, in hours (default 6). It must be 1 or more.
+  The idle times, the roots and the time limit are the report's settings (see: satellites
+  cleanup --help). The gate reads ACTIVE_WORK_PROCESSES and ACTIVE_WORK_BLOCK_ON_BOOTED,
+  the slots are in BUILD_LOCK_DIR and HEAVY_DIR, and PROTECTED_SIMS holds the simulators
+  that are never touched.
+
+Exit codes: 0 the round ran, or was skipped because work runs; 1 an error ended the round;
+20 a check could not run (the last line says which); 64 bad options or settings; 128 + N
+after signal N (TERM, INT or HUP), which ends a round where it is.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import ctypes
+import datetime
+import errno
+import fcntl
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import secrets
+import signal
+import stat
+import subprocess
+import sys
+import time
+import traceback
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, "lib"))
+import satlib  # noqa: E402
+
+ME = "satellites auto-cleanup"  # the command that a person runs: its name starts every message
+GB, HOUR, DAY = 1073741824, 3600, 86400
+QUARANTINE = ".satellites-quarantine"  # in a root: where a build folder waits between its move and its removal
+WORK = os.path.join(satlib.STATE, "auto-cleanup")  # this script's own state
+MOVED = os.path.join(WORK, "moved")  # one record for each folder that is in a quarantine folder
+LAST_RUN = os.path.join(WORK, "last-run")  # one line: how the last round ended (satellites status and health show it)
+WATCH_RUN = os.path.join(WORK, "watch-run")  # the same line of the last round in watch mode that finished
+LOG = os.path.join(satlib.HOME, "Library", "Logs", "satellites", "auto-cleanup.log")
+OFF = os.path.join(os.path.dirname(satlib.CONFIG), "auto-cleanup-off")  # while it exists, nothing is deleted
+RECORD_NAME = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{8}")
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+# What a round looks at: the kinds of the report's items that it may delete, each with the word for
+# such an item. A later part (the folders of agent jobs, old git worktrees, the clones in
+# XCTestDevices) gets a line here, a setting of its own that switches it on, and a function that
+# deletes one item of it. Until then nothing in this script looks at those items or deletes them.
+PARTS = {"derived-data": "build folder", "simulator": "job simulator"}
+DELETED, KEPT, PUT_BACK, WAITING, STOP, TIME = "deleted", "kept", "put-back", "waiting", "stop", "time"
+GATE_WORDS = {
+    "protected_simulator_missing": "a protected simulator is missing", "simctl_failed": "simctl could not list the simulators",
+    "pgrep_failed": "the process list could not be read", "bad_config": "the config file does not load",
+    "bad_protected_sims": "PROTECTED_SIMS holds a bad entry", "bad_setting": "a setting is bad"}
+clock = time.monotonic  # the clock of the time limit
+
+
+class Kept(Exception):
+    """An item is kept; the message says why."""
+
+
+class NoLog(Exception):
+    """A line could not be written to the log."""
+
+
+class Ended(Exception):
+    """A round has written its last line before its last step; code is its exit code."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def usage(msg):
+    print(f"{ME}: {msg} (see: satellites auto-cleanup --help)", file=sys.stderr)
+    return 64
+
+
+# ---------------------------------------------------------------- settings
+
+def load_report():
+    """dev-cleanup, loaded as a module. The report's checks are the only ones that say what is safe
+    to delete: this script runs them, and holds no copy of them. dev-cleanup has no .py name, so it
+    is loaded by its path; no bytecode file is written next to it."""
+    path = os.path.join(HERE, "dev-cleanup")
+    loader = importlib.machinery.SourceFileLoader("satellites_dev_cleanup", path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        loader.exec_module(module)
+    except OSError as e:
+        print(f"{ME}: cannot load the report's checks ({path}: {e.strerror or e}); a broken install? Nothing was done.",
+              file=sys.stderr)
+        raise SystemExit(70)
+    finally:
+        sys.dont_write_bytecode = before
+        satlib.ME = ME  # dev-cleanup puts its own name in front of satlib's messages
+    return module
+
+
+def optional(key, **more):
+    """A number setting without a fixed default (0 or more): None when it is unset or empty."""
+    return satlib.number(key, 0, minimum=0, allow_zero=True, **more) if os.environ.get(key, "").strip() else None
+
+
+def settings():
+    """Read and check every setting before anything runs (a bad one: exit 64).
+    IDLE: the report's idle times, none of them shorter than the floor. SHORT: the idle times
+    below the free-space target, which are the floor."""
+    global REPORT, IDLE, SHORT, FLOOR_S, TARGET_GB, LOW_GB, BUDGET, SLOTS
+    REPORT = load_report()
+    usual = REPORT.settings()
+    floor = satlib.number("CLEANUP_AUTO_FLOOR_HOURS", 6, minimum=0, allow_zero=True)
+    if floor < 1:
+        satlib.bad_setting("CLEANUP_AUTO_FLOOR_HOURS must be 1 or more (hours), not "
+                           f"'{os.environ.get('CLEANUP_AUTO_FLOOR_HOURS', '')}': the automatic cleanup never deletes what "
+                           "was used in the last hour")
+    FLOOR_S = floor * HOUR
+    floors = {"CLEANUP_SHARED_DERIVED_IDLE_HOURS": floor, "CLEANUP_DERIVED_IDLE_HOURS": floor,
+              "CLEANUP_SIM_IDLE_DAYS": floor / 24}
+    IDLE = dict(usual, **{key: max(usual[key], least) for key, least in floors.items()})
+    SHORT = dict(usual, **floors)
+    TARGET_GB = optional("CLEANUP_AUTO_FREE_TARGET_GB")
+    LOW_GB = optional("HEALTH_LOW_FREE_GB", integer=True)
+    BUDGET = satlib.number("CLEANUP_BUDGET_SECS", 900, minimum=1)
+    SLOTS = (("build slot", satlib.path_setting("BUILD_LOCK_DIR", os.path.join(satlib.STATE, "build-lock"))),
+             ("heavy slot", satlib.path_setting("HEAVY_DIR", os.path.join(satlib.STATE, "heavy"))))
+
+
+def log_trouble():
+    """Why no line could be written to the log, or None. The log, when it is there, must be a file
+    that can be written; so must its folder, or, while that folder is still to be made, the first
+    folder above it that exists. Looks only: it makes nothing."""
+    if os.path.lexists(LOG) and not (os.path.isfile(LOG) and not os.path.islink(LOG) and os.access(LOG, os.W_OK)):
+        return f"{LOG} is not a file that you can write"
+    folder = os.path.dirname(LOG)
+    while not os.path.lexists(folder):
+        folder = os.path.dirname(folder)
+    if not (os.path.isdir(folder) and os.access(folder, os.W_OK | os.X_OK)):
+        return f"{folder} is not a folder that you can write"
+    return None
+
+
+# ---------------------------------------------------------------- free space, and words
+
+def free_bytes(path):
+    """The free space of the disk that holds path, in bytes."""
+    disk = os.statvfs(path)
+    return disk.f_bavail * disk.f_frsize
+
+
+def target_bytes(path):
+    """The free-space target of the disk that holds path, in bytes; 0 when there is none. Without
+    CLEANUP_AUTO_FREE_TARGET_GB it is the LOW-DISK line of `satellites health` (health-check has
+    the same rule): HEALTH_LOW_FREE_GB, or 15% of the disk in whole GB, at most 50 GB."""
+    if TARGET_GB is not None:
+        return int(TARGET_GB * GB)
+    if LOW_GB is not None:
+        return LOW_GB * GB
+    disk = os.statvfs(path)
+    return min(disk.f_blocks * disk.f_frsize // GB * 15 // 100, 50) * GB
+
+
+def gb(size):
+    return f"{size / GB:.1f} GB"
+
+
+def ago(seconds):
+    return f"{seconds / HOUR:.0f} h" if seconds < 2 * DAY else f"{seconds / DAY:.0f} days"
+
+
+def count(n, word="item"):
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def line(action, size, label, why):
+    """One line about one item, in the columns of the report: what happened, the size, the item, why."""
+    shown = f"{size / GB:.1f}GB" if size is not None else "?GB" if action in ("would-delete", DELETED) else ""
+    return f"{action:<12} {shown:>7} {label} ({why})"
+
+
+def say(text):
+    """One line of a round: appended to the log, with the time, and printed. Raises NoLog when the
+    log cannot be written: what a round deletes must be written down."""
+    text = re.sub(r"[\x00-\x1f\x7f]", "?", text)  # a name with a line break in it stays on its line
+    try:
+        with satlib.log_open(LOG, 1_000_000) as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
+    except OSError as e:
+        raise NoLog(e.strerror or str(e))
+    try:
+        print(text, flush=True)
+    except (OSError, ValueError):
+        # The reader went away (satellites auto-cleanup | head -1): the log has the line. Print no more.
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except (OSError, ValueError):
+            pass
+
+
+def note(path, text):
+    """Put one line in a file of this script's state, in place of what it held: a new file, renamed
+    over it. A state that cannot be written does not end a round: the log has the line."""
+    tmp = None
+    try:
+        f, tmp = satlib.new_file(WORK, f".{os.path.basename(path)}")
+        with f:
+            f.write(text + "\n")
+        os.replace(tmp, path)
+    except OSError as e:
+        if tmp:
+            with contextlib.suppress(OSError):
+                os.remove(tmp)  # what was written of it (a full disk)
+        print(f"{ME}: cannot write {path} ({e.strerror or e}); satellites status will not show this round", file=sys.stderr)
+
+
+def take_lock():
+    """One round at a time: a lock (flock) on a file in this script's state folder, held until the
+    process ends. -> the open file, or None while another round holds it."""
+    os.makedirs(satlib.STATE, mode=0o700, exist_ok=True)
+    os.makedirs(WORK, mode=0o700, exist_ok=True)
+    fd = os.open(os.path.join(WORK, "lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        os.close(fd)
+        if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN):
+            return None
+        raise
+    return fd
+
+
+# ---------------------------------------------------------------- is work running?
+
+def held_slot(label, folder):
+    """The slot of this lock folder that a build or a test holds now ("build slot 1"), or None. A
+    slot is held while its file is locked (heavy-slot, xcodebuild-lock): this only tries a shared
+    lock, and lets it go at once. Raises OSError when a slot cannot be looked at."""
+    try:
+        names = sorted(os.listdir(folder))
+    except FileNotFoundError:
+        return None  # no slot was ever used
+    for name in names:
+        if not re.fullmatch(r"slot[0-9]+", name):
+            continue
+        fd = os.open(os.path.join(folder, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError as e:
+            if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN):
+                return f"{label} {name[4:]}"
+            raise
+        finally:
+            os.close(fd)
+    return None
+
+
+def work_runs(left):
+    """Why a round must not look or delete now, as (word, why), or None.
+    "skipped": a build or a test runs (the active-work gate says BUSY), or holds a build slot or
+    a heavy slot. "stopped": that cannot be told (the gate says UNCERTAIN or gives no answer, or
+    a slot cannot be looked at): then nothing is proven idle."""
+    try:
+        r = subprocess.run([os.path.join(HERE, "active-work-gate")], capture_output=True, text=True, errors="replace",
+                           stdin=subprocess.DEVNULL, timeout=max(30.0, min(180.0, left)))
+    except (subprocess.SubprocessError, OSError) as e:
+        return "stopped", f"the active-work gate gave no answer ({e})"
+    names, errors, booted = [], [], "0"
+    for text in r.stdout.splitlines():
+        key, _, value = text.partition("=")
+        if key == "active_process":
+            names.append(value.split(" pids=")[0])
+        elif key == "gate_error":
+            word, _, rest = value.partition(" ")
+            errors.append(GATE_WORDS.get(word, word) + (f": {rest}" if rest else ""))
+        elif key == "booted_simulators":
+            booted = value
+    if r.returncode == 10:
+        what = ", ".join(names) if names else f"{booted} booted simulator(s), and ACTIVE_WORK_BLOCK_ON_BOOTED is on"
+        return "skipped", f"a build or a test is running ({what})"
+    if r.returncode != 0:
+        return "stopped", f"the active-work gate cannot tell whether work runs ({'; '.join(errors) or f'exit {r.returncode}'})"
+    try:
+        held = next(filter(None, (held_slot(label, folder) for label, folder in SLOTS)), None)
+    except OSError as e:
+        return "stopped", f"the build slots and the heavy slots cannot be looked at ({e.filename or ''}: {e.strerror or e})"
+    return ("skipped", f"a build or a test holds a slot ({held})") if held else None
+
+
+# ---------------------------------------------------------------- records of the moves
+#
+# One file in MOVED for each build folder that is in a quarantine folder, named like the folder's
+# name there: a JSON object with the root, the folder's old name, its device and inode numbers,
+# the time of the move and its size. It is written before the move. A folder in a quarantine
+# folder without such a record was not put there by this script, and is never removed.
+
+def write_record(rec):
+    os.makedirs(MOVED, mode=0o700, exist_ok=True)
+    f, tmp = satlib.new_file(MOVED, f".{rec['entry']}")
+    try:
+        with f:
+            json.dump(rec, f)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())  # on the disk before the move: a crash must not leave a folder without its record
+        os.replace(tmp, os.path.join(MOVED, rec["entry"]))
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)  # what was written of it (a full disk): no record, so no move
+        raise
+
+
+def drop_record(entry):
+    try:
+        os.remove(os.path.join(MOVED, entry))
+    except OSError:
+        pass  # gone already; or it stays, and the next round drops it: its folder is gone
+
+
+def read_records():
+    """([record], [the path of a file that is no record]) for the files in MOVED that are named like
+    a record. A record is a regular file of this user that holds what write_record wrote, for its
+    own name. Raises OSError when the folder cannot be read."""
+    try:
+        names = sorted(os.listdir(MOVED))
+    except FileNotFoundError:
+        return [], []
+    good, bad = [], []
+    for name in names:
+        if not RECORD_NAME.fullmatch(name):
+            continue  # a file that write_record has not finished, or someone's file
+        path = os.path.join(MOVED, name)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                st = os.fstat(fd)
+                ours = stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_size <= 65536
+                rec = json.loads(os.read(fd, 65536).decode("utf-8")) if ours else None
+            finally:
+                os.close(fd)
+            if not (isinstance(rec, dict) and rec.get("version") == 1 and rec.get("entry") == name
+                    and isinstance(rec.get("root"), str) and os.path.isabs(rec["root"])
+                    and isinstance(rec.get("name"), str) and rec["name"] not in ("", ".", "..") and "/" not in rec["name"]
+                    and type(rec.get("dev")) is int and type(rec.get("ino")) is int
+                    and (rec.get("size") is None or type(rec["size"]) is int)):
+                raise ValueError(name)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            bad.append(path)
+            continue
+        good.append(rec)
+    return good, bad
+
+
+# ---------------------------------------------------------------- roots and quarantine folders
+#
+# Every step of a delete goes through open folders (the root, its quarantine folder), never
+# through a path: a path that changes meanwhile cannot lead a rename or a removal out of the root.
+
+def opted_roots(idle):
+    """({real path: idle seconds}, the folders that are never a root) for the build-folder roots that
+    you opted into, as they are now, by the report's own rules (dev-cleanup: derived_roots, safe_root)."""
+    c = REPORT.Reporter(collect=True, sizes=False, trash=False)
+    c.quiet = 1  # look only: no line
+    found = {}
+    for root, secs, held in REPORT.derived_roots(idle):
+        real = c.safe_root("derived-data", root) if held is None else None
+        if real:
+            found[real] = secs
+    return found, c.never
+
+
+@contextlib.contextmanager
+def opened(root, never, make=False):
+    """A root and its quarantine folder, as open folders: (root, its stat, quarantine folder). The
+    second one is None when there is none; with make it is made first, for this user only. It
+    must be a real folder of this user on the root's own disk: a symlink in its place, or someone
+    else's folder, is never used (Kept). Kept, too, for a root that is your home folder, a folder
+    above it or a broad folder; OSError for a root that is no real folder."""
+    root_fd = os.open(root, DIR_FLAGS)
+    q_fd = None
+    try:
+        root_st = os.fstat(root_fd)
+        if (root_st.st_dev, root_st.st_ino) in never:
+            raise Kept("its root is your home folder, a folder above it, or a broad folder")
+        if make:
+            try:
+                os.mkdir(QUARANTINE, 0o700, dir_fd=root_fd)
+            except FileExistsError:
+                pass
+        try:
+            q_fd = os.open(QUARANTINE, DIR_FLAGS, dir_fd=root_fd)
+        except FileNotFoundError:
+            if make:
+                raise
+        except OSError:
+            q_fd = -1  # a symlink, or not a folder
+        if q_fd is not None:
+            st = os.fstat(q_fd) if q_fd >= 0 else None
+            if st is None or st.st_uid != os.getuid() or st.st_dev != root_st.st_dev:
+                raise Kept(f"the quarantine folder {os.path.join(root, QUARANTINE)} is not a folder of yours (or it is "
+                           "a symlink); nothing is moved through it")
+        yield root_fd, root_st, q_fd
+    finally:
+        for fd in (q_fd, root_fd):
+            if fd is not None and fd >= 0:
+                os.close(fd)
+
+
+def rename_excl_at(from_fd, name, to_fd, new):
+    """Rename `name` in one open folder to `new` in another one (renameatx_np): one step, on one
+    disk, and never over a name that exists (FileExistsError)."""
+    fn = getattr(ctypes.CDLL(None, use_errno=True), "renameatx_np", None)
+    if fn is None:
+        raise OSError(errno.ENOSYS, "this macOS has no renameatx_np", name)
+    fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    fn.restype = ctypes.c_int
+    if fn(from_fd, os.fsencode(name), to_fd, os.fsencode(new), 0x00000004) != 0:  # RENAME_EXCL
+        err = ctypes.get_errno()
+        if err == errno.EEXIST:
+            raise FileExistsError(err, os.strerror(err), new)
+        raise OSError(err, os.strerror(err), name)
+
+
+def remove_tree(parent_fd, name, ident, check):
+    """Remove the folder `name` of an open folder, with everything in it. It must be the folder
+    `ident` (device, inode), looked at once it is open. It goes from open folder to open folder: a
+    symlink is removed, never followed, and nothing on another disk is entered or removed.
+    check() runs before each entry (the time limit raises there). Raises OSError at the first
+    entry that cannot be removed (its filename: the entry's path inside the folder): what is
+    left stays as it is. No mode and no flag of a file is changed to remove it."""
+    dev = ident[0]
+
+    def empty(fd, depth):
+        if depth > 200:
+            raise OSError(errno.ENAMETOOLONG, "folders inside each other, more than 200 deep", name)
+        with os.scandir(fd) as entries:
+            names = [e.name for e in entries]
+        for entry in names:
+            check()
+            st = os.lstat(entry, dir_fd=fd)
+            if st.st_dev != dev:
+                raise OSError(errno.EXDEV, "it is on another disk", entry)
+            if not stat.S_ISDIR(st.st_mode):
+                os.unlink(entry, dir_fd=fd)
+                continue
+            inner = os.open(entry, DIR_FLAGS, dir_fd=fd)
+            try:
+                if os.fstat(inner).st_dev != dev:
+                    raise OSError(errno.EXDEV, "it is on another disk", "")
+                empty(inner, depth + 1)
+            except OSError as e:
+                e.filename = os.path.join(entry, str(e.filename or ""))  # the path from the top, for the message
+                raise
+            finally:
+                os.close(inner)
+            os.rmdir(entry, dir_fd=fd)
+
+    top = os.open(name, DIR_FLAGS, dir_fd=parent_fd)
+    try:
+        st = os.fstat(top)
+        if (st.st_dev, st.st_ino) != ident:
+            raise OSError(errno.ESTALE, "it is not the folder that was checked", name)
+        empty(top, 0)
+    finally:
+        os.close(top)
+    os.rmdir(name, dir_fd=parent_fd)
+
+
+# ---------------------------------------------------------------- one delete
+
+def spellings(root, name):
+    """The paths by which a build may name the folder `name` of a root: one for each root in the
+    settings that is this root (a root in the settings can be a symlink to it)."""
+    return {os.path.join(r, name) for r, _, held in REPORT.derived_roots(IDLE) if held is None and os.path.realpath(r) == root}
+
+
+def settle(root, root_fd, q_fd, rec, secs, check):
+    """Decide about one folder in a quarantine folder (rec: the record of its move), and act.
+    secs: for a folder that this round has just moved there, the idle time that it must still
+    pass; None for a folder that an earlier round left there, which must only be unused.
+    -> (what happened, why):
+    DELETED; PUT_BACK: it is at its old path again, and its record is gone; WAITING: it stays, with
+    its record, for a later round; KEPT: it is not the recorded folder, and is never touched; STOP:
+    the in-use check could not run; TIME: the time limit came."""
+    entry, name = rec["entry"], rec["name"]
+    path, qpath = os.path.join(root, name), os.path.join(root, QUARANTINE, entry)
+    fresh, end = secs is not None, None
+    try:
+        st = os.lstat(entry, dir_fd=q_fd)
+    except OSError as e:
+        return WAITING, f"cannot read it ({e.strerror or e})"
+    if not stat.S_ISDIR(st.st_mode) or (st.st_dev, st.st_ino) != (rec["dev"], rec["ino"]):
+        if not fresh:
+            return KEPT, "it is not the folder that was moved there"
+        why = "it is not the folder that was checked"
+    else:
+        try:
+            # A new listing of every open file and every command line, for the folder where it is
+            # now and for its old path: a build that started at this moment names that one.
+            why = "in use" if satlib.InUse().uses({path, qpath} | spellings(root, name)) else None
+            if why is None and fresh:
+                why = satlib.quiet_since(qpath, secs, tick=check)[0]  # nothing was written into it meanwhile
+        except satlib.ScanFailed as e:
+            why, end = "the in-use check could not run", (STOP, str(e))
+        except REPORT.Budget:
+            why, end = "the time limit came during the checks", (TIME, None)
+        except OSError as e:
+            why = f"cannot read all of it ({e.strerror or e})"
+    if why is None:
+        try:
+            remove_tree(q_fd, entry, (st.st_dev, st.st_ino), check)
+        except REPORT.Budget:
+            return TIME, None  # what is left of it stays, with its record: the next round goes on
+        except OSError as e:
+            return WAITING, (f"it could not be removed ({str(e.filename or entry).rstrip('/')}: {e.strerror or e}); "
+                             "what is left of it stays there")
+        drop_record(entry)
+        return DELETED, None
+    if fresh:
+        try:
+            rename_excl_at(q_fd, entry, root_fd, name)
+        except OSError:
+            pass  # its old path exists again (a build made it anew), or the move back failed: it stays
+        else:
+            drop_record(entry)
+            return end or (PUT_BACK, why)
+    return end or (WAITING, f"{why}; it is removed when nothing uses it")
+
+
+def delete_build(item, idle, check, deadline):
+    """Delete one build folder: the report's checks again, then the move into the quarantine folder
+    of its root, then settle. -> (what happened, why, its path in the quarantine folder)."""
+    path = item.key
+    root, name = os.path.split(path)
+    try:
+        before = os.lstat(path)
+    except OSError as e:
+        return KEPT, f"cannot read it ({e.strerror or e})", None
+    # The report's checks again, now, for this one folder: as `satellites cleanup delete` runs them.
+    c = REPORT.Reporter(collect=True, sizes=False, trash=False)
+    c.deadline = deadline
+    try:
+        REPORT.derived(c, REPORT.derived_roots(idle), only=path)
+    except REPORT.Stop as e:
+        return STOP, str(e), None
+    mine = [i for i in c.items if i["path_or_udid"] == path]
+    no = [i["why_not"] for i in mine if not i["safe_to_delete"]]
+    if no or not mine:
+        return KEPT, no[0] if no else "the report no longer lists it", None
+    roots, never = opted_roots(idle)
+    if root not in roots or name.startswith(".") or os.path.realpath(path) != path:
+        return KEPT, "it is not a folder directly in a root that you opted into", None
+    rec = {"version": 1, "entry": time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(4), "root": root, "name": name,
+           "dev": before.st_dev, "ino": before.st_ino, "moved": int(time.time()), "size": item.size}
+    try:
+        with opened(root, never, make=True) as (root_fd, root_st, q_fd):
+            now = os.lstat(name, dir_fd=root_fd)
+            if not stat.S_ISDIR(now.st_mode) or (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino) \
+                    or now.st_dev != root_st.st_dev:
+                raise Kept("it changed during the checks")
+            try:
+                write_record(rec)  # first the record, then the move: no folder is ever in quarantine without one
+            except OSError as e:
+                raise Kept(f"the record of its move could not be written ({e.strerror or e})")
+            try:
+                rename_excl_at(root_fd, name, q_fd, rec["entry"])
+            except OSError:
+                drop_record(rec["entry"])
+                raise
+            return settle(root, root_fd, q_fd, rec, roots[root], check) + (os.path.join(root, QUARANTINE, rec["entry"]),)
+    except Kept as e:
+        return KEPT, str(e), None
+    except OSError as e:
+        return KEPT, f"it could not be moved to the quarantine folder ({e.strerror or e})", None
+
+
+def delete_sim(item, idle, left):
+    """Delete one leftover simulator with `satellites job-sim delete`, the command that the report
+    prints for it. That command runs the report's checks again, twice, and reads PROTECTED_SIMS
+    again right before the delete. It gets the idle time of this round."""
+    env = dict(os.environ, CLEANUP_SIM_IDLE_DAYS=f"{idle['CLEANUP_SIM_IDLE_DAYS']:.6g}")
+    try:
+        r = subprocess.run([os.path.join(HERE, "job-sim"), "delete", item.key, "--apply"], capture_output=True, text=True,
+                           errors="replace", env=env, stdin=subprocess.DEVNULL, timeout=max(120.0, left + 60))
+    except subprocess.TimeoutExpired:
+        return KEPT, "job-sim delete did not end in time", None
+    except OSError as e:
+        return KEPT, f"job-sim delete could not run ({e.strerror or e})", None
+    if r.returncode == 0:
+        return DELETED, None, None
+    last = (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1]
+    return KEPT, "job-sim delete refused it: " + re.sub(r"^job-sim: (refusing [^:]*: )?", "", last), None
+
+
+# ---------------------------------------------------------------- one round
+
+class Item:
+    """One item that the report calls safe to delete. idle: the seconds since its last change.
+    usual: the idle time of its kind, in seconds (unit: HOUR or DAY, as its setting counts).
+    where: a folder on its disk that is still there after the delete."""
+
+    def __init__(self, kind, key, label, size, idle, usual, unit, where):
+        self.kind, self.key, self.label, self.size, self.where = kind, key, label, size, where
+        self.sooner = idle < usual  # it goes only while its disk is below the free-space target
+        self.order = (-idle, label)
+        self.disk = os.stat(where).st_dev
+        self.why = f"{PARTS[kind]}, idle {ago(idle)}"
+        if self.sooner:
+            usual = f"{usual / HOUR:g} h" if unit == HOUR else f"{usual / DAY:g} days"
+            self.why += f"; sooner than the usual {usual}, because less than {gb(target_bytes(where))} is free"
+
+
+class Round:
+    def __init__(self, apply):
+        self.began = time.time()  # idle times count up to here, for every item of the round
+        self.deadline = clock() + BUDGET
+        paused = apply and os.path.lexists(OFF)
+        self.act = apply and not paused
+        self.mode = "act mode" if self.act else f"act mode, paused by {OFF}" if paused else "watch mode"
+        self.items = self.size = 0  # what was deleted, or would be
+        self.notes = []  # sentences for the end of the last line
+        self.free_before = free_bytes(satlib.HOME)
+        self.free_then, self.gained = {}, {}  # for each disk: its free space before the deletes, and their sizes
+
+    def check(self):
+        if clock() > self.deadline:
+            raise REPORT.Budget()
+
+    def finish(self, word="done", why=None, code=None):
+        """The last line of a round, to the log and to the state. -> the exit code."""
+        free = free_bytes(satlib.HOME)
+        if self.act:
+            tally = (f"deleted {count(self.items)} and freed {gb(self.size)} (by size); {gb(self.free_before)} were free "
+                     f"before, {gb(free)} are free now." if self.items else f"nothing was deleted; {gb(free)} are free.")
+        else:
+            tally = (f"it would delete {count(self.items)} and free {gb(self.size)} (by size); {gb(free)} are free. "
+                     "Nothing was deleted." if self.items else f"nothing to delete; {gb(free)} are free.")
+        if word == "done":
+            text = f"done, {self.mode}: {tally}"
+        elif self.act and self.items:
+            text = f"{word}: {why} Before that, in {self.mode}: {tally}"
+        else:
+            text = f"{word}: {why} {gb(free)} are free."
+        try:
+            waiting = len(read_records()[0])
+        except OSError:
+            waiting = 0
+        if waiting:
+            self.notes.append(f"{count(waiting, 'folder')} wait{'s' if waiting == 1 else ''} in a quarantine folder.")
+        text = " ".join([text] + self.notes)
+        say(text)
+        stamped = time.strftime("%Y-%m-%d %H:%M: ") + text
+        note(LAST_RUN, stamped)
+        if word == "done" and self.mode == "watch mode":
+            note(WATCH_RUN, stamped)  # setup switches to act mode only after such a round
+        if word == "stopped":
+            print(f"{ME}: {text}", file=sys.stderr)  # as a LaunchAgent: in its error log, next to the exit code
+        return code if code is not None else 0 if word in ("done", "skipped") else 20
+
+    def stop(self, why, code=None):
+        """The last line of a round that ends because a check could not run. -> the exit code."""
+        return self.finish("stopped", f"{why}; nothing {'more ' if self.act and self.items else ''}was deleted.", code)
+
+    def late(self):
+        self.notes.append(f"The time limit of {BUDGET:g} s is reached: the rest waits for the next round.")
+
+    def run(self):
+        try:
+            satlib.log_open(LOG, 1_000_000).close()  # a round that cannot write its log does not even look
+        except OSError as e:
+            raise NoLog(e.strerror or str(e))
+        try:
+            return self.steps()
+        except Ended as e:
+            return e.code
+        except (REPORT.Stop, satlib.ScanFailed) as e:
+            return self.stop(f"a check could not run ({e})")
+        except REPORT.Budget:
+            self.late()
+            return self.finish()
+        except KeyboardInterrupt as e:  # Ctrl-C, or TERM or HUP (see interrupted): what a delete has begun, the next round finishes
+            return self.stop("the round was interrupted", 128 + (e.args[0] if e.args else signal.SIGINT))
+        except NoLog:
+            raise
+        except Exception as e:  # a bug, or a file that changed under the round: say so, never end without a word
+            traceback.print_exc()
+            return self.stop(f"an error ended the round ({type(e).__name__}: {e})", 1)
+
+    def steps(self):
+        busy = work_runs(self.deadline - clock())
+        if busy:
+            return self.finish(busy[0], f"{busy[1]}; nothing was looked at, and nothing was deleted.")
+        # Every kind of check must be able to run before anything is deleted: the listing of the open
+        # files and command lines, and the list of the simulators. (The gate has just asked simctl too.)
+        satlib.InUse()
+        REPORT.Reporter(collect=True, sizes=False).sim_list()
+        records, strange = read_records()
+        roots, never = opted_roots(IDLE)
+        devices = os.path.realpath(satlib.DEVICES)
+        self.sims_on = devices if os.path.isdir(devices) else satlib.HOME
+        for path in [self.sims_on, *roots]:
+            self.free_then.setdefault(os.stat(path).st_dev, free_bytes(path))
+        # Below the free-space target of a disk that holds items, the report looks with the floor as
+        # the idle time: what it then finds, but that was not idle for its usual time, goes last.
+        short = any(0 < target_bytes(path) > free_bytes(path) for path in [self.sims_on, *roots])
+        self.quarantines(records, strange, roots, never)
+        try:
+            sooner = []
+            for p in self.found(SHORT if short else IDLE, roots):
+                if p.sooner:
+                    sooner.append(p)
+                elif not self.handle(p):
+                    break
+            else:
+                # The longest idle first, and only while the sizes of what this round deleted on that
+                # disk (or the free space itself) do not cover the gap to the target.
+                for p in sorted(sooner, key=lambda p: p.order):
+                    self.check()
+                    if target_bytes(p.where) > max(free_bytes(p.where), self.free_then[p.disk] + self.gained.get(p.disk, 0)) \
+                            and not self.handle(p):
+                        break
+        except REPORT.Budget:
+            self.late()
+        if self.act:
+            for root in roots:  # a quarantine folder that is empty again goes (rmdir: never one that holds something)
+                try:
+                    with opened(root, never) as (root_fd, _, q_fd):
+                        if q_fd is not None:
+                            os.rmdir(QUARANTINE, dir_fd=root_fd)
+                except (Kept, OSError):
+                    pass
+        return self.finish()
+
+    def found(self, idle, roots):
+        """The items that the report calls safe to delete with these idle times, one at a time. Each
+        build folder of each root gets the report's look for that one folder (as `satellites cleanup
+        delete` asks for it), so that a round with much to look at still gets to delete; then come
+        the simulators. Never an item that was used within the floor."""
+        for root in sorted(roots):
+            try:
+                with os.scandir(root) as entries:
+                    names = sorted(e.name for e in entries if not e.name.startswith(".") and e.is_dir(follow_symlinks=False))
+            except OSError:
+                continue  # the root is gone, or cannot be read: nothing in it is looked at
+            for name in names:
+                self.check()
+                c = REPORT.Reporter(collect=True, trash=False)
+                c.deadline = self.deadline
+                REPORT.derived(c, REPORT.derived_roots(idle), only=os.path.join(root, name))
+                yield from self.safe(c.items, roots, os.path.join(root, name))
+        self.check()
+        c = REPORT.Reporter(collect=True, trash=False)
+        c.deadline = self.deadline
+        c.sims(idle["CLEANUP_SIM_IDLE_DAYS"] * 24 * HOUR)
+        yield from self.safe(c.items, roots)
+
+    def safe(self, items, roots, only=None):
+        """The items of one look of the report that a round may delete, as Item."""
+        for it in items:
+            key = it["path_or_udid"]
+            if it["kind"] not in PARTS or not it["safe_to_delete"] or not it["last_used"] or only not in (None, key):
+                continue
+            last = datetime.datetime.strptime(it["last_used"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+            idle = self.began - last.timestamp()
+            if it["kind"] == "derived-data":
+                usual, unit, label, where = roots.get(os.path.dirname(key)), HOUR, key, os.path.dirname(key)
+            else:
+                usual, unit, label, where = IDLE["CLEANUP_SIM_IDLE_DAYS"] * DAY, DAY, f"{it['name']} {key}", self.sims_on
+            if usual is not None and idle >= FLOOR_S:  # directly in a root that you opted into, and not used within the floor
+                yield Item(it["kind"], key, label, it["size_bytes"], idle, usual, unit, where)
+
+    def handle(self, p):
+        """One item that may go now. Watch mode says so. Act mode asks whether work runs, and then
+        deletes it. -> False when the deletes of this round end here (the last line says why)."""
+        if not self.act:
+            say(line("would-delete", p.size, p.label, p.why))
+        elif not self.may_delete():
+            return False
+        else:
+            done = self.delete(p)
+            if not done:
+                return done is not None  # False: it is kept, and the round goes on. None: the time limit came
+        self.tally(p.size)
+        self.gained[p.disk] = self.gained.get(p.disk, 0) + (p.size or 0)
+        return True
+
+    def tally(self, size):
+        self.items += 1
+        self.size += size or 0
+
+    def may_delete(self):
+        """Asked right before each delete. -> True; False when the deletes of this round end here
+        (the last line says why). The round ends when the gate cannot tell whether work runs."""
+        if os.path.lexists(OFF):
+            self.notes.append(f"{OFF} is there now: nothing more was deleted.")
+            return False
+        busy = work_runs(self.deadline - clock())
+        if busy and busy[0] == "stopped":
+            raise Ended(self.stop(busy[1]))
+        if busy:
+            self.notes.append(f"Then {busy[1]}: the rest waits for the next round.")
+        return not busy
+
+    def delete(self, p):
+        """One delete in act mode, with its line. -> True deleted; False kept; None when the time
+        limit came. A check that cannot run ends the round."""
+        idle = SHORT if p.sooner else IDLE
+        try:
+            if p.kind == "derived-data":
+                what, why, qpath = delete_build(p, idle, self.check, self.deadline)
+            else:
+                what, why, qpath = delete_sim(p, idle, self.deadline - clock())
+        except REPORT.Budget:
+            what = TIME
+        if what == STOP:
+            raise Ended(self.stop(f"a check could not run ({why})"))
+        if what == TIME:
+            self.late()
+            return None
+        if what == DELETED:
+            say(line(DELETED, p.size, p.label, p.why))
+            return True
+        if what == WAITING:
+            say(line(WAITING, None, qpath, f"was {p.key}: {why}"))
+        elif what == PUT_BACK:
+            say(line(PUT_BACK, None, p.label, f"{why}, seen right after the move into the quarantine folder; it is at its "
+                     "path again"))
+        else:
+            say(line(KEPT, None, p.label, why))
+        return False
+
+    def quarantines(self, records, strange, roots, never):
+        """What earlier rounds left in the quarantine folders. Act mode finishes each delete that
+        has a record; watch mode says what act mode would finish. A folder there that no record
+        names was not moved there by a round: it is named, and never removed."""
+        for path in strange:
+            say(line(KEPT, None, path, "it is not a record that the automatic cleanup wrote; a folder that it may name "
+                     "stays in its quarantine folder"))
+        known = set()
+        for rec in records:
+            root, entry, size = rec["root"], rec["entry"], rec.get("size")
+            path, qpath = os.path.join(root, rec["name"]), os.path.join(root, QUARANTINE, entry)
+            known.add(qpath)
+            if not os.path.lexists(qpath):
+                # The move never happened, or the folder is gone: nothing is left to do. (While the root
+                # itself is not there, as on a disk that is not connected, the record waits.)
+                if os.path.isdir(root):
+                    drop_record(entry)
+            elif root not in roots:
+                say(line(KEPT, None, qpath, f"was {path}: its root is no longer a folder that you opted into"))
+            elif not self.act:
+                say(line("would-delete", size, qpath, f"was {path}: an earlier round in act mode moved it there and did "
+                         "not finish"))
+                self.tally(size)
+            else:
+                if clock() > self.deadline:
+                    self.late()
+                    raise Ended(self.finish())
+                if not self.may_delete():
+                    raise Ended(self.finish())
+                try:
+                    with opened(root, never) as (root_fd, _, q_fd):
+                        what, why = settle(root, root_fd, q_fd, rec, None, self.check)
+                except Kept as e:
+                    what, why = KEPT, str(e)
+                except OSError as e:
+                    what, why = KEPT, f"cannot open its root ({e.strerror or e})"
+                if what == STOP:
+                    raise Ended(self.stop(f"a check could not run ({why})"))
+                if what == TIME:
+                    self.late()
+                    raise Ended(self.finish())
+                if what == DELETED:
+                    say(line(DELETED, size, path, "the delete that an earlier round began"))
+                    self.tally(size)
+                else:
+                    say(line(what, None, qpath, f"was {path}: {why}"))
+        for root in sorted(roots):
+            try:
+                with opened(root, never) as (_, _, q_fd):
+                    names = sorted(os.listdir(q_fd)) if q_fd is not None else []
+            except (Kept, OSError):
+                continue  # no quarantine folder that can be used: a move into it says so
+            for name in names:
+                if os.path.join(root, QUARANTINE, name) not in known:
+                    say(line(KEPT, None, os.path.join(root, QUARANTINE, name), "it is in a quarantine folder, but there is no "
+                             "record of a move: the automatic cleanup never removes it"))
+
+
+def hard_stop(_signum, _frame):
+    """The alarm, a minute after the time limit: for a step that did not come back to look at the clock."""
+    raise REPORT.Budget()
+
+
+def interrupted(signum, _frame):
+    """TERM, INT or HUP (launchd stops the job, Ctrl-C, a terminal that closes): the round ends where it
+    is, with its last line. A folder that it has just moved stays in quarantine, with its record."""
+    raise KeyboardInterrupt(signum)
+
+
+def main(argv):
+    if satlib.wants_help(argv):  # before the config is read: help needs none
+        print(__doc__)
+        return 0
+    unknown = [a for a in argv if a not in ("--apply", "--dry-run", "--check")]
+    if unknown:
+        return usage(f"unknown option {unknown[0]}")
+    if "--apply" in argv and "--dry-run" in argv:
+        return usage("--apply and --dry-run exclude each other")
+    if "--check" in argv and len(set(argv)) > 1:
+        return usage("--check takes no other option")
+    satlib.ME = ME
+    satlib.refuse_root()
+    satlib.rotate_stderr("auto-cleanup")  # before the settings: a bad one writes a line on every start
+    satlib.load_config()
+    settings()
+    if "--check" in argv:
+        trouble = log_trouble()
+        if trouble:  # setup runs this check first: a cleanup that can write no log is not installed
+            satlib.bad_setting(f"the log of the automatic cleanup cannot be written ({trouble})")
+        target = "no free-space target" if TARGET_GB == 0 else \
+            f"sooner while less than {target_bytes(satlib.HOME) / GB:g} GB is free, but never before {FLOOR_S / HOUR:g} h"
+        print(f"{ME}: settings OK: build folders idle {IDLE['CLEANUP_SHARED_DERIVED_IDLE_HOURS']:g} h, job simulators idle "
+              f"{IDLE['CLEANUP_SIM_IDLE_DAYS']:g} days; {target}")
+        return 0
+    lock = take_lock()
+    if lock is None:
+        print(f"{ME}: another round runs now; this one did nothing")
+        return 0
+    satlib.catch_stop_signals(interrupted)
+    signal.signal(signal.SIGALRM, hard_stop)
+    signal.alarm(int(BUDGET) + 60)
+    try:
+        return Round("--apply" in argv).run()
+    except NoLog as e:
+        print(f"{ME}: cannot write the log {LOG} ({e}): the round ended there, because what it deletes must be written "
+              "down", file=sys.stderr)
+        return 1
+    finally:
+        signal.alarm(0)
+        os.close(lock)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

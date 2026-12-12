@@ -10,7 +10,9 @@ listed for it, that is idle and that nothing uses, it prints a "would-delete"
 line and, below it, the command that deletes that one item by hand. Every
 other item gets a line that says why it is kept ("keep") or left to you
 ("report"). The checks behind a would-delete line are in
-docs/07-storage-cleanup.md.
+docs/07-storage-cleanup.md. The automatic cleanup, if you opt in to it, runs
+these checks and deletes such build folders and simulators by itself (see:
+satellites auto-cleanup --help).
 
   --only     only these categories (see below)
   --json     one JSON object instead of the text, for agents (see below)
@@ -321,13 +323,14 @@ def job_runs(rec):
 
 
 class Reporter:
-    def __init__(self, collect=False, sizes=True, asked=None):
+    def __init__(self, collect=False, sizes=True, asked=None, trash=True):
         self.suggested = 0
         self.offered = {}  # {path or UDID: True when its line is a would-delete line} for every line so far
         self.quiet = 0  # above 0: look only (offers_build); no line is printed, kept or counted
         self.items = [] if collect else None  # collect: the items for --json and delete, nothing printed
         self.sizes = sizes
         self.asked = asked  # dev-cleanup delete: the path that it was asked for (see satlib.InUse)
+        self.trash = trash  # False for auto-cleanup, which runs these checks and deletes without the Trash
         self.last_change = None
         self.deadline = time.monotonic() + satlib.number("CLEANUP_BUDGET_SECS", 900, minimum=1)
         self.inuse = None
@@ -524,7 +527,8 @@ class Reporter:
             else:
                 why = f"{hours}, not in use"
                 try:
-                    satlib.trash_for(path)  # `cleanup delete` refuses what cannot go to the Trash
+                    if self.trash:
+                        satlib.trash_for(path)  # `cleanup delete` refuses what cannot go to the Trash
                 except satlib.TrashError as e:
                     self.emit("keep", cat, path, f"{e}; cleanup delete moves a folder only to the Trash",
                               seen=why, **facts)

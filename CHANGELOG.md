@@ -6,6 +6,34 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Your disk can stay clear by itself.** `satellites setup --auto-cleanup`
+  installs an automatic cleanup that runs a round every 15 minutes. It
+  deletes idle build folders in the folders that you opted into, and
+  simulators that `job-sim` left behind: the items that `satellites cleanup`
+  shows with a `would-delete` line, checked again right before each delete.
+  It is off until you opt in
+  ([how it works](https://github.com/joshuanewton/satellites/blob/main/docs/07-storage-cleanup.md#keep-your-disk-from-filling-up)).
+- **It starts in watch mode, and deletes nothing.** Each round logs what it
+  would delete and how much space that would free
+  (`~/Library/Logs/satellites/auto-cleanup.log`). After a round in watch mode
+  has finished, `satellites setup --apply-auto-cleanup` switches it to act
+  mode. `--watch-auto-cleanup` switches back, and `satellites undo` removes
+  it.
+- **Low disk space shortens the wait.** While less than the free-space
+  target is free (`CLEANUP_AUTO_FREE_TARGET_GB`; by default the LOW-DISK line
+  of `satellites health`), it deletes the longest idle items sooner, but
+  never one that was used in the last 6 hours (`CLEANUP_AUTO_FLOOR_HOURS`).
+- **It never runs while a build or a test runs or holds a slot,** and it
+  deletes nothing in a round in which a check cannot run. A build folder is
+  renamed into a quarantine folder in its root, checked once more and then
+  removed; a round that dies halfway is finished by the next one.
+- **You can see what it did.** `satellites status` shows the mode and the
+  last run of the automatic cleanup, and `satellites health` shows its last
+  run in one line. `satellites auto-cleanup` runs one round by hand: in watch
+  mode, unless you add `--apply`.
+
 ## [0.1.1] - 2026-12-12
 
 Still an **alpha**: read the [known limits](https://github.com/joshuanewton/satellites/blob/main/docs/15-known-limits.md)

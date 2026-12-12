@@ -5,6 +5,10 @@
 #   satellites health        full report, then a verdict
 #   satellites health -q     verdict line only
 #
+# The full report has one line on the automatic cleanup, once it has run: how
+# its last round ended (see: satellites auto-cleanup --help). That line
+# changes no verdict.
+#
 # Verdict and exit code:
 #   0 OK        start heavy work
 #   1 WAIT      the Mac is busy; wait, or queue the work (heavy-slot does this)
@@ -84,6 +88,9 @@ esac
 say "== load: $load (1 min) on $cores cores. WAIT above $wait_load, STOP above $stop_load"
 say "== memory: $(gb "$ram") GB RAM; compressed $(gb "$comp") GB (WAIT above $(gb $((ram / 4))), STOP above $(gb $((ram / 2)))); pressure $level (WAIT at warning, STOP at critical); swap in use $swap (not counted: macOS keeps swap long after the pressure has passed)"
 say "== disk: $free_gb GB free of $total_gb GB. LOW-DISK below $low_free, STOP below $stop_free"
+# The automatic cleanup, once it has run: how its last round ended. It changes no verdict.
+auto=$SAT_STATE/auto-cleanup/last-run
+[ ! -f "$auto" ] || [ -L "$auto" ] || say "== automatic cleanup, last run: $(head -1 "$auto")"
 sims=$(ps -Ao comm= | grep -c '[l]aunchd_sim')
 say "== booted simulators: $sims"
 # Builds and test runs: every xcodebuild of this user, by the name of its program (its path may

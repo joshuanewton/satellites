@@ -36,9 +36,9 @@ Agent CLIs let you deny shell commands. Deny these for every job:
 - `xcrun simctl erase`, `delete`, `shutdown all`, `runtime`; `killall`, `pkill`
   (only these rules keep an agent's own `simctl` away from your simulators);
   `simslim`, and the `satellites` commands that change the Mac (`setup`,
-  `undo`, `cleanup`, `job-sim`, `simslim-guard`, `memguard`): the job runner
-  uses those, not the agent. Agents keep `health`, `capped-run`, `test-change`
-  and `fast-test-plan`;
+  `undo`, `cleanup`, `auto-cleanup`, `job-sim`, `simslim-guard`, `memguard`):
+  the job runner uses those, not the agent. Agents keep `health`,
+  `capped-run`, `test-change` and `fast-test-plan`;
 - `sudo`, `security`, `osascript`, `open`, `launchctl`, `defaults`, `ssh`;
 - other agent CLIs;
 - network tools, unless the job needs them.

@@ -21,8 +21,9 @@ is idle, nothing uses it, and Satellites made it or it is in a folder that
 you opted into. Such an item gets a `would-delete` line and, below it, the
 exact command that deletes that one item. You look at the item, then run the
 command yourself. Every other item gets a line that says why it is kept
-(`keep`) or left to you (`report`). The report has no `--apply`, and there is
-no cleanup LaunchAgent.
+(`keep`) or left to you (`report`). The report has no `--apply`. Nothing is
+deleted by itself, unless you opt in to the
+[automatic cleanup](#keep-your-disk-from-filling-up).
 
 **A folder goes to your Trash, never straight to deletion.** The command for
 a folder is `satellites cleanup delete <path> --apply`. It runs all the
@@ -166,6 +167,57 @@ not permitted", the SSH session may not read the Trash: allow full disk
 access for remote logins (System Settings, General, Sharing, Remote Login),
 or empty the Trash in a screen-sharing session.
 
+### Keep your disk from filling up
+
+The report needs a person to read it. On a Mac that builds all day with
+nobody at the screen, the **automatic cleanup**
+([`auto-cleanup`](../scripts/auto-cleanup)) deletes old build folders and
+leftover job simulators by itself, in a round every 15 minutes. It is off
+until you opt in, and it starts in watch mode, in which it deletes nothing:
+
+```sh
+satellites setup --auto-cleanup          # opt in: watch mode, it only logs
+satellites setup --apply-auto-cleanup    # later: act mode, it deletes
+satellites setup --watch-auto-cleanup    # back to watch mode
+```
+
+- **It deletes only what the report offers,** and only two kinds of items:
+  build folders in the folders that you opted into, and simulators that
+  `job-sim` created and left behind. The checks above decide, and they run
+  again right before each delete. Test results, test clones and worktrees
+  are never deleted automatically.
+- **Watch mode shows you first.** Each round writes one line to
+  `~/Library/Logs/satellites/auto-cleanup.log` for each item that it would
+  delete, with its size, and a last line with the space that this would
+  free. Read that log for a few days. Setup switches to act mode only after
+  a round in watch mode has finished.
+- **Act mode deletes for good.** A build folder does not go to the Trash,
+  which would free no space. It is renamed into a quarantine folder in its
+  own root (`.satellites-quarantine`) and checked once more there: nothing
+  uses it, and nothing in it changed meanwhile. Then it is removed;
+  otherwise it is put back. If a round dies halfway, the next round finishes
+  the delete. A simulator is deleted with `satellites job-sim delete`.
+- **Low disk space shortens the wait.** While less than the free-space
+  target is free (`CLEANUP_AUTO_FREE_TARGET_GB`; by default the LOW-DISK
+  line of [`satellites health`](09-health-check-and-logging.md)), a round
+  also deletes items that were idle for a shorter time than usual: the
+  longest idle first, and only as many as the gap to the target needs. It
+  never deletes an item that was used in the last 6 hours
+  (`CLEANUP_AUTO_FLOOR_HOURS`; 1 hour or more).
+- **It stays out of the way of work.** A round does nothing while a build or
+  a test runs or holds a slot: it asks the
+  [active-work gate](#check-nothing-is-running-before-you-clean-up) and
+  looks at the build slots and the heavy slots, again before each delete. It
+  ends after about 15 minutes. A round first tries every check; if one
+  cannot run, it deletes nothing, and its log says why.
+- **You can see it, and stop it.** `satellites status` shows its mode and
+  its last run. `touch ~/.config/satellites/auto-cleanup-off` stops every
+  delete at once, and `satellites undo --apply` removes it.
+
+`satellites auto-cleanup --help` has every rule, and the
+[known limits](15-known-limits.md#limits-of-the-tools) say what its checks
+cannot see.
+
 ### Check nothing is running before you clean up
 
 `satellites active-work-gate` answers one question: is developer work running
@@ -237,6 +289,9 @@ These examples come from one setup
 5. To watch for low free space, use
    [`satellites health`](09-health-check-and-logging.md), and run the report
    more often when it says LOW-DISK.
+6. To let Satellites delete old build folders and leftover job simulators by
+   itself, opt in: `satellites setup --auto-cleanup`
+   ([Keep your disk from filling up](#keep-your-disk-from-filling-up)).
 
 ## Pitfalls
 
@@ -248,6 +303,11 @@ These examples come from one setup
   in Xcode's settings, by hand.
 - **A gate that never clears does no work.** If you wait for CLEAR before you
   delete, and it never comes, the gate is too strict for a Mac that never
-  rests. Use the per-item checks of the report instead.
+  rests. Use the per-item checks of the report instead. The automatic cleanup
+  waits for that gate too: when its log shows only skipped rounds, your Mac
+  gives it no quiet moment.
+- **Keep the build folders out of Documents, Desktop, Downloads and cloud
+  folders.** macOS keeps background jobs out of those, so the automatic
+  cleanup could not read them.
 - **Check the effect with free space**, not with the sizes of what you
   deleted.

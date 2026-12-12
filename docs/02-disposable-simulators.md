@@ -80,7 +80,10 @@ These examples come from one setup with many agents
    refuses a leftover that changed in the last 2 days.
 5. [`satellites cleanup`](07-storage-cleanup.md) lists the leftovers that
    can go, each with its `satellites job-sim delete` command, and reports
-   test clones and booted leftovers. It deletes nothing.
+   test clones and booted leftovers. It deletes nothing. The
+   [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up),
+   if you opt in, runs that command for each leftover that is shut down and
+   idle.
 
 ## Pitfalls
 

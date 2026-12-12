@@ -32,7 +32,7 @@ can keep working in parallel.
 | | What you get | How it works |
 |---|---|---|
 | 🚦 | **Stop your Mac freezing when many builds run** | `satellites heavy-slot -- <command>` puts builds and test runs in a queue. The first one or two slots are always open; beyond them, a job starts only while the load and memory readings leave room. ([03](docs/03-heavy-job-queue.md)) |
-| 🧹 | **Free up disk space** | `satellites cleanup` lists old build output, test results and leftover simulators, with sizes. It deletes nothing itself, and gives a delete command only for items that it can prove are safe, inside folders that you opted into. ([07](docs/07-storage-cleanup.md)) |
+| 🧹 | **Keep your disk from filling up** | `satellites cleanup` lists old build output, test results and leftover simulators, with sizes. It deletes nothing itself, and gives a delete command only for items that it can prove are safe, inside folders that you opted into. The automatic cleanup deletes such build folders and simulators on a schedule. It is opt-in (`satellites setup --auto-cleanup`), and it starts in watch-only mode: it logs what it would delete, and deletes nothing until you switch it to act mode. ([07](docs/07-storage-cleanup.md)) |
 | 🛡️ | **Stop runaway tests using all your RAM** | `memguard` (installed by `satellites setup`) watches memory and stops a runaway job that Satellites started. Until you switch it on, it only logs what it would stop. ([06](docs/06-memory-guard.md)) |
 | 🪶 | **Reduce simulator RAM** | With `--slim`, `job-sim` uses the optional tool [simslim](https://github.com/MobAI-App/simslim) to turn off the simulator services that tests do not need. ([01](docs/01-slim-simulators.md)) |
 | 📱 | **Give every test run its own simulator** | `satellites job-sim run <name> -- <command>` creates a new simulator for the job and deletes it afterwards, so test runs do not share state. ([02](docs/02-disposable-simulators.md)) |
@@ -110,7 +110,9 @@ satellites setup --protect <UDID>
 ```
 
 `setup` writes a config file (`~/.config/satellites/config`), makes a shared
-build folder, and loads two LaunchAgents, `memguard` and `load-logger`.
+build folder, and loads two LaunchAgents, `memguard` and `load-logger`. The
+automatic cleanup is a third one, which setup installs only when you ask for
+it (`--auto-cleanup`).
 `<UDID>` is a simulator of your own that the scripts must never touch;
 `satellites status` lists them. `satellites undo` shows what it would remove,
 and `satellites undo --apply` removes it (see [Safety](#safety)).
@@ -181,6 +183,12 @@ what you listed for it. Everything else is reported.
   command, which checks the item again first. A folder goes to the Trash, and
   the command prints how to put it back. Only `job-sim` deletes simulators,
   after the same checks.
+- **The automatic cleanup is off until you opt in, and starts in watch
+  mode.** It logs what it would delete. Only after you switch it to act mode
+  does it delete, and then for good: the items that the report offers,
+  checked again right before each delete, and never while a build or a test
+  runs. [The known limits](docs/15-known-limits.md#limits-of-the-tools) say
+  what its checks cannot see.
 - **Your simulators are protected** by UDID (`PROTECTED_SIMS`). A malformed
   entry stops the commands instead of switching the protection off. Check the
   list with `satellites status`, and read

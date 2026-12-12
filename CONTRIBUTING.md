@@ -16,7 +16,7 @@ Run the checks. Both must pass:
 
 ```sh
 tests/lint.sh     # bash -n, zsh -n, Python 3.9 syntax, plutil; shellcheck if installed
-tests/run.sh      # the script tests, about six minutes; each test has its own time limits
+tests/run.sh      # the script tests, about eight minutes; each test has its own time limits
 ```
 
 To bound the whole run, use `timeout 900 tests/run.sh`. Run one
@@ -42,8 +42,12 @@ email address as a commit's author are fine.
 - Anything that deletes must default to a dry run, must carry an ownership
   record (a record file, a marker file, a manifest line), must check right
   before the delete that the item is not in use, and must never touch a
-  protected simulator. A folder is never removed: it is moved to the user's
-  Trash (`satlib.move_to_trash`), so a wrong choice can be undone.
+  protected simulator. A folder that a person deletes with a command is never
+  removed: it is moved to the user's Trash (`satlib.move_to_trash`), so a
+  wrong choice can be undone. The one exception is the automatic cleanup in
+  act mode (`scripts/auto-cleanup`), which a person must switch on: it
+  removes a build folder for good, after the report's checks and through a
+  quarantine folder, as its `--help` says. Do not add a second exception.
 - A process group is signalled only while it is proven to be the one that a
   wrapper started and registered (`satlib.end_groups` checks this right before
   each signal). A wrapper reaps its command only after it has removed the
