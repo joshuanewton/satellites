@@ -1,0 +1,46 @@
+name: Install check
+
+# Installs Satellites the way the README says, on a clean GitHub Mac, and runs
+# the read-only commands and the disposable-simulator demo.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
+  pull_request:
+    paths:
+      - ".github/workflows/install.yml"
+      - "packaging/**"
+
+permissions:
+  contents: read
+
+jobs:
+  homebrew:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install with Homebrew
+        run: brew install joshuanewton/tap/satellites
+      - name: Read-only commands
+        run: |
+          satellites --version
+          satellites status
+          satellites health || echo "health exit code: $?"
+          satellites cleanup | tail -5
+      - name: Disposable simulator demo
+        run: satellites job-sim run demo -- printenv SIM_UDID
+
+  clone:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install from a clone
+        run: |
+          git clone https://github.com/joshuanewton/satellites.git "$HOME/satellites"
+          echo "$HOME/satellites/bin" >> "$GITHUB_PATH"
+      - name: Read-only commands
+        run: |
+          satellites --version
+          satellites status
+      - name: Disposable simulator demo
+        run: satellites job-sim run demo -- printenv SIM_UDID
