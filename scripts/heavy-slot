@@ -11,9 +11,11 @@
 #   - Slots 1 to HEAVY_MIN are always open.
 #   - Slots above HEAVY_MIN, up to HEAVY_MAX, open only while the Mac has room:
 #     the 1-minute load average is at or under the number of CPU cores,
-#     compressed memory plus swap in use is at or under RAM / HEAVY_MEM_DIVISOR,
-#     and the kernel's memory pressure level is normal.
+#     compressed memory is at or under RAM / HEAVY_MEM_DIVISOR, and the
+#     kernel's memory pressure level is normal.
 #     A reading that cannot be read counts as "no room".
+#     Swap in use is shown, but does not count: macOS keeps it long after the
+#     pressure has passed.
 #   - After any heavy start, slots above HEAVY_MIN stay closed for HEAVY_GAP
 #     seconds. A new job needs about that long to show in the readings.
 #   The rule only decides starts. It never stops or slows a running command.
@@ -36,7 +38,7 @@
 #   HEAVY_MIN          always-open slots (default: 1 below 32 GB of RAM, else 2)
 #   HEAVY_MAX          most slots at once (default: 2 below 32 GB, 3 below 64 GB, else 4)
 #   HEAVY_GAP          seconds between starts above HEAVY_MIN (default 600)
-#   HEAVY_MEM_DIVISOR  room while compressed memory plus swap in use <= RAM / this (default 4)
+#   HEAVY_MEM_DIVISOR  room while compressed memory <= RAM / this (default 4)
 #   HEAVY_WAIT_MAX     seconds to wait before giving up (default 21600 = 6 h)
 #   HEAVY_DIR          lock folder (default ~/.cache/satellites/heavy); absolute or ~/
 
@@ -72,16 +74,18 @@ room() { # -> 0 when the Mac has room for one more heavy job. Sets ROOM to the r
   local out ncpu ram comp load level swap
   ROOM="the readings could not be read"
   out=$(LC_ALL=C "$SAT_SYSCTL" -n hw.ncpu hw.memsize vm.compressor_bytes_used vm.loadavg \
-    kern.memorystatus_vm_pressure_level vm.swapusage 2>/dev/null) || return 1
+    kern.memorystatus_vm_pressure_level 2>/dev/null) || return 1
   ncpu=$(echo "$out" | sed -n 1p) ram=$(echo "$out" | sed -n 2p) comp=$(echo "$out" | sed -n 3p)
   load=$(echo "$out" | sed -n 4p | awk '{print $2}' | tr ',' '.')
-  swap=$(sat_swap_used "$(echo "$out" | sed -n 6p)")
-  sat_isnum "$ncpu" && sat_isnum "$ram" && sat_isnum "$comp" && sat_isnum "$swap" || return 1
+  sat_isnum "$ncpu" && sat_isnum "$ram" && sat_isnum "$comp" || return 1
   case $load in '' | *[!0-9.]*) return 1 ;; esac
   case $(echo "$out" | sed -n 5p) in 1) level=normal ;; 2) level=warning ;; 4) level=critical ;; *) return 1 ;; esac
-  # Swap in use counts with compressed memory: it is compressed memory that no longer fit in RAM.
-  ROOM="load $load of $ncpu allowed; compressed memory plus swap in use $(((comp + swap) / 1073741824)) of $((ram / DIV / 1073741824)) GB allowed; memory pressure $level"
-  LC_ALL=C awk -v l="$load" -v c="$ncpu" 'BEGIN { exit !(l <= c) }' && [ $((comp + swap)) -le $((ram / DIV)) ] && [ "$level" = normal ]
+  # Swap in use is only shown: macOS keeps it long after the pressure has passed, so a quiet Mac
+  # can hold GBs of it. Read on its own, so that a swap reading that fails closes nothing.
+  swap=$(sat_swap_used "$(LC_ALL=C "$SAT_SYSCTL" -n vm.swapusage 2>/dev/null)")
+  if sat_isnum "$swap"; then swap="$(LC_ALL=C awk -v b="$swap" 'BEGIN { printf "%.1f", b / 1073741824 }') GB"; else swap=unknown; fi
+  ROOM="load $load of $ncpu allowed; compressed memory $((comp / 1073741824)) of $((ram / DIV / 1073741824)) GB allowed; memory pressure $level; swap in use $swap, not counted"
+  LC_ALL=C awk -v l="$load" -v c="$ncpu" 'BEGIN { exit !(l <= c) }' && [ "$comp" -le $((ram / DIV)) ] && [ "$level" = normal ]
 }
 
 gap_left() { # -> prints the seconds until a slot above HEAVY_MIN may open

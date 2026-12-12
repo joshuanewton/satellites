@@ -630,6 +630,14 @@ test_job_sim() {
   check "  it says once that simslim was not found" is "$(count "$T/out" "simslim not found")" 1
   check "  and that the simulator stays stock" has "$T/out" "^job-sim: the simulator stays stock$"
   check "  it switches nothing back on: nothing was switched off" hasnt "$T/out" "switching the services back on"
+  # An exit 127 of simslim itself is no "not installed": the services go back on, as for any failure.
+  printf '#!/bin/sh\necho "simslim $*" >>"$STUB_STATE/calls"\ncase $1 in\n  on) echo "simslim: a helper is missing" >&2; exit 127 ;;\n  status) echo "slim: off" ;;\nesac\nexit 0\n' >"$T/simslim127"
+  chmod +x "$T/simslim127"
+  SIMSLIM_BIN=$T/simslim127 "$S/job-sim" run t9c --slim -- sh -c 'echo "$SIM_UDID" >"$0"' "$T/udid9c" >"$T/out" 2>&1
+  check "--slim, and simslim itself fails with exit 127: the job still passes (exit 0)" is "$?" 0
+  check "  it does not call simslim missing" hasnt "$T/out" "stays stock"
+  check "  it switches the services back on" has "$T/out" "^job-sim: slimming failed (exit 127); switching the services back on$"
+  check "  through the guard, on the job's simulator" has "$STUB_STATE/calls" "^simslim off $(cat "$T/udid9c")$"
 
   # A job that ignores TERM gets KILL after the grace, before its simulator goes.
   t0=$SECONDS
@@ -1245,17 +1253,18 @@ test_heavy_slot_status() {
 }
 
 # The start rule: slots up to HEAVY_MIN open whatever the readings say; a slot above them opens
-# only while the load and the compressed memory leave room.
+# only while the load, the compressed memory and the kernel's pressure level leave room. Swap in
+# use is shown, but does not count: macOS keeps it long after the pressure has passed.
 test_heavy_slot_room() {
   new_env heavy_slot_room
   local gb=1073741824 bg calm="vm.loadavg={ 1.00 1.00 1.00 }" normal="kern.memorystatus_vm_pressure_level=1"
   local noswap="vm.swapusage=total = 8192.00M  used = 0.00M  free = 8192.00M  (encrypted)"
   export HEAVY_MIN=1 HEAVY_MAX=2 HEAVY_GAP=0 HEAVY_WAIT_MAX=0
-  mac() { readings hw.ncpu=8 "hw.memsize=$((16 * gb))" "$@"; } # 8 cores, 16 GB: room up to load 8 and 4 GB compressed or swapped
+  mac() { readings hw.ncpu=8 "hw.memsize=$((16 * gb))" "$@"; } # 8 cores, 16 GB: room up to load 8 and 4 GB compressed
   mac "vm.loadavg={ 20.00 9.00 5.00 }" "vm.compressor_bytes_used=$gb" "$normal" "$noswap"
   "$S/heavy-slot" --status >"$T/status" 2>&1
   check "--status says that there is no room, with the readings" has "$T/status" \
-    "^room now: no (load 20.00 of 8 allowed; compressed memory plus swap in use 1 of 4 GB allowed; memory pressure normal)"
+    "^room now: no (load 20.00 of 8 allowed; compressed memory 1 of 4 GB allowed; memory pressure normal; swap in use 0.0 GB, not counted)"
   "$S/heavy-slot" -- true >"$T/out" 2>&1
   check "a slot up to HEAVY_MIN opens without room (exit 0)" is "$?" 0
   "$S/heavy-slot" -- sh -c 'echo $$ >"$0"; while [ ! -e "$1" ]; do sleep 0.1; done' "$T/pid" "$T/release" >"$T/bg" 2>&1 &
@@ -1270,33 +1279,41 @@ test_heavy_slot_room() {
   check "  the command did not run" [ ! -e "$T/ran-memory" ]
   HEAVY_MEM_DIVISOR=2 "$S/heavy-slot" -- true >"$T/out" 2>&1
   check "  with HEAVY_MEM_DIVISOR=2 the same reading leaves room (exit 0)" is "$?" 0
-  # Swap in use counts with compressed memory, and the kernel's "warning" closes the slot too.
+  # The kernel's "warning" closes the slot, with or without swap in use.
   mac "$calm" "vm.compressor_bytes_used=$((3 * gb))" kern.memorystatus_vm_pressure_level=2 \
     "vm.swapusage=total = 8192.00M  used = 7066.00M  free = 1126.00M  (encrypted)"
   "$S/heavy-slot" --status >"$T/status" 2>&1
   check "16 GB of RAM, 3 GB compressed, 6.9 GB of swap in use, pressure level warning: no room" has "$T/status" \
-    "^room now: no (load 1.00 of 8 allowed; compressed memory plus swap in use 9 of 4 GB allowed; memory pressure warning)"
-  mac "$calm" "vm.compressor_bytes_used=$((2 * gb))" "$normal" "vm.swapusage=total = 8192.00M  used = 3072.00M  free = 5120.00M  (encrypted)"
-  "$S/heavy-slot" -- sh -c 'echo ran >"$0"' "$T/ran-swap" >"$T/out" 2>&1
-  check "compressed memory and swap in use together above the line: it stays closed (exit 75)" is "$?" 75
-  check "  the command did not run" [ ! -e "$T/ran-swap" ]
+    "^room now: no (load 1.00 of 8 allowed; compressed memory 3 of 4 GB allowed; memory pressure warning; swap in use 6.9 GB, not counted)"
+  "$S/heavy-slot" -- sh -c 'echo ran >"$0"' "$T/ran-swap-warning" >"$T/out" 2>&1
+  check "  it stays closed (exit 75)" is "$?" 75
+  check "  the command did not run" [ ! -e "$T/ran-swap-warning" ]
   mac "$calm" "vm.compressor_bytes_used=$gb" kern.memorystatus_vm_pressure_level=2 "$noswap"
   "$S/heavy-slot" -- sh -c 'echo ran >"$0"' "$T/ran-warning" >"$T/out" 2>&1
-  check "the kernel's pressure level is warning: it stays closed (exit 75)" is "$?" 75
+  check "the kernel's pressure level is warning, without swap: it stays closed (exit 75)" is "$?" 75
   check "  the command did not run" [ ! -e "$T/ran-warning" ]
+  # A quiet Mac that still holds swap from earlier pressure has room.
+  mac "$calm" "vm.compressor_bytes_used=$gb" "$normal" "vm.swapusage=total = 9216.00M  used = 8090.00M  free = 1126.00M  (encrypted)"
+  "$S/heavy-slot" --status >"$T/status" 2>&1
+  check "16 GB of RAM, 1 GB compressed, 7.9 GB of old swap in use, pressure level normal: room" has "$T/status" \
+    "^room now: yes (load 1.00 of 8 allowed; compressed memory 1 of 4 GB allowed; memory pressure normal; swap in use 7.9 GB, not counted)"
+  "$S/heavy-slot" -- sh -c 'echo ran >"$0"' "$T/ran-old-swap" >"$T/out" 2>&1
+  check "  the slot above HEAVY_MIN opens (exit 0)" is "$?" 0
+  check "  the command ran" [ -e "$T/ran-old-swap" ]
   mac "$calm" vm.compressor_bytes_used= "$normal" "$noswap"
   "$S/heavy-slot" -- sh -c 'echo ran >"$0"' "$T/ran-unread" >"$T/out" 2>&1
   check "a reading that cannot be read counts as no room (exit 75)" is "$?" 75
   "$S/heavy-slot" --status >"$T/status" 2>&1
   check "  --status says so" has "$T/status" "^room now: no (the readings could not be read)"
   mac "$calm" "vm.compressor_bytes_used=$gb" "$normal" vm.swapusage=
-  "$S/heavy-slot" -- sh -c 'echo ran >"$0"' "$T/ran-noswap" >"$T/out" 2>&1
-  check "  swap that cannot be read is such a reading (exit 75)" is "$?" 75
-  mac "vm.loadavg={ 8.00 8.00 8.00 }" "vm.compressor_bytes_used=$((3 * gb))" "$normal" \
+  "$S/heavy-slot" --status >"$T/status" 2>&1
+  check "swap that cannot be read closes nothing: --status shows it as unknown" has "$T/status" \
+    "^room now: yes (.*; swap in use unknown, not counted)"
+  mac "vm.loadavg={ 8.00 8.00 8.00 }" "vm.compressor_bytes_used=$((4 * gb))" "$normal" \
     "vm.swapusage=total = 8192.00M  used = 1024.00M  free = 7168.00M  (encrypted)"
   "$S/heavy-slot" --status >"$T/status" 2>&1
-  check "load at the number of cores, and compressed memory plus swap at the line, still leave room" has "$T/status" \
-    "^room now: yes (load 8.00 of 8 allowed; compressed memory plus swap in use 4 of 4 GB allowed; memory pressure normal)"
+  check "load at the number of cores, and compressed memory at the line, still leave room" has "$T/status" \
+    "^room now: yes (load 8.00 of 8 allowed; compressed memory 4 of 4 GB allowed; memory pressure normal; swap in use 1.0 GB, not counted)"
   "$S/heavy-slot" -- sh -c 'echo ran >"$0"' "$T/ran-room" >"$T/out" 2>&1
   check "with room, the slot above HEAVY_MIN opens (exit 0)" is "$?" 0
   check "  the command ran" [ -e "$T/ran-room" ]
@@ -4427,23 +4444,23 @@ test_health_verdicts() {
   check "  verdict OK" is "$(cat "$T/out")" "verdict: OK"
   health 8.00 4 1
   check "load at the number of cores, and compressed memory at a quarter of RAM: still OK (exit 0)" is "$?" 0
-  # Swap in use counts with compressed memory, and the kernel's "warning" is a reason to wait.
+  # The kernel's "warning" is a reason to wait. Swap in use is shown, but does not count.
   health 1.00 3 2 0 0 7066
   check "16 GB of RAM, 3 GB compressed, 6.9 GB of swap in use, pressure level warning: not OK (exit 1)" is "$?" 1
-  check "  verdict WAIT, with the readings" is "$(cat "$T/out")" "verdict: WAIT (memory: compressed 3.0 GB, swap in use 6.9 GB, pressure warning)"
+  check "  verdict WAIT, with the readings" is "$(cat "$T/out")" "verdict: WAIT (memory: compressed 3.0 GB, pressure warning)"
   health 1.00 1 2
   check "the kernel's pressure level is warning, and nothing else: exit 1" is "$?" 1
-  check "  verdict WAIT" is "$(cat "$T/out")" "verdict: WAIT (memory: compressed 1.0 GB, swap in use 0.0 GB, pressure warning)"
-  health 1.00 2 1 0 0 3072
-  check "compressed memory and swap in use are together above a quarter of RAM: exit 1" is "$?" 1
-  check "  verdict WAIT" is "$(cat "$T/out")" "verdict: WAIT (memory: compressed 2.0 GB, swap in use 3.0 GB, pressure normal)"
-  health 1.00 2 1 0 0 2048
-  check "  together at a quarter of RAM: still OK (exit 0)" is "$?" 0
+  check "  verdict WAIT" is "$(cat "$T/out")" "verdict: WAIT (memory: compressed 1.0 GB, pressure warning)"
+  health 1.00 1 1 0 0 8090
+  check "16 GB of RAM, 1 GB compressed, 7.9 GB of old swap in use, pressure level normal: OK (exit 0)" is "$?" 0
+  check "  verdict OK" is "$(cat "$T/out")" "verdict: OK"
+  HEALTH_LOW_FREE_GB=0 HEALTH_STOP_FREE_GB=0 "$S/health-check" >"$T/out" 2>&1
+  check "  the full report shows the swap, as not counted" has "$T/out" "^== memory: .*; swap in use 7.9 GB (not counted"
   readings hw.ncpu=8 "hw.memsize=$((16 * gb))" "vm.loadavg={ 1.00 1.00 1.00 }" "vm.compressor_bytes_used=$gb" \
     kern.memorystatus_vm_pressure_level=1 vm.swapusage=
-  HEALTH_LOW_FREE_GB=0 HEALTH_STOP_FREE_GB=0 "$S/health-check" -q >"$T/out" 2>&1
-  check "swap that cannot be read: exit 3, not 0" is "$?" 3
-  check "  verdict UNKNOWN, with the reading" is "$(cat "$T/out")" "verdict: UNKNOWN (could not read: swap)"
+  HEALTH_LOW_FREE_GB=0 HEALTH_STOP_FREE_GB=0 "$S/health-check" >"$T/out" 2>&1
+  check "swap that cannot be read: still OK (exit 0), as it does not count" is "$?" 0
+  check "  the report shows it as unknown" has "$T/out" "^== memory: .*; swap in use unknown (not counted"
   health 9.00 1 1
   check "load above the number of cores: exit 1" is "$?" 1
   check "  verdict WAIT, with the reason" is "$(cat "$T/out")" "verdict: WAIT (load 9.00)"
@@ -4452,13 +4469,13 @@ test_health_verdicts() {
   check "  verdict STOP" is "$(cat "$T/out")" "verdict: STOP (load 25.00)"
   health 1.00 5 1
   check "compressed memory above a quarter of RAM: exit 1" is "$?" 1
-  check "  verdict WAIT" is "$(cat "$T/out")" "verdict: WAIT (memory: compressed 5.0 GB, swap in use 0.0 GB, pressure normal)"
+  check "  verdict WAIT" is "$(cat "$T/out")" "verdict: WAIT (memory: compressed 5.0 GB, pressure normal)"
   health 1.00 9 1
   check "compressed memory above half of RAM: exit 2" is "$?" 2
-  check "  verdict STOP" is "$(cat "$T/out")" "verdict: STOP (memory: compressed 9.0 GB, swap in use 0.0 GB, pressure normal)"
+  check "  verdict STOP" is "$(cat "$T/out")" "verdict: STOP (memory: compressed 9.0 GB, pressure normal)"
   health 1.00 1 4
   check "the kernel's pressure level is critical: exit 2" is "$?" 2
-  check "  verdict STOP" is "$(cat "$T/out")" "verdict: STOP (memory: compressed 1.0 GB, swap in use 0.0 GB, pressure critical)"
+  check "  verdict STOP" is "$(cat "$T/out")" "verdict: STOP (memory: compressed 1.0 GB, pressure critical)"
   health 1.00 1 1 99999999
   check "free disk space below the LOW-DISK line, and nothing else: exit 4" is "$?" 4
   check "  verdict LOW-DISK: waiting does not free disk space" has "$T/out" \

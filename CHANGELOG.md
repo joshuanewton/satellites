@@ -41,10 +41,11 @@ first. After you update:
   `true` and `yes`.** `JOB_SIM_RUNTIME=` no longer fails, and
   `JOB_SIM_SLIM=true` slims. A yes/no setting takes `1` or `0`, `true` or
   `false`, `yes` or `no`; any other value stops the command.
-- **`satellites health` and the heavy-job queue count swap and the kernel's
-  warning.** Swap in use counts with compressed memory, and the memory
-  pressure level "warning" is a reason to wait: `satellites health` says
-  `WAIT`, and the queue opens no slot above its floor.
+- **`satellites health` and the heavy-job queue count the kernel's warning,
+  and show swap.** The memory pressure level "warning" is a reason to wait:
+  `satellites health` says `WAIT`, and the queue opens no slot above its
+  floor. Swap in use is shown, but does not count: macOS keeps it long after
+  the pressure has passed.
 - **A build lock whose folder or `python3` is missing no longer stops your
   builds.** `xcodebuild` then runs without the lock and prints one warning.
   A config error still stops every `xcodebuild` call (exit 64), even

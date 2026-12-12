@@ -44,20 +44,21 @@ with the real `tmutil`.
   slot. Set the limit above the longest wait for a slot, or take the heavy
   slot first (`heavy-slot -- capped-run ...`). The limits of `test-change`
   itself start when its `xcodebuild` has a build slot.
-- **A config edit does not reach a job that runs.** Each command reads the
-  config when it starts, and hands its settings on to what it starts. So a
-  job, and every command inside it, keeps the values from its start. Only
-  `PROTECTED_SIMS` is read again, by the commands that delete, stop or test
-  on a simulator.
+- **A config edit reaches a running job only in part.** A command that reads
+  the config hands its values on to what it starts, so in a `heavy-slot` or
+  `job-sim` job a changed line does not reach the commands inside. Two edits
+  do reach the commands that start later: a line added for a setting that
+  had no value at the job's start, and any edit in a job under `capped-run`
+  alone, which reads no config. `PROTECTED_SIMS` is read again by the
+  commands that delete, stop or test on a simulator.
 - **A signal can reach a reused process id**, if a process group ends and its
   id is reused in the microseconds between the last check and the signal.
 - **The first heavy slots open without a look at memory**: one below 32 GB
   of RAM, else two ([the queue](03-heavy-job-queue.md#how-it-works)).
-- **Swap in use stays after the pressure has passed.** macOS keeps swapped
-  data on disk until its process reads it again or ends. `satellites health`
-  and the queue count it, so they can say WAIT, or keep the queue at its
-  floor, on a Mac that is quiet again. Quit and reopen the apps that have run
-  for days; that frees their swap.
+- **Swap in use does not count.** macOS keeps swapped data on disk until its
+  process reads it again or ends, so swap in use stays high long after the
+  pressure has passed. `satellites health` and the queue show it, but decide
+  by compressed memory, the load and the kernel's pressure level.
 - **The build lock sees only the `xcodebuild` calls that find it in `PATH`.**
   It misses `xcrun xcodebuild`, a call by absolute path, launchd jobs, a shell
   without the `PATH` line, Xcode's own builds, `swift build` and other users.
@@ -73,7 +74,9 @@ with the real `tmutil`.
   folder that it offers can still hold work that its checks do not recognize:
   a bare repository, a file that you put there by hand, or, in a Swift
   package checkout, a commit of your own that you also gave a tag (a tag
-  counts as fetched). That is one reason a delete goes to the Trash.
+  counts as fetched) or pushed only to the checkout's own origin (that counts
+  as saved, but in Xcode that origin is a copy inside the same build folder).
+  That is one reason a delete goes to the Trash.
 - **`setup --time-machine` does not look for your edits in Swift package
   checkouts.** It treats the checkouts that Xcode fetched as build output.
   Keep work that you want in the backup out of build folders.

@@ -23,10 +23,11 @@ The queue has a floor, a ceiling, and a look at the Mac in between:
 - **Between:** a waiting job takes a slot above the floor only while the Mac
   has room:
   - the 1-minute load average is at or under the number of CPU cores, **and**
-  - compressed memory plus swap in use is at or under a quarter of RAM,
-    **and**
+  - compressed memory is at or under a quarter of RAM, **and**
   - the kernel's memory pressure level is normal.
   - A reading that cannot be read counts as "no room".
+  - Swap in use is shown, but does not count: macOS keeps it long after the
+    pressure has passed.
 - **Gap:** after any heavy start, the next start above the floor waits 10
   minutes, because a new job needs that long to show in the readings.
 - **Light jobs never queue.**
@@ -58,7 +59,7 @@ limit of 4 heavy jobs, 279 readings were taken, one every 15 s:
   When two simulators shut down, it fell from 31 to 18 GB in about a minute.
 - The kernel's own pressure level said "normal" at 24 GB and "warning" only at
   27 GB. That is too late to decide a start alone, so the queue reads
-  compressed memory and swap first, and closes at "warning" as well.
+  compressed memory first, and closes at "warning" as well.
 - With 6 heavy jobs: about 60 of 64 GB in use, about 55 GB of data compressed
   into about 25 GB, about 5 GB free. Swap was 0 during those readings; it is
   not 0 on every day. The jobs wanted about 75-80 GB (an estimate).
@@ -104,9 +105,9 @@ failing test to each finding, and someone else runs the test.
 ## Pitfalls
 
 - **Keep the memory start line at half of the memory guard's line.** The guard
-  acts at half of RAM compressed. The queue opens slots only up to a quarter,
-  with swap in use counted in. The gap between the two is the room for one
-  more job. Change the two together.
+  acts at half of RAM compressed. The queue opens slots only up to a quarter.
+  The gap between the two is the room for one more job. Change the two
+  together.
 - **Do not raise the floor to hurry a queue.** Make jobs lighter instead: one
   shared build folder, slim simulators, simulators shut down after the tests.
 - **The queue does not see your own work.** Your own Xcode builds and your own

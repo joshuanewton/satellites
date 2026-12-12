@@ -110,6 +110,7 @@ import satlib  # noqa: E402
 UUID_RE = re.compile(r"^[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,49}$")
 TEARDOWN_FAILED = 70
+NO_SIMSLIM = "simslim-guard: simslim not found"  # what simslim-guard says, with exit 127, when simslim is not installed
 
 if satlib.wants_help(sys.argv[1:]):  # before the config is read: help needs none
     print(__doc__)
@@ -143,8 +144,9 @@ def still_unprotected(udid):
     return True
 
 
-def run(cmd, timeout):
-    """Run cmd in its own process group. On timeout: TERM the group, then KILL. -> (rc, stdout)."""
+def run_err(cmd, timeout):
+    """Run cmd in its own process group. On timeout: TERM the group, then KILL.
+    -> (rc, stdout, the last line of the error output when rc is not 0, else "")."""
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
         out, err = p.communicate(timeout=timeout)
@@ -156,10 +158,17 @@ def run(cmd, timeout):
             for f in (p.stdout, p.stderr):
                 f.close()
         say(f"cut short after {timeout:.0f}s: {' '.join(cmd[:4])}")
-        return 124, ""
-    if p.returncode != 0 and err.strip():
-        say(err.strip().splitlines()[-1])
-    return p.returncode, out
+        return 124, "", ""
+    last = err.strip().splitlines()[-1] if p.returncode != 0 and err.strip() else ""
+    if last:
+        say(last)
+    return p.returncode, out, last
+
+
+def run(cmd, timeout):
+    """run_err without the error line. -> (rc, stdout)."""
+    rc, out, _ = run_err(cmd, timeout)
+    return rc, out
 
 
 class SimctlFailed(SystemExit):
@@ -256,8 +265,10 @@ def slim(udid):
         args += ["--except", ENV("JOB_SIM_SLIM_EXCEPT")]
     if ENV("JOB_SIM_SLIM_KEEP"):
         args += ["--keep", ENV("JOB_SIM_SLIM_KEEP")]
-    rc, _ = run(args, SLIM_TIMEOUT)
-    if rc == 127:  # no simslim (the guard said so): nothing was switched off, so nothing is left to switch back on
+    rc, _, err = run_err(args, SLIM_TIMEOUT)
+    # Only simslim-guard's own message means "not installed": then nothing was switched off, so
+    # nothing is left to switch back on. An exit 127 of simslim itself is a failure like any other.
+    if rc == 127 and err.startswith(NO_SIMSLIM):
         say("the simulator stays stock")
         return
     if rc != 0:

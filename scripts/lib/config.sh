@@ -222,8 +222,8 @@ sat_ram_gb() { # whole GB of RAM, 0 when unknown
 
 # Swap in use, in bytes, from what `sysctl -n vm.swapusage` prints ("total = 2048.00M  used =
 # 512.25M  free = 1535.75M  (encrypted)"). Prints nothing for any other text: the caller
-# then counts the reading as one that cannot be read. health-check and heavy-slot add it to
-# compressed memory: what the kernel has swapped out is compressed memory that no longer fit.
+# then shows it as unknown. health-check and heavy-slot show it, but it does not count:
+# macOS keeps swap long after the pressure has passed.
 sat_swap_used() { # text
   printf '%s\n' "$1" | LC_ALL=C awk '$4 == "used" && $6 ~ /^[0-9]+(\.[0-9]+)?M$/ { sub(/M$/, "", $6); printf "%.0f", $6 * 1048576 }'
 }

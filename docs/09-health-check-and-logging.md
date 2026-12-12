@@ -16,7 +16,7 @@ the top CPU users. It ends with a verdict:
 | Verdict | Exit code | What it means |
 |---|---|---|
 | `OK` | 0 | Start the work. |
-| `WAIT` | 1 | The Mac is busy: wait, or queue the work. The load is above the core count, compressed memory plus swap in use is above a quarter of RAM, or the kernel's memory pressure level is "warning". |
+| `WAIT` | 1 | The Mac is busy: wait, or queue the work. The load is above the core count, compressed memory is above a quarter of RAM, or the kernel's memory pressure level is "warning". Swap in use is shown, but does not count: macOS keeps it long after the pressure has passed. |
 | `STOP` | 2 | The Mac is overloaded (the load is above three times the core count, compressed memory is above half of RAM, or the pressure level is "critical"), or less than 5% of the disk is free (a line of at most 15 GB): fix that first. |
 | `UNKNOWN` | 3 | A reading could not be read: treat it like `STOP`. |
 | `LOW-DISK` | 4 | Less than 15% of the disk is free (a line of at most 50 GB): start, but free space soon, because waiting does not free it. |
@@ -74,8 +74,9 @@ swap reached 6-21 GB.
   or permission dialog may be waiting for an answer
   ([Keep a headless Mac running](12-headless-mac.md)).
 - **The kernel's pressure level comes late.** Read compressed memory
-  (`sysctl vm.compressor_bytes_used`) and swap (`sysctl vm.swapusage`)
-  yourself. health-check does, and counts the level too.
+  (`sysctl vm.compressor_bytes_used`) yourself. health-check does, and counts
+  the level too. Swap in use (`sysctl vm.swapusage`) stays high long after
+  the pressure has passed, so health-check shows it but does not count it.
 - **Logs that grow without end fill the disk too.** The logs that Satellites
   writes itself (`memguard.log`, `load.log`, a cleanup log) move to `.1` at
   1-5 MB.

@@ -24,6 +24,10 @@
 #   - a PROTECTED_SIMS entry that is not one whole UDID (fix the config first);
 #   - a run as root.
 #
+# Exit codes: simslim's own; 64 refused; 127 with the message "simslim-guard:
+# simslim not found" when simslim is not installed (job-sim reads that
+# message: an exit 127 of simslim itself is a failure like any other).
+#
 # Settings (environment, or ~/.config/satellites/config):
 #   SIMSLIM_BIN       path of the simslim binary, absolute or ~/ (default: simslim on PATH)
 #   PROTECTED_SIMS    UDIDs that are never touched, separated by commas or spaces
