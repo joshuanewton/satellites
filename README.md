@@ -4,8 +4,8 @@
 [![Release](https://img.shields.io/badge/release-0.1.0%20alpha-orange)](https://github.com/joshuanewton/satellites/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-A command-line toolkit that keeps a Mac responsive while many Xcode builds,
-test runs and iOS simulators run at the same time.
+An open-source command-line toolkit that keeps a Mac responsive while many
+Xcode builds, test runs and iOS simulators run at the same time.
 
 > **Status: alpha (0.1.0).** The scripts pass their tests on macOS 15 and the
 > newest macOS in CI, with stub commands. One smoke check ran on a real Mac
@@ -269,6 +269,10 @@ you switch it on. Known limits are in the [CHANGELOG](CHANGELOG.md).
   from Time Machine (see [page 08](docs/08-spotlight-and-time-machine.md)).
 
 ## Contributing and security
+
+Satellites is one person's setup, shared so that others can use it and
+improve it. Fixes, numbers from your own Mac, and settings that work on other
+hardware are welcome.
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to help, and how to test.
 - [SECURITY.md](SECURITY.md): report a vulnerability privately through GitHub.

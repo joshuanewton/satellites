@@ -3,7 +3,7 @@
 This file is for an AI coding agent (Claude Code, Codex or another).
 The person asked you to set up Satellites on this Mac. Satellites lets many iOS
 simulators and Xcode builds run at once, without running out of memory or
-disk: a guide, small scripts and this file. Follow the steps in order. Talk to the person in plain, short
+disk space: a guide, small scripts and this file. Follow the steps in order. Talk to the person in plain, short
 sentences.
 
 ## Rules for you
