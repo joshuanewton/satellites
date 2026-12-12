@@ -25,6 +25,8 @@ while [ -L "$sat_here" ]; do
 done
 # shellcheck source=scripts/lib/config.sh
 . "${sat_here%/*}/lib/config.sh" || exit 70
+if sat_wants_help "$@"; then sat_help "$sat_here"; exit 0; fi
+[ $# -eq 0 ] || { echo "load-logger: unknown option $1 (it takes none; see --help)" >&2; exit 64; }
 sat_load_config
 
 LOG=$(sat_path LOAD_LOG_FILE "$HOME/Library/Logs/satellites/load.log") || exit 64

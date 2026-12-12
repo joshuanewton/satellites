@@ -5,6 +5,7 @@
 #
 #   heavy-slot -- command [args...]   wait for a slot, then run the command
 #   heavy-slot --status               show the slots, who holds them, the readings
+#                                     (read-only: it makes no folder and no file)
 #
 # The start rule:
 #   - Slots 1 to HEAVY_MIN are always open.
@@ -26,7 +27,8 @@
 # own umask and environment, plus HEAVY_SLOT_HELD.
 #
 # Exit codes: the command's own; 75 when no slot came within HEAVY_WAIT_MAX;
-# 64 for bad settings; 69 when locks do not work (python3 is missing).
+# 64 for bad options or settings; 69 when locks do not work (python3 is
+# missing); 73 when the lock folder cannot be made.
 #
 # Settings (environment, or ~/.config/satellites/config):
 #   HEAVY_MIN          always-open slots (default: 1 below 32 GB of RAM, else 2)
@@ -43,6 +45,8 @@ while [ -L "$sat_here" ]; do
 done
 # shellcheck source=scripts/lib/config.sh
 . "${sat_here%/*}/lib/config.sh" || exit 70
+# Only as the first argument: what follows may be the command, with its own options.
+case ${1:-} in -h | --help) sat_help "$sat_here"; exit 0 ;; esac
 sat_load_config
 
 ram_gb=$(sat_ram_gb)
@@ -109,12 +113,24 @@ start() { # n command... -> record the start, free the start lock, run the comma
   exec "$@" # the command keeps fd 19, and with it the slot
 }
 
-status() {
-  local n=1 state kind r who
+status() { # read-only. A slot that was never used has no file: it is free, and --status makes none.
+  local n=1 state kind r who rc
   while [ "$n" -le "$MAX" ]; do
-    who=$(holders "$n")
-    if exec 17>>"$DIR/slot$n" && sat_flock 17; then state=free; else state="busy: ${who:-holder not visible}"; fi
-    exec 17>&-
+    state=free
+    if [ -e "$DIR/slot$n" ]; then
+      who=$(holders "$n")
+      rc=69
+      if exec 17<"$DIR/slot$n"; then
+        sat_flock 17
+        rc=$?
+        exec 17<&-
+      fi
+      case $rc in
+        0) ;;
+        75) state="busy: ${who:-holder not visible}" ;;
+        *) state="unknown: the lock cannot be checked (is python3 there?)" ;;
+      esac
+    fi
     kind="always open"
     [ "$n" -le "$MIN" ] || kind="opens only with room"
     echo "slot $n ($kind): $state"
@@ -125,19 +141,19 @@ status() {
 }
 
 case ${1:-} in
-  -h | --help) sat_help "$sat_here"; exit 0 ;;
+  --status)
+    [ $# -eq 1 ] || { echo "heavy-slot: --status takes no more options (see --help)" >&2; exit 64; }
+    status
+    exit 0 ;;
+  --) shift ;;
+  -*) echo "heavy-slot: unknown option $1 (see --help)" >&2; exit 64 ;;
 esac
+[ $# -gt 0 ] || { echo "heavy-slot: give a command after -- (see --help)" >&2; exit 64; }
 (umask 077 && mkdir -p "$DIR") || exit 73
 if ! sat_flock_ok; then
   echo "heavy-slot: cannot take a lock (python3 with fcntl is needed: xcode-select --install)" >&2
   exit 69
 fi
-case ${1:-} in
-  --status) status; exit 0 ;;
-  --) shift ;;
-  -*) echo "heavy-slot: unknown option $1" >&2; exit 64 ;;
-esac
-[ $# -gt 0 ] || { sat_help "$sat_here" >&2; exit 64; }
 # A command that already holds a slot (a nested call) does not wait again. It holds one only
 # while the slot's descriptor (fd 19) is open: a stale HEAVY_SLOT_HELD alone does not count.
 if [ -n "${HEAVY_SLOT_HELD:-}" ]; then

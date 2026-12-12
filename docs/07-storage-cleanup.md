@@ -62,17 +62,20 @@ The checks behind every `would-delete` line:
   symlink is never followed out of the root.
 - **Only Xcode DerivedData.** A build folder must hold an `info.plist` with a
   `WorkspacePath`, or `Build/Intermediates.noindex` (exact letter case), and
-  no source code at its top (`.git`, `Package.swift`, an Xcode project), also
-  when it has the name of one of Xcode's cache folders.
+  no source code at its top (`.git`, `Package.swift`, an Xcode project). A
+  folder that has only the name of one of Xcode's cache folders
+  (`ModuleCache.noindex` and the like) gets a `report` line: a name proves
+  nothing.
 - **Only what holds nothing of yours.** An item that holds a git repository
   (`.git`) anywhere inside, Swift package checkouts
   (`SourcePackages/checkouts`, which can hold local edits), or a symlink that
   resolves outside the item, gets a `report` line instead, and you decide.
   Many build folders of apps with Swift packages hold checkouts, so expect
-  `report` lines for them. The check looks only a few levels deep, so a
-  repository hidden deep inside build output can still get a `would-delete`
-  line (see the known limits in the [CHANGELOG](../CHANGELOG.md#known-limits)).
-  That is one reason a delete goes to the Trash.
+  `report` lines for them. The check reads every folder inside, but it knows
+  a repository only by its `.git` entry, so a bare repository inside build
+  output can still get a `would-delete` line (see the known limits in the
+  [CHANGELOG](../CHANGELOG.md#known-limits)). That is one reason a delete
+  goes to the Trash.
 - **Never an Xcode archive.** Not a folder named `*.xcarchive` or `Archives`,
   and not a folder that holds an `.xcarchive` anywhere inside.
 - **Idle means nothing inside changed**, not only the folder's own date.

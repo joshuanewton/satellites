@@ -8,7 +8,10 @@
 # Format: one KEY=value per line. Quotes, spaces around "=", "export " and a
 # trailing "# comment" are accepted; a value that is only a "# comment" is
 # empty. Lines that start with "#" are comments. Any other line without "="
-# stops the scripts (exit 64): keep each value on one line. The file is read
+# stops the scripts (exit 64): keep each value on one line. So does a key that
+# is not a setting (the names are in capital letters; a typo must not switch a
+# rule off without a word), and text after a closing quote (KEY="a","b" would
+# lose b: put the whole value inside one pair of quotes). The file is read
 # as data. It is never run as a shell script. A path may start with "~/" (your
 # home folder); a relative path stops the scripts.
 #
@@ -29,7 +32,8 @@
 # act only on recorded simulators; the prefix alone is never enough.
 # JOB_SIM_PREFIX=job-sim-
 
-# Path of the simslim binary (third party: github.com/MobAI-App/simslim).
+# Path of the simslim binary (third party: github.com/MobAI-App/simslim),
+# absolute or with "~/". Default: the simslim in PATH.
 # SIMSLIM_BIN=
 
 # Build lock. Default slots: 1 per 20 GB of RAM, from 1 to 4.
@@ -57,10 +61,10 @@
 # CLEANUP_RESULT_ROOTS=
 # CLEANUP_REPOS=
 
-# memguard: a command that gets one argument, the alert text. Use it to send
-# yourself a push message or an email. More process names whose groups are
-# never stopped: they add to the default list (Xcode, Simulator, terminals,
-# tmux, sshd), never replace it.
+# memguard: a command (an absolute path, or with "~/") that gets one argument,
+# the alert text. Use it to send yourself a push message or an email. More
+# process names whose groups are never stopped: they add to the default list
+# (Xcode, Simulator, terminals, tmux, sshd), never replace it.
 # MEMGUARD_ALERT_CMD=
 # MEMGUARD_PROTECT_NAMES=
 

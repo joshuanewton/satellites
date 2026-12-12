@@ -1,13 +1,12 @@
 #!/bin/bash
 # setup: install, check and undo the user-level parts of Satellites.
-# Run it through the dispatcher: `satellites setup`, `satellites status`,
-# `satellites undo`.
+# The `satellites` command runs it, as setup, status and undo:
 #
-#   setup [--dry-run] [--protect UDID[,UDID...]] [--agents LIST | --no-agents]
-#         [--apply-memguard | --observe-memguard] [--build-lock] [--time-machine]
-#   setup --protect-existing [--apply]
-#   setup --status
-#   setup --undo [--apply]
+#   satellites setup [--dry-run] [--protect UDID[,UDID...]] [--agents LIST | --no-agents]
+#                    [--apply-memguard | --observe-memguard] [--build-lock] [--time-machine]
+#   satellites setup --protect-existing [--dry-run | --apply]
+#   satellites status
+#   satellites undo [--dry-run | --apply]
 #
 # setup (every step can run again; it never overwrites a file that it did not
 # make, and it records what it made in the setup-manifest next to the config):
@@ -41,10 +40,16 @@
 #     your shell is zsh, a marked block puts that folder first in PATH in
 #     ~/.zshenv (every zsh, also the ones that agents start), ~/.zprofile (zsh
 #     -l: macOS's /etc/zprofile moves PATH entries of ~/.zshenv behind
-#     /usr/bin) and ~/.zshrc. For bash login shells and other shells, setup
-#     prints the line to add;
+#     /usr/bin) and ~/.zshrc. With ZDOTDIR set, zsh reads these three files
+#     from that folder: the blocks go there, and into ~/.zshenv too, for a zsh
+#     that starts without ZDOTDIR. For bash login shells and other shells,
+#     setup prints the line to add;
 #   - --time-machine: excludes Xcode build output from Time Machine
 #     (DerivedData, DERIVED_DATA_ROOT, XCTestDevices) with `tmutil addexclusion`.
+#     It adds, and records for undo, an exclusion only when tmutil says that
+#     the folder is included now. An exclusion that is there already is yours:
+#     setup keeps it and undo never removes it. If tmutil cannot say, setup
+#     leaves the folder as it is and fails that step.
 #     It refuses a folder that cleanup refuses as a root: your home folder, a
 #     folder above it, a broad folder (Documents, Developer, Library, ...), a
 #     git checkout, or a folder whose direct children are git checkouts.
@@ -54,11 +59,13 @@
 #   active-work gate could never find those) and, only with --apply, adds all
 #   of their UDIDs to PROTECTED_SIMS in the config. Without --apply it changes
 #   nothing.
-# --status is read-only: prerequisites, simulators, config, LaunchAgents, locks,
+# status is read-only: prerequisites, simulators, config, LaunchAgents, locks,
 #   simulators that job-sim left behind.
-# --undo shows what it would remove; --undo --apply removes only what the
+# undo shows what it would remove; undo --apply removes only what the
 #   manifest lists, one file at a time, and only if it is unchanged: the
-#   LaunchAgents, the build lock, the PATH blocks (edited in place; a copy of
+#   LaunchAgents (it stops each job first, also when its file is gone, and
+#   keeps the file and the manifest line while launchctl still lists the
+#   job), the build lock, the PATH blocks (edited in place; a copy of
 #   the old file is kept under a new name), the Time Machine exclusions and the
 #   .satellites-root files (only while they hold the text that Satellites wrote).
 #   Then it removes, with rmdir, the folders that setup made, only when they
@@ -67,7 +74,8 @@
 #   never deletes a folder with what is in it. It keeps your config, logs and
 #   build folders.
 #
-# Exit codes: 0 done; 1 a step failed; 64 bad options or an unsafe path.
+# Exit codes: 0 done; 1 a step failed; 64 bad options (also options that
+# exclude each other) or an unsafe path.
 
 sat_here=$0
 while [ -L "$sat_here" ]; do
@@ -76,6 +84,13 @@ while [ -L "$sat_here" ]; do
 done
 # shellcheck source=scripts/lib/config.sh
 . "${sat_here%/*}/lib/config.sh" || exit 70
+if sat_wants_help "$@"; then sat_help "$sat_here"; exit 0; fi
+# The command that the person ran: its name starts every message.
+case ${1:-} in
+  --status) SAT_ME="satellites status" ;;
+  --undo) SAT_ME="satellites undo" ;;
+  *) SAT_ME="satellites setup" ;;
+esac
 
 SCRIPTS=$(cd "${sat_here%/*}" && pwd -P)
 ROOT=${SATELLITES_ROOT:-${SCRIPTS%/scripts}}
@@ -101,16 +116,24 @@ TAB=$(printf '\t')
 
 say() { echo "$*"; }
 fail=0
-die() { echo "satellites setup: $*" >&2; exit 64; }
+die() { echo "$SAT_ME: $*" >&2; exit 64; }
 step() { # status text: "done", "kept", "would", "skip", "change", "FAILED"
   printf '%-7s %s\n' "$1" "$2"
   [ "$1" != FAILED ] || fail=1
 }
 
 [ "$UID_NOW" -ne 0 ] || die "never run this as root"
-case "$HOME$SCRIPTS$SAT_CONFIG$SAT_STATE" in
-  *[\#\&\\\|\<\>\"\']* | *"$TAB"*) die "your home folder, the install path or a Satellites path holds a character that setup does not accept (# & \\ | < > \" ' or a tab)" ;;
-esac
+# setup writes these paths into a plist, a small script, the manifest and sed commands. A
+# character that one of those would read as code, or as the end of a field, is refused.
+unsafe_path() { # path -> 0 when it holds such a character
+  case $1 in
+    *[\#\&\\\|\<\>\"\'\$\`]* | *"$TAB"* | *"
+"*) return 0 ;;
+  esac
+  return 1
+}
+! unsafe_path "$HOME$SCRIPTS$SAT_CONFIG$SAT_STATE${ZDOTDIR:-}" ||
+  die "your home folder, the install path, ZDOTDIR or a Satellites path holds a character that setup does not accept (# & \\ | < > \" ' \$ \`, a tab or a line break)"
 case $SAT_CONFIG in /*) ;; *) die "SATELLITES_CONFIG must be an absolute path" ;; esac
 case $SAT_STATE in /*) ;; *) die "SATELLITES_STATE_DIR must be an absolute path" ;; esac
 
@@ -163,8 +186,12 @@ prereqs() {
   fi
   if python_ok; then say "python3:      $(python3 --version 2>&1)"; else say "python3:      NOT FOUND or older than 3.9 (xcode-select --install)"; fi
   if sat_flock_ok; then say "locks:        yes (heavy-slot and the build lock can work)"; else say "locks:        NO (python3 with fcntl is needed for heavy-slot and the build lock)"; fi
-  x=${SIMSLIM_BIN:-$(command -v simslim)}
-  if [ -n "$x" ] && [ -x "$x" ]; then say "simslim:      $x"; else say "simslim:      not installed (optional, for slim simulators: brew install mobai-app/tap/simslim)"; fi
+  if [ -n "${SIMSLIM_BIN:-}" ] && ! x=$(sat_path SIMSLIM_BIN "" 2>/dev/null); then
+    say "simslim:      SIMSLIM_BIN is not an absolute path; simslim-guard refuses it (fix it in the config)"
+  else
+    [ -n "${SIMSLIM_BIN:-}" ] || x=$(command -v simslim)
+    if [ -n "$x" ] && [ -x "$x" ]; then say "simslim:      $x"; else say "simslim:      not installed (optional, for slim simulators: brew install mobai-app/tap/simslim)"; fi
+  fi
 }
 
 simulators() {
@@ -207,6 +234,7 @@ mode_words() { # agent mode
 
 status() {
   local a f loaded code
+  [ $# -eq 0 ] || die "unknown option $1 (status takes none; see --help)"
   sat_load_config
   say "Satellites $VERSION in $ROOT"
   prereqs
@@ -373,14 +401,19 @@ install_agent() { # name mode
   done
 }
 
+# The "xcodebuild" that comes first in PATH. Its two paths stand in single quotes, and no path
+# with a quote in it gets here (unsafe_path): the shell never reads a path as code.
+# SATELLITES_XCODEBUILD_SHIM tells the build lock that it was called as xcodebuild.
 install_shim() {
   make_dir "$SHIM_DIR" || return 1
+  # shellcheck disable=SC2016 # the variables are for the script that this writes
   {
     echo '#!/bin/bash'
     echo "$SHIM_MARK (installed by satellites setup; remove with satellites undo)"
     echo "lock='$SCRIPTS/xcodebuild-lock'"
-    echo '[ -x "$lock" ] && exec "$lock" "$@"'
-    echo "echo \"xcodebuild: the Satellites build lock is missing (\$lock); running /usr/bin/xcodebuild without it. Remove $SHIM, or run satellites undo.\" >&2"
+    echo "self='$SHIM'"
+    echo '[ -x "$lock" ] && SATELLITES_XCODEBUILD_SHIM=1 exec "$lock" "$@"'
+    echo 'echo "xcodebuild: the Satellites build lock is missing ($lock); running /usr/bin/xcodebuild without it. Remove $self, or run satellites undo." >&2'
     echo 'exec /usr/bin/xcodebuild "$@"'
   } >"$SHIM.tmp.$$" && chmod 755 "$SHIM.tmp.$$" && mv -f "$SHIM.tmp.$$" "$SHIM" &&
     manifest_set shim "$(hash_of "$SHIM")" "$SHIM"
@@ -439,15 +472,18 @@ sys.exit(0 if why else 1)' "$SCRIPTS/lib" "$1"
 }
 
 setup() {
-  local protect_list="" agents="" agents_given=0 mg_flag="" build_lock=0 tm=0 a mode cur u name why derived f
+  local protect_list="" agents="" agents_given=0 mg_flag="" build_lock=0 tm=0 a mode cur u name why derived f zdot state
   while [ $# -gt 0 ]; do
     case $1 in
       --dry-run) DRY=1; shift ;;
       --protect) [ $# -ge 2 ] || die "--protect needs UDIDs"; protect_list="$protect_list,$2"; shift 2 ;;
       --agents) [ $# -ge 2 ] || die "--agents needs a list"; agents=$(printf '%s' "$2" | tr ',' ' '); agents_given=1; shift 2 ;;
       --no-agents) agents=""; agents_given=1; shift ;;
-      --apply-memguard) mg_flag=apply; shift ;;
-      --observe-memguard) mg_flag=dry-run; shift ;;
+      --apply-memguard | --observe-memguard)
+        a=apply
+        [ "$1" = --apply-memguard ] || a=dry-run
+        [ -z "$mg_flag" ] || [ "$mg_flag" = "$a" ] || die "--apply-memguard and --observe-memguard exclude each other"
+        mg_flag=$a; shift ;;
       --apply-cleanup | --dry-run-cleanup)
         die "$1 is gone: in 0.1.0 dev-cleanup only reports, when you run it (satellites cleanup), and has no LaunchAgent. Automatic cleanup comes in a later version" ;;
       --build-lock) build_lock=1; shift ;;
@@ -483,6 +519,10 @@ setup() {
   sat_load_config
   sat_protected_sims || die "fix PROTECTED_SIMS in $SAT_CONFIG first"
   derived=$(sat_path DERIVED_DATA_ROOT "$HOME/.derived") || exit 64
+  ! unsafe_path "$derived" || die "DERIVED_DATA_ROOT holds a character that setup does not accept (# & \\ | < > \" ' \$ \`, a tab or a line break)"
+  if [ "$build_lock" -eq 1 ]; then
+    case ${ZDOTDIR:-/} in /*) ;; *) die "ZDOTDIR must be an absolute path, not '$ZDOTDIR'" ;; esac
+  fi
   # A symlink there, also one to nothing, is not setup's: it is never replaced.
   if [ "$build_lock" -eq 1 ] && { [ -e "$SHIM" ] || [ -L "$SHIM" ]; } && ! why=$(ours shim "$SHIM"); then
     die "$SHIM exists and $why; move it away first"
@@ -546,7 +586,12 @@ setup() {
   if [ "$build_lock" -eq 1 ]; then
     run_step "build lock $SHIM" install_shim
     if [ "${SHELL##*/}" = zsh ]; then
-      for f in "$HOME/.zshenv" "${ZDOTDIR:-$HOME}/.zprofile" "${ZDOTDIR:-$HOME}/.zshrc"; do
+      # zsh reads .zshenv, .zprofile and .zshrc from ZDOTDIR when that is set, else from the home
+      # folder. A zsh that starts without ZDOTDIR (many set it in ~/.zshenv) still reads ~/.zshenv.
+      zdot=${ZDOTDIR:-$HOME}
+      set -- "$zdot/.zshenv" "$zdot/.zprofile" "$zdot/.zshrc"
+      [ "$zdot" -ef "$HOME" ] || set -- "$HOME/.zshenv" "$@"
+      for f in "$@"; do
         case $(block_state "$f") in
           ok) step kept "PATH block in $f" ;;
           broken) step FAILED "PATH block in $f: only one of its marker lines is there; fix it by hand" ;;
@@ -565,7 +610,15 @@ setup() {
         step FAILED "Time Machine: $p is not excluded: $why (set DERIVED_DATA_ROOT to a folder for build output only)"
         continue
       fi
-      if "$TMUTIL" isexcluded "$p" 2>/dev/null | grep -q '\[Excluded\]'; then step kept "Time Machine already skips $p"; continue; fi
+      if [ ! -d "$p" ]; then step would "Time Machine skips $p, once setup has made it"; continue; fi # a dry run only
+      # Only a plain "[Included]" makes the exclusion setup's own. An unknown state stays as it is:
+      # undo must never remove an exclusion that was there before.
+      state=$("$TMUTIL" isexcluded "$p" 2>/dev/null) || state=""
+      case $state in
+        *'[Excluded]'*) step kept "Time Machine already skips $p"; continue ;;
+        *'[Included]'*) ;;
+        *) step FAILED "Time Machine: cannot tell whether $p is excluded (tmutil isexcluded gave no answer); it is left as it is"; continue ;;
+      esac
       run_step "Time Machine skips $p" tm_exclude "$p"
     done
   fi
@@ -577,12 +630,31 @@ setup() {
 
 # ---------------------------------------------------------------- undo
 
+# Stops the job that setup loaded under this label, and looks until launchctl no longer lists it
+# (launchd may need a moment after a bootout). -> 1 when it is still listed.
+agent_unloaded() { # label
+  local n=1
+  "$LAUNCHCTL" bootout "gui/$UID_NOW/$1" >/dev/null 2>&1
+  while "$LAUNCHCTL" print "gui/$UID_NOW/$1" >/dev/null 2>&1; do
+    [ "$n" -lt 7 ] || return 1
+    n=$((n + 1))
+    sleep 0.5
+  done
+}
+
 undo_file() { # kind file label -> stops (agents) and removes a file that setup made and that is unchanged
   local why
-  if [ ! -e "$2" ]; then manifest_del "$1" "$2"; return 0; fi
-  why=$(ours "$1" "$2") || { echo "  kept $2: $why" >&2; return 1; }
-  [ -z "$3" ] || "$LAUNCHCTL" bootout "gui/$UID_NOW/$3" >/dev/null 2>&1
-  rm -f "$2" && manifest_del "$1" "$2"
+  if [ -e "$2" ]; then
+    why=$(ours "$1" "$2") || { echo "  kept $2: $why" >&2; return 1; }
+  fi
+  # The manifest says that setup loaded a job under this label; it can run also when its file is
+  # gone. The file and the manifest line go only when the job is proven unloaded.
+  if [ -n "$3" ] && ! agent_unloaded "$3"; then
+    echo "  kept $2 and its line in the manifest: launchctl still lists $3. Run undo again, or stop the job first: launchctl bootout gui/$UID_NOW/$3" >&2
+    return 1
+  fi
+  [ ! -e "$2" ] || rm -f "$2" || return 1
+  manifest_del "$1" "$2"
 }
 
 undo_tm() { "$TMUTIL" removeexclusion "$1" && manifest_del tm "$1"; }
@@ -617,13 +689,15 @@ undo_dir() { # folder
 }
 
 undo() {
-  local apply=0 f label why
-  case ${1:-} in
-    '') ;;
-    --apply) apply=1 ;;
-    --dry-run) ;;
-    *) die "unknown option $1" ;;
-  esac
+  local apply=0 asked_dry_run=0 f label why a
+  for a in "$@"; do
+    case $a in
+      --apply) apply=1 ;;
+      --dry-run) asked_dry_run=1 ;;
+      *) die "unknown option $a (undo takes --apply or --dry-run; see --help)" ;;
+    esac
+  done
+  [ "$apply" -eq 0 ] || [ "$asked_dry_run" -eq 0 ] || die "--apply and --dry-run exclude each other"
   [ "$apply" -eq 1 ] || DRY=1
   say "Satellites undo$([ "$apply" -eq 1 ] || echo ' (dry run: nothing changes; run satellites undo --apply)')"
   [ -f "$MANIFEST" ] || say "Nothing recorded in $MANIFEST: setup made nothing here, or undo already ran."
@@ -704,9 +778,8 @@ for runtime, devs in sorted(data.items()):
 }
 
 case ${1:-} in
-  --status) status ;;
+  --status) shift; status "$@" ;;
   --protect-existing) shift; protect_existing "$@" ;;
   --undo) shift; undo "$@" ;;
-  -h | --help) sat_help "$sat_here"; exit 0 ;;
   *) setup "$@" ;;
 esac

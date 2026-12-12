@@ -34,7 +34,19 @@ import sys
 import time
 
 UUID_RE = re.compile(r"^[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}$")
-KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+# Every setting that may stand in the config file. config.sh holds the same list (SAT_KEYS).
+KEYS = frozenset("""
+    PROTECTED_SIMS JOB_SIM_PREFIX JOB_SIM_RUNTIME JOB_SIM_DEVICE_TYPE JOB_SIM_TIMEOUT JOB_SIM_TIME_LIMIT
+    JOB_SIM_GRACE JOB_SIM_SLIM JOB_SIM_SLIM_EXCEPT JOB_SIM_SLIM_KEEP JOB_SIM_SLIM_TIMEOUT SIMSLIM_BIN BUILD_LOCK
+    BUILD_LOCK_SLOTS BUILD_LOCK_WAIT_MAX BUILD_LOCK_DIR TEST_WORKERS_MAX XCODEBUILD_REAL HEAVY_MIN HEAVY_MAX HEAVY_GAP
+    HEAVY_MEM_DIVISOR HEAVY_WAIT_MAX HEAVY_DIR DERIVED_DATA_ROOT CLEANUP_DERIVED_ROOTS CLEANUP_RESULT_ROOTS CLEANUP_REPOS
+    CLEANUP_DERIVED_IDLE_HOURS CLEANUP_SHARED_DERIVED_IDLE_HOURS CLEANUP_RESULTS_IDLE_DAYS CLEANUP_CLONE_IDLE_HOURS
+    CLEANUP_SIM_IDLE_DAYS CLEANUP_WORKTREE_IDLE_DAYS CLEANUP_BUDGET_SECS MEMGUARD_LIMIT_MB MEMGUARD_GROUP_MIN_MB
+    MEMGUARD_COMP_MB MEMGUARD_INTERVAL MEMGUARD_COOLDOWN MEMGUARD_PROTECT_NAMES MEMGUARD_ALERT_CMD MEMGUARD_OFF_FILE
+    MEMGUARD_LOG HEALTH_WAIT_LOAD HEALTH_STOP_LOAD HEALTH_LOW_FREE_GB HEALTH_STOP_FREE_GB LOAD_LOG_THRESHOLD LOAD_LOG_FILE
+    ACTIVE_WORK_PROCESSES ACTIVE_WORK_BLOCK_ON_BOOTED TEST_CHANGE_WORKSPACE TEST_CHANGE_PROJECT TEST_CHANGE_SCHEME
+    TEST_CHANGE_FAST_PLAN TEST_CHANGE_FULL_PLAN TEST_CHANGE_TARGET TEST_CHANGE_BUILD_TIMEOUT TEST_CHANGE_TEST_TIMEOUT
+""".split())
 HOME = os.path.expanduser("~")
 
 
@@ -51,27 +63,48 @@ JOB_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}(\.[A-Za-z0-9_-]{1,40}){0,15}$")
 DEVICES = os.path.join(HOME, "Library", "Developer", "CoreSimulator", "Devices")
 CLONES = os.path.join(HOME, "Library", "Developer", "XCTestDevices")
 HEAVY_SLOT_FD = 19
+# The name that this script's messages start with. A script that runs under another command name
+# (dev-cleanup is `satellites cleanup`) sets it after the import.
+ME = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] not in ("", "-", "-c") else "satellites"
 
 
 def bad_setting(msg):
-    print(f"{os.path.basename(sys.argv[0])}: {msg}. Nothing was done.", file=sys.stderr)
+    print(f"{ME}: {msg}. Nothing was done.", file=sys.stderr)
     raise SystemExit(64)
 
 
-def parse_value(value, whole=""):
+def check_paths():
+    """The config file and the state folder must be absolute paths: a relative one would follow the
+    current folder, and with it the protected simulators and the records. Exit 64 otherwise."""
+    for key, value in (("SATELLITES_CONFIG", CONFIG), ("SATELLITES_STATE_DIR", STATE)):
+        if not os.path.isabs(value):
+            bad_setting(f"{key} must be an absolute path (or start with ~/), not '{value}'")
+
+
+def wants_help(argv):
+    """True when the options hold -h or --help. What follows "--" belongs to a command, not to the script."""
+    for a in argv:
+        if a == "--":
+            return False
+        if a in ("-h", "--help"):
+            return True
+    return False
+
+
+def parse_value(value, key):
     """One config value: surrounding spaces, quotes and a trailing ' # comment' removed; "~/" expanded.
     An unquoted value that is only a comment is empty. Raises ValueError for a quote that is not closed,
-    and (with whole, the key's name) for text after the closing quote that is not a ' # comment': that
-    text would be lost without a word."""
+    and for text after the closing quote that is not a ' # comment': that text would be lost without a
+    word (key: the setting's name, for the message)."""
     value = value.strip()
     if value[:1] in ("'", '"'):
         end = value.find(value[0], 1)
         if end < 0:
             raise ValueError("a quote is not closed (keep each value on one line)")
         rest = value[end + 1:]
-        if whole and rest and not re.match(r"\s+#", rest):
-            raise ValueError(f"{whole} has text after its closing quote ({rest[:40]}), which would be lost; "
-                             "put the whole list inside one pair of quotes, or use no quotes")
+        if rest and not re.match(r"\s+#", rest):
+            raise ValueError(f"{key} has text after its closing quote ({rest[:40]}), which would be lost; "
+                             "put the whole value inside one pair of quotes, or use no quotes")
         return tilde(value[1:end])
     if value.startswith("#"):
         return ""
@@ -98,8 +131,9 @@ def broken_link(path):
 def read_config():
     """[(key, value)] of the config file; [] when there is none. Raises ValueError when the file
     exists but cannot be read, when it (or a folder above it) is a symlink that points to nothing
-    (that config may hold protections: keep everything), or when it holds a line that is not
-    KEY=value (a list pasted over several lines must not lose its other lines without a word)."""
+    (that config may hold protections: keep everything), when it holds a line that is not
+    KEY=value (a list pasted over several lines must not lose its other lines without a word), or
+    when a key is not a setting (KEYS): a typo, or small letters, must not switch a rule off."""
     try:
         with open(CONFIG, encoding="utf-8") as f:
             text = f.read()
@@ -123,11 +157,12 @@ def read_config():
         if not sep:
             raise ValueError(f"line {n} of {CONFIG} is not KEY=value (keep each value on one line)")
         key = key.strip()
-        if not KEY_RE.match(key):
-            continue
+        if key not in KEYS:
+            raise ValueError(f"line {n} of {CONFIG}: '{key}' is not a Satellites setting (the settings are in "
+                             "scripts/config.example and in each script's --help; they are in capital letters)")
         try:
-            # A protection must never be dropped: PROTECTED_SIMS="A","B" stops, it never means only A.
-            pairs.append((key, parse_value(value, whole=key if key == "PROTECTED_SIMS" else "")))
+            # Nothing of a value may be dropped: PROTECTED_SIMS="A","B" stops, it never means only A.
+            pairs.append((key, parse_value(value, key)))
         except ValueError as e:
             raise ValueError(f"line {n} of {CONFIG}: {e}")
     return pairs
@@ -137,8 +172,10 @@ def load_config():
     """Put KEY=value lines of the config file into os.environ. The environment wins,
     except for PROTECTED_SIMS: the lists from both places are joined, so an empty
     variable can never switch the protection off. A file that exists but cannot be
-    read, or a bad line, stops the script (exit 64)."""
+    read, a bad line, or a config or state path that is not absolute stops the script
+    (exit 64)."""
     global _config_seen
+    check_paths()
     try:
         pairs = read_config()
     except ValueError as e:
@@ -226,16 +263,25 @@ def number(key, default, minimum=0.0, integer=False, allow_zero=False):
 
 def refuse_root():
     if os.geteuid() == 0:
-        print(f"{os.path.basename(sys.argv[0])}: never run this as root", file=sys.stderr)
+        print(f"{ME}: never run this as root", file=sys.stderr)
         raise SystemExit(64)
+
+
+def install_root():
+    """The folder that holds bin/ and scripts/ of this install: SATELLITES_ROOT, or the folder
+    above this file's scripts folder. A Homebrew install is named by its stable opt path, never by
+    the versioned Cellar path (setup does the same for the LaunchAgents)."""
+    root = os.environ.get("SATELLITES_ROOT") or \
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    m = re.match(r"^(.*)/Cellar/satellites/[^/]+/libexec$", root)
+    return f"{m.group(1)}/opt/satellites/libexec" if m else root
 
 
 def satellites_command():
     """The absolute path of the `satellites` command of this install (bin/satellites next to the
     scripts folder), for the commands that Satellites prints: they work from a clone that is not
-    in PATH. "satellites" when there is no such file."""
-    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-    cmd = os.path.join(root, "bin", "satellites")
+    in PATH, and after `brew upgrade`. "satellites" when there is no such file."""
+    cmd = os.path.join(install_root(), "bin", "satellites")
     return cmd if os.path.isfile(cmd) and os.access(cmd, os.X_OK) else "satellites"
 
 
@@ -450,28 +496,40 @@ def inner_grace(grace):
     return grace
 
 
+def groups_ready():
+    """Make the folder of the group records, and write and remove one file there: the proof that
+    a record can be written now. Raises OSError otherwise. A wrapper calls this before it starts
+    its command: a command whose process group cannot be recorded must not run at all."""
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    os.makedirs(GROUPS_DIR, mode=0o700, exist_ok=True)
+    probe = os.path.join(GROUPS_DIR, f".probe.{os.getpid()}")
+    with open(probe, "w", encoding="utf-8"):
+        pass
+    os.remove(probe)
+
+
 def register_group(pgid, label, job):
     """Record that a Satellites wrapper started this process group for this job: the start
     time of its leader (the process whose pid is the group id), the boot time, and the
     wrapper itself (its pid and start time). The wrapper must not reap the leader before it
     removes this record (unregister_group): while the record and the wrapper are there, the
-    leader's pid, and so the group id, cannot belong to anyone else. -> True when recorded."""
+    leader's pid, and so the group id, cannot belong to anyone else. -> True when recorded;
+    False when the leader has ended already (nothing is left to record). Raises OSError when
+    the record cannot be written: the caller must stop the group then, because no outer
+    wrapper and no memory guard could count or stop it."""
     p = proc_info(pgid)
     me = proc_info(os.getpid())
     if p is None:
         return False
     owner = f"{me.pid}:{me.start[0]}.{me.start[1]}" if me else "-"
-    try:
-        os.makedirs(STATE, mode=0o700, exist_ok=True)
-        os.makedirs(GROUPS_DIR, mode=0o700, exist_ok=True)
-        tmp = os.path.join(GROUPS_DIR, f".{pgid}.{os.getpid()}")
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(f"{p.start[0]} {p.start[1]} {boot_time() or '?'} {job} {owner} "
-                    f"{re.sub(r'[^A-Za-z0-9._ -]', '_', label)[:80]}\n")
-        os.replace(tmp, os.path.join(GROUPS_DIR, str(pgid)))
-        return True
-    except OSError:
-        return False
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    os.makedirs(GROUPS_DIR, mode=0o700, exist_ok=True)
+    tmp = os.path.join(GROUPS_DIR, f".{pgid}.{os.getpid()}")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(f"{p.start[0]} {p.start[1]} {boot_time() or '?'} {job} {owner} "
+                f"{re.sub(r'[^A-Za-z0-9._ -]', '_', label)[:80]}\n")
+    os.replace(tmp, os.path.join(GROUPS_DIR, str(pgid)))
+    return True
 
 
 def unregister_group(pgid):
@@ -567,10 +625,12 @@ def _prune(pgid, ident):
         pass
 
 
-def _classify(procs):
+def group_proofs(procs):
     """({pgid: (job, label, record)} proven, {pgid: (job, label, why)} unproven) for the registered
-    groups that have live members. `record` is the record's text: a group stays the same group only
-    while its record is the same. Raises OSError when the records cannot be read."""
+    groups that have live members (see group_records for what proves a group). `record` is the
+    record's text: a group stays the same group only while its record is the same. A caller that
+    signals a group reads this again right before the signal, and compares the record. Raises
+    OSError when the records cannot be read."""
     by_pid = {p.pid: p for p in procs}
     members = {p.pgid for p in procs if not p.zombie}
     boot = boot_time()
@@ -614,7 +674,7 @@ def group_records(procs):
     that is not a record in Satellites' own format is skipped and never
     removed. Raises OSError when the records cannot be read (unknown, not "none").
     """
-    proven, unproven = _classify(procs)
+    proven, unproven = group_proofs(procs)
     return {g: rec[:2] for g, rec in proven.items()}, unproven
 
 
@@ -690,7 +750,7 @@ def end_groups(pgids, grace, child=None):
 
     def proofs():
         try:
-            return {g: rec[2] for g, rec in _classify(processes(os.getuid()))[0].items()}
+            return {g: rec[2] for g, rec in group_proofs(processes(os.getuid()))[0].items()}
         except OSError:
             return {}  # without a process list, only the caller's own child is proven
 
@@ -706,8 +766,7 @@ def end_groups(pgids, grace, child=None):
         for g in left:
             if g not in same:
                 lost.append(g)
-                me = os.path.basename(sys.argv[0]) if sys.argv[0] not in ("", "-", "-c") else "satellites"
-                print(f"{me}: process group {g} is no longer proven to be the one that was started (its leader "
+                print(f"{ME}: process group {g} is no longer proven to be the one that was started (its leader "
                       "was reaped, or its record changed); it was not signalled", file=sys.stderr)
         left = same
         for g in left:
@@ -726,8 +785,8 @@ def end_groups(pgids, grace, child=None):
 #
 # One file per simulator in SIMS_DIR, named by its UDID: key=value lines
 # (udid, name, created, job, owner_pid, owner_start). owner_* is the job-sim
-# process that runs a job on it ("" for `job-sim create`). Only recorded
-# simulators may be slimmed by simslim-guard or deleted by job-sim.
+# process that runs the job on it. Only recorded simulators may be slimmed by
+# simslim-guard or deleted by job-sim.
 
 def write_sim_record(udid, name, job="", owner=None):
     os.makedirs(STATE, mode=0o700, exist_ok=True)
@@ -994,11 +1053,14 @@ class InUse:
         return bool(udid) and udid.lower() in self.commands
 
 
-def quiet_since(path, seconds, max_depth=99, tick=None, inspect=None):
+def quiet_since(path, seconds, max_depth=None, tick=None, inspect=None):
     """(why, last_change) for one item. why is None when nothing inside changed for `seconds`
     and nothing inside is on another disk; else the first reason found. Never follows a
     symlink. tick() runs every 200 folders (a time budget may raise there). inspect(folder,
-    name, lstat) may return a reason for one entry. last_change: the newest change seen."""
+    name, lstat) may return a reason for one entry. last_change: the newest change seen.
+    Without max_depth every folder inside is read: only that proves an item idle. With
+    max_depth, folders below that depth are not read: a quick look for a report line, never
+    a reason to delete (what was not read may have changed)."""
     cutoff = time.time() - seconds
     top = os.lstat(path)
     last = top.st_mtime
@@ -1030,5 +1092,5 @@ def quiet_since(path, seconds, max_depth=99, tick=None, inspect=None):
                 return "holds another disk", last
             if name in dirs and stat.S_ISDIR(st.st_mode):
                 keep.append(name)
-        dirs[:] = keep if root.count(os.sep) - base < max_depth else []
+        dirs[:] = keep if max_depth is None or root.count(os.sep) - base < max_depth else []
     return None, last

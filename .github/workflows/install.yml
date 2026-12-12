@@ -36,11 +36,10 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
-      - name: Check out (the pull request's commit, or main)
+      - name: Check out
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Put the clone on PATH, as the README says
         run: echo "$GITHUB_WORKSPACE/bin" >> "$GITHUB_PATH"
       - name: Read-only commands

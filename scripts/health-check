@@ -1,9 +1,9 @@
 #!/bin/bash
 # health-check: a read-only health report. Run it before heavy work.
-# It changes nothing.
+# It changes nothing. `satellites health` runs it.
 #
-#   health-check        full report, then a verdict
-#   health-check -q     verdict line only
+#   satellites health        full report, then a verdict
+#   satellites health -q     verdict line only
 #
 # Verdict and exit code:
 #   0 OK        start heavy work
@@ -12,6 +12,7 @@
 #   3 UNKNOWN   a required reading could not be read; treat it like STOP
 #   4 LOW-DISK  heavy work may start, but free disk space soon: waiting does
 #               not free disk (satellites cleanup shows what can go)
+#   64          an unknown option, or a bad setting
 #
 # Settings (environment, or ~/.config/satellites/config). A bad value: exit 64.
 #   HEALTH_WAIT_LOAD      1-minute load for WAIT (default: number of CPU cores)
@@ -31,15 +32,16 @@ while [ -L "$sat_here" ]; do
 done
 # shellcheck source=scripts/lib/config.sh
 . "${sat_here%/*}/lib/config.sh" || exit 70
-sat_load_config
-
+SAT_ME="satellites health"
+if sat_wants_help "$@"; then sat_help "$sat_here"; exit 0; fi
 quiet=0
 case ${1:-} in
   '') ;;
   -q) quiet=1 ;;
-  -h | --help) sat_help "$sat_here"; exit 0 ;;
-  *) echo "health-check: unknown option $1" >&2; exit 64 ;;
+  *) echo "$SAT_ME: unknown option $1 (see --help)" >&2; exit 64 ;;
 esac
+[ $# -le 1 ] || { echo "$SAT_ME: unknown option $2 (see --help)" >&2; exit 64; }
+sat_load_config
 say() { [ "$quiet" -eq 1 ] || echo "$@"; }
 gb() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1073741824 }'; }
 isdec() { case $1 in '' | *[!0-9.]* | *.*.*) return 1 ;; esac; }
@@ -74,9 +76,21 @@ say "== memory: $(gb "$ram") GB RAM; compressed $(gb "$comp") GB (WAIT above $(g
 say "== disk: $free_gb GB free of $total_gb GB. LOW-DISK below $low_free, STOP below $stop_free"
 sims=$(ps -Ao comm= | grep -c '[l]aunchd_sim')
 say "== booted simulators: $sims"
-builds=$(ps -U "$(id -u)" -o pid=,etime=,args= | awk '{ n = split($3, p, "/") } p[n] == "xcodebuild" && / (build|build-for-testing|test|test-without-building|archive|analyze)( |$)/')
+# Builds and test runs: every xcodebuild of this user, by the name of its program (its path may
+# hold spaces), with or without an action word (the default action is build). A call that only
+# asks for information (-list, -version, ...) is not a build.
+builds=""
+while read -r pid etime program; do
+  [ "${program##*/}" = xcodebuild ] || continue
+  args=$(ps -o args= -p "$pid" 2>/dev/null) || continue
+  set -f
+  # shellcheck disable=SC2086 # split into words on purpose; globbing is off
+  if ! sat_xcodebuild_asks $args; then builds="$builds$pid $etime $args
+"; fi
+  set +f
+done < <(ps -U "$(id -u)" -o pid=,etime=,comm=)
 say "== builds and test runs: $(printf '%s' "$builds" | grep -c .)"
-[ -z "$builds" ] || say "$(printf '%s\n' "$builds" | cut -c1-160)"
+[ -z "$builds" ] || say "$(printf '%s' "$builds" | cut -c1-160)"
 lockdir=$(sat_path BUILD_LOCK_DIR "$SAT_STATE/build-lock") || exit 64
 for f in "$lockdir"/slot*.info; do
   [ -f "$f" ] && [ -f "${f%.info}" ] || continue

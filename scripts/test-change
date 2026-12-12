@@ -17,7 +17,10 @@
 # you support (job-sim with JOB_SIM_RUNTIME=oldest gives you the second one).
 #
 # Options (or the environment variables in brackets):
-#   --sim UDID           simulator to test on; never a protected one (required)
+#   --sim UDID           simulator to test on; never a protected one (required).
+#                        PROTECTED_SIMS is read again before the build and before
+#                        every test run: a simulator that became protected is not
+#                        used again, and test-change stops.
 #   --workspace PATH     or --project PATH [TEST_CHANGE_WORKSPACE / TEST_CHANGE_PROJECT]
 #   --scheme NAME        [TEST_CHANGE_SCHEME] (required)
 #   --fast-plan NAME     [TEST_CHANGE_FAST_PLAN, default: <scheme>Fast]
@@ -26,7 +29,9 @@
 #   --derived-data DIR   build folder, reused between runs [default:
 #                        $DERIVED_DATA_ROOT/<folder name>-<hash of the full path>,
 #                        DERIVED_DATA_ROOT=~/.derived]
-#   --workers N          parallel test runners, 1-4 (default 2)
+#   --workers N          parallel test runners, 1-4. Default, and the most:
+#                        TEST_WORKERS_MAX, or 1 below 32 GB of RAM, else 2 (the
+#                        limit of the build lock). A higher N is lowered to it.
 #   --no-build           reuse the last build-for-testing in the build folder
 # Time limits: TEST_CHANGE_BUILD_TIMEOUT for the build, TEST_CHANGE_TEST_TIMEOUT
 # for each test run (seconds, default 3600 each). At a limit the run fails.
@@ -40,6 +45,11 @@
 # ends. test-change never deletes results: it prints how much space the older
 # run folders use. Delete the ones you no longer need by hand
 # (`satellites cleanup` lists the complete, idle ones).
+#
+# Exit codes: 0 every run passed; 1 the build or a run failed, or the fast plan
+# is out of date; 64 bad options or settings, or a protected simulator (also
+# one that became protected, or a config that cannot be read again, during
+# the run).
 set -o pipefail
 
 sat_here=$0
@@ -49,12 +59,14 @@ while [ -L "$sat_here" ]; do
 done
 # shellcheck source=scripts/lib/config.sh
 . "${sat_here%/*}/lib/config.sh" || exit 70
+if sat_wants_help "$@"; then sat_help "$sat_here"; exit 0; fi
 sat_load_config
 sat_protected_sims || exit 64
+MAX_WORKERS=$(sat_test_workers) || exit 64
 
-usage() { sat_help "$sat_here" >&2; exit 2; }
-need() { [ "$2" -ge 2 ] || { echo "test-change: $1 needs a value" >&2; exit 2; }; }
-SIM="" WORKERS=2 BUILD=1 CLASSES=()
+bad_usage() { echo "test-change: $* (see: test-change --help)" >&2; exit 64; }
+need() { [ "$2" -ge 2 ] || bad_usage "$1 needs a value"; }
+SIM="" WORKERS="" BUILD=1 CLASSES=()
 CONTAINER=() SCHEME=${TEST_CHANGE_SCHEME:-}
 [ -n "${TEST_CHANGE_WORKSPACE:-}" ] && CONTAINER=(-workspace "$TEST_CHANGE_WORKSPACE")
 [ -n "${TEST_CHANGE_PROJECT:-}" ] && CONTAINER=(-project "$TEST_CHANGE_PROJECT")
@@ -72,13 +84,16 @@ while [ $# -gt 0 ]; do
     --derived-data) need "$1" $#; DD=$2; shift 2 ;;
     --workers) need "$1" $#; WORKERS=$2; shift 2 ;;
     --no-build) BUILD=0; shift ;;
-    -h | --help) usage ;;
-    -*) echo "test-change: unknown option $1" >&2; usage ;;
+    -*) bad_usage "unknown option $1" ;;
     *) CLASSES+=("$1"); shift ;;
   esac
 done
-[ -n "$SCHEME" ] || { echo "test-change: --scheme is required" >&2; exit 2; }
-case $WORKERS in 1 | 2 | 3 | 4) ;; *) echo "test-change: --workers must be 1, 2, 3 or 4" >&2; exit 2 ;; esac
+[ -n "$SCHEME" ] || bad_usage "--scheme is required"
+case ${WORKERS:=$MAX_WORKERS} in 1 | 2 | 3 | 4) ;; *) bad_usage "--workers must be 1, 2, 3 or 4" ;; esac
+if [ "$WORKERS" -gt "$MAX_WORKERS" ]; then
+  echo "test-change: --workers $WORKERS is above the limit of $MAX_WORKERS (TEST_WORKERS_MAX, or the default for this Mac's memory); using $MAX_WORKERS" >&2
+  WORKERS=$MAX_WORKERS
+fi
 FAST=${FAST:-${SCHEME}Fast} FULL=${FULL:-$SCHEME} TARGET=${TARGET:-${SCHEME}Tests}
 if [ -z "$DD" ]; then
   key=$(pwd -P | shasum -a 256 | cut -c1-8)
@@ -93,11 +108,25 @@ BUILD_TIMEOUT=${TEST_CHANGE_BUILD_TIMEOUT:-3600} TEST_TIMEOUT=${TEST_CHANGE_TEST
 sat_isnum "$BUILD_TIMEOUT" && [ "$BUILD_TIMEOUT" -gt 0 ] || sat_bad "TEST_CHANGE_BUILD_TIMEOUT must be a whole number of seconds"
 sat_isnum "$TEST_TIMEOUT" && [ "$TEST_TIMEOUT" -gt 0 ] || sat_bad "TEST_CHANGE_TEST_TIMEOUT must be a whole number of seconds"
 upper_sim=$(printf '%s' "$SIM" | tr '[:lower:]' '[:upper:]')
-[[ $upper_sim =~ $SAT_UUID_RE ]] || { echo "test-change: --sim <UDID> is required (one whole UDID)" >&2; exit 2; }
-! sat_is_protected "$upper_sim" || { echo "test-change: refusing a protected simulator" >&2; exit 2; }
+[[ $upper_sim =~ $SAT_UUID_RE ]] || bad_usage "--sim <UDID> is required (one whole UDID)"
+! sat_is_protected "$upper_sim" || { echo "test-change: refusing a protected simulator" >&2; exit 64; }
 for c in ${CLASSES[@]+"${CLASSES[@]}"}; do
-  case $c in */* | *[!A-Za-z0-9_]*) echo "test-change: '$c' is not a test class name" >&2; exit 2 ;; esac
+  case $c in */* | *[!A-Za-z0-9_]*) bad_usage "'$c' is not a test class name" ;; esac
 done
+
+# PROTECTED_SIMS is read again before the build and before every test run (the build alone can
+# take an hour). A simulator that became protected is not used again; a config that cannot be
+# read again stops the run too.
+sim_free() {
+  local why
+  why=$( (sat_load_config && sat_protected_sims && ! sat_is_protected "$upper_sim") 2>&1) && return 0
+  if [ -n "$why" ]; then
+    echo "test-change: cannot read the protected simulators again; stopping. $why" >&2
+  else
+    echo "test-change: the simulator $SIM is protected now; stopping. It is not used again." >&2
+  fi
+  exit 64
+}
 
 if [ -f fast-test-plan.json ]; then
   "${sat_here%/*}/fast-test-plan" --check || exit 1
@@ -122,6 +151,7 @@ if [ "$n" -gt 0 ]; then
 fi
 
 if [ "$BUILD" -eq 1 ]; then
+  sim_free
   echo "build-for-testing..."
   if ! sat_timeout --job "test-change build" "$BUILD_TIMEOUT" xcodebuild build-for-testing ${CONTAINER[@]+"${CONTAINER[@]}"} -scheme "$SCHEME" \
     -destination "$DEST" -derivedDataPath "$DD" >"$RUN/build.log" 2>&1; then
@@ -135,6 +165,7 @@ status=0
 run() { # run <label> <plan> [xcodebuild args...]
   local label=$1 plan=$2 rb code summary ok t0=$SECONDS
   shift 2
+  sim_free
   rb="$RUN/$label.xcresult"
   sat_timeout --job "test-change $label" "$TEST_TIMEOUT" xcodebuild test-without-building ${CONTAINER[@]+"${CONTAINER[@]}"} -scheme "$SCHEME" \
     -testPlan "$plan" -destination "$DEST" -derivedDataPath "$DD" -resultBundlePath "$rb" \

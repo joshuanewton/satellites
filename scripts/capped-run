@@ -17,8 +17,11 @@ milliseconds of CPU.
   - TERM, INT or HUP to capped-run: the same; exit 128 + the signal number.
   - When the command ends, its leftovers in the job's groups (test workers,
     servers it started) get TERM, then KILL. --keep-leftovers turns this off.
+  - The command's process group cannot be recorded (the folder
+    ~/.cache/satellites/groups cannot be written): nothing runs, exit 125. An
+    outer wrapper and the memory guard could not count or stop such a group.
 Otherwise the exit code is the command's own (128 + N when signal N ended it).
-Bad options: exit 2. --help: exit 0.
+Bad options: exit 64. --help: exit 0.
 
 An inner wrapper gets half of the outer grace (SATELLITES_GRACE), so it ends
 its own groups before the outer one kills them. The groups are registered for
@@ -58,11 +61,9 @@ UNIT = {"K": 1 / 1024, "M": 1, "G": 1024, "T": 1048576}
 MAX_READ_FAILURES = 5
 
 
-def usage(msg=None):
-    if msg:
-        print(f"capped-run: {msg}", file=sys.stderr)
-    print(__doc__, file=sys.stderr)
-    return 2
+def usage(msg):
+    print(f"capped-run: {msg} (see: capped-run --help)", file=sys.stderr)
+    return 64
 
 
 def size_mb(text):
@@ -88,11 +89,12 @@ def ram_mb():
 
 
 def main(argv):
-    if argv[:1] in (["-h"], ["--help"]):
+    if satlib.wants_help(argv):
         print(__doc__)
         return 0
+    satlib.check_paths()
     if "--" not in argv:
-        return usage()
+        return usage("give the command after --")
     i = argv.index("--")
     opts, cmd = argv[:i], argv[i + 1:]
     limit_s, limit_mb, grace, keep = 3600.0, ram_mb() / 2, 10.0, False
@@ -119,6 +121,12 @@ def main(argv):
     except (OSError, AttributeError) as e:
         print(f"capped-run: cannot read process memory on this Mac ({e}); nothing ran", file=sys.stderr)
         return 125
+    try:
+        satlib.groups_ready()
+    except OSError as e:
+        print(f"capped-run: cannot record the process group of the command ({e}), so no outer wrapper and no "
+              "memory guard could count or stop it; nothing ran", file=sys.stderr)
+        return 125
     grace = satlib.inner_grace(grace)
     job = satlib.job_id()
     satlib.PRUNE_STALE = True  # a wrapper may remove records that are proven stale; a report never does
@@ -136,7 +144,6 @@ def main(argv):
         print(f"capped-run: cannot run {cmd[0]}: {e}", file=sys.stderr)
         return 127
     pgid = child.pid
-    satlib.register_group(pgid, f"capped-run {os.path.basename(cmd[0])}", job)
 
     def job_groups(procs=None):
         # Its own group counts only while the command is not reaped: until then its id stays ours.
@@ -151,15 +158,24 @@ def main(argv):
         satlib.end_groups(sorted(job_groups()), grace, child)
 
     try:
+        try:
+            satlib.register_group(pgid, f"capped-run {os.path.basename(cmd[0])}", job)
+        except OSError as e:
+            stop(f"cannot record the process group ({e}), so no outer wrapper and no memory guard could count "
+                 "or stop it")
+            return 125
         start, failures = time.monotonic(), 0
         while True:
-            if satlib.wait_ended(child, 2):  # never reaps: the registration goes first
+            # A look every 2 seconds, and one exactly at the time limit: a command that ends just
+            # after its limit must not pass as one that ended in time.
+            left = limit_s - (time.monotonic() - start)
+            if satlib.wait_ended(child, max(0.0, min(2.0, left))):  # never reaps: the registration goes first
                 break
             if stopping:
                 stop(f"signal {stopping[0]}")
                 return 128 + stopping[0]
-            if time.monotonic() - start > limit_s:
-                stop(f"time limit of {limit_s:.0f}s")
+            if time.monotonic() - start >= limit_s:
+                stop(f"time limit of {limit_s:g}s")
                 return 124
             try:
                 procs = satlib.processes(os.getuid())  # one snapshot for both the groups and their memory

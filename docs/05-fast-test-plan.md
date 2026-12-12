@@ -34,8 +34,10 @@ A class counts as hosted UI when:
 - its name contains `Hosted`; or
 - it inherits from a hosted base class (that you name), directly or not; or
 - its code names a window marker (`UIWindow`, `UIHostingController`, your
-  harness types), or a helper function or type that does. Helpers in an
-  `extension XCTestCase` count too.
+  harness types), or uses a helper that does: a function, a type or a
+  file-level variable. Helpers in an `extension XCTestCase` count too. A name
+  that only looks like a helper does not count: one that the class declares
+  itself (a local `host`), or a property of another value (`url.host`).
 
 The generator reads Swift as text; it does not compile it. Where it cannot
 read the sources it stops instead of guessing: when braces do not balance,

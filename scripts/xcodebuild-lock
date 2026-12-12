@@ -10,7 +10,8 @@
 #   - Heavy runs (build, test, archive, ...) wait for a free slot.
 #   - Info queries (-list, -showBuildSettings, -version, ...) never wait.
 #   - Every test run gets at most TEST_WORKERS_MAX parallel test runners and one
-#     simulator destination at a time. Higher values from the caller are lowered.
+#     simulator destination at a time. A value from the caller that is higher,
+#     or that is not a whole number from 1 (0, a word), becomes that limit.
 #   - The lock (flock, taken through python3) is held by xcodebuild itself
 #     (fd 16, kept across exec), so the slot frees when xcodebuild and every
 #     child that inherited the file have exited. xcodebuild runs with your own
@@ -31,6 +32,10 @@
 #   BUILD_LOCK_DIR       lock folder (default ~/.cache/satellites/build-lock); absolute or ~/
 #   XCODEBUILD_REAL      the real xcodebuild (default /usr/bin/xcodebuild)
 #   BUILD_LOCK=0         bypass the slots for one call (the test cap still applies)
+#
+# Every other argument goes to xcodebuild as it is. `xcodebuild-lock --help`
+# (or -h) prints this text. Through the "xcodebuild" of setup, -h and --help
+# are questions for xcodebuild: they go there, and never wait for a slot.
 
 sat_here=$0
 while [ -L "$sat_here" ]; do
@@ -39,6 +44,12 @@ while [ -L "$sat_here" ]; do
 done
 # shellcheck source=scripts/lib/config.sh
 . "${sat_here%/*}/lib/config.sh" || { echo "xcodebuild: Satellites build lock is broken (lib/config.sh missing); nothing ran" >&2; exit 75; }
+# The "xcodebuild" that setup installs says that it was called as xcodebuild.
+as_xcodebuild=${SATELLITES_XCODEBUILD_SHIM:-}
+unset SATELLITES_XCODEBUILD_SHIM
+case ${1:-} in
+  -h | --help) [ -n "$as_xcodebuild" ] || { sat_help "$sat_here"; exit 0; } ;;
+esac
 [ -n "${BUILD_LOCK_HELD:-}" ] || sat_load_config
 
 REAL=$(sat_path XCODEBUILD_REAL /usr/bin/xcodebuild) || exit 64
@@ -56,26 +67,21 @@ if [ -z "$SLOTS" ]; then
 elif ! sat_isnum "$SLOTS" || [ "$SLOTS" -lt 1 ]; then
   sat_bad "BUILD_LOCK_SLOTS must be a whole number, 1 or more, not '$SLOTS'"
 fi
-WORKERS=${TEST_WORKERS_MAX:-}
-if [ -z "$WORKERS" ]; then
-  # Follows RAM: 1 below 32 GB (each worker is a booted simulator clone), else 2.
-  # 2 halved a 69-minute suite on a 64 GB Mac; more is untested, so set it yourself.
-  WORKERS=2
-  [ "$(sat_ram_gb)" -ge 32 ] || WORKERS=1
-fi
-case $WORKERS in 1 | 2 | 3 | 4) ;; *) sat_bad "TEST_WORKERS_MAX must be 1, 2, 3 or 4, not '$WORKERS'" ;; esac
+WORKERS=$(sat_test_workers) || exit 64
 WAIT_MAX=${BUILD_LOCK_WAIT_MAX:-14400}
 sat_isnum "$WAIT_MAX" || sat_bad "BUILD_LOCK_WAIT_MAX must be a whole number of seconds, not '$WAIT_MAX'"
 
 # Cap the test runners. On a busy Mac one uncapped test run started 4-5
-# simulator clones at once and pushed the load past 1,000.
+# simulator clones at once and pushed the load past 1,000. Only a whole number
+# from 1 to the limit passes as it is: 0, a word, or a number too long to
+# compare must not get past the limit.
 is_test=0 has_workers=0 has_dests=0 skip="" action=""
 args=()
 for a in "$@"; do
   if [ -n "$skip" ]; then
     case $skip in
-      w) case $a in *[!0-9]* | '') ;; *) [ "$a" -gt "$WORKERS" ] && a=$WORKERS ;; esac ;;
-      d) case $a in *[!0-9]* | '') ;; *) [ "$a" -gt 1 ] && a=1 ;; esac ;;
+      w) case $a in 1 | 2 | 3 | 4) [ "$a" -le "$WORKERS" ] || a=$WORKERS ;; *) a=$WORKERS ;; esac ;;
+      d) a=1 ;;
     esac
     skip=""
     args+=("$a")
@@ -106,16 +112,8 @@ if [ "${BUILD_LOCK:-1}" = 0 ] || [ -n "${BUILD_LOCK_HELD:-}" ]; then
   exec "$REAL" "$@"
 fi
 
-# Info-only calls never build.
-for a in "$@"; do
-  case $a in
-    -list | -showsdks | -version | -showBuildSettings | -showdestinations | -showTestPlans | \
-      -help | -usage | -license | -checkFirstLaunchStatus | -runFirstLaunch | -find | -find-* | \
-      -importLocalizations | -exportArchive | -exportNotarizedApp | \
-      -downloadPlatform | -downloadAllPlatforms | -resolvePackageDependencies)
-      exec "$REAL" "$@" ;;
-  esac
-done
+# A call that only asks for information never builds: it never waits for a slot.
+if sat_xcodebuild_asks "$@"; then exec "$REAL" "$@"; fi
 
 no_lock() {
   echo "xcodebuild: the Satellites build lock is unavailable ($1). Nothing ran." >&2

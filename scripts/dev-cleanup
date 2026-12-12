@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """dev-cleanup: report what you could delete to free disk space from Xcode build output.
+`satellites cleanup` runs it.
 
-  dev-cleanup [--dry-run] [--only CATEGORY[,CATEGORY...]] [--json | --log FILE]
-  dev-cleanup delete PATH [--dry-run | --apply]
+  satellites cleanup [--dry-run] [--only CATEGORY[,CATEGORY...]] [--json | --log FILE]
+  satellites cleanup delete PATH [--dry-run | --apply]
 
 The report never deletes anything. For each item that Satellites made, that
 is idle and that nothing uses, it prints a "would-delete" line, and below it
 the exact command that deletes the item by hand. Check the item, then run that
 command yourself if you agree. Automatic cleanup comes in a later version.
---dry-run is accepted and changes nothing; --apply is refused (exit 2). --log
+--dry-run is accepted and changes nothing; --apply is refused (exit 64). --log
 appends the report to FILE instead of printing it (a log that dev-cleanup made
 moves to FILE.1 at 5 MB; it never replaces a FILE.1 that it did not make).
 
 --json prints one JSON object instead of the text, for agents:
   {"version": 1, "free_gb": 83.2, "complete": true, "stopped": null, "items": [...]}
+free_gb is the free space of the home folder's disk. A GB is 1073741824 bytes
+here and in every other size that Satellites prints.
 One item for each line of the report, with: kind, path_or_udid, name,
 size_bytes (null when not measured), last_used (the newest change that the
 check saw, ISO 8601 in UTC, or null), reason, safe_to_delete, why_not and
@@ -53,7 +56,9 @@ Categories:
   derived-data  would-delete: folders in your build-folder roots, idle
                 CLEANUP_SHARED_DERIVED_IDLE_HOURS (72). A root counts when
                 `satellites setup` or test-change created it (DERIVED_DATA_ROOT,
-                default ~/.derived, with a .satellites-root file inside) or when
+                default ~/.derived, with the .satellites-root file that they
+                write inside: a real file, not a symlink, that starts with
+                "made by satellites") or when
                 you list it in CLEANUP_DERIVED_ROOTS. Xcode's own DerivedData
                 folder is reported only, unless you list it there (then idle
                 CLEANUP_DERIVED_IDLE_HOURS, 24).
@@ -86,14 +91,17 @@ The checks behind every would-delete line:
     followed.
   - A build folder must be Xcode DerivedData: an "info.plist" with a
     WorkspacePath, or "Build/Intermediates.noindex" (exact letter case), and no
-    source code at its top (.git, Package.swift, an Xcode project), also when
-    its name is one of Xcode's cache folders. Never an Xcode archive: a folder
-    named *.xcarchive or Archives, or one that holds an .xcarchive.
+    source code at its top (.git, Package.swift, an Xcode project). A folder
+    that has only the name of one of Xcode's cache folders (ModuleCache.noindex
+    and the like) is reported only: a name proves nothing. Never an Xcode
+    archive: a folder named *.xcarchive or Archives, or one that holds an
+    .xcarchive.
   - What it holds: an item that holds a git repository (.git) anywhere
     inside, Swift package checkouts (SourcePackages/checkouts, which can hold
     local edits), or a symlink that resolves outside the item, is reported
     only ("report" line, never safe_to_delete): a person decides.
-  - Idle: no file inside changed during the idle time (not only the folder date).
+  - Idle: no file inside changed during the idle time (not only the folder
+    date). For a would-delete line every folder inside is read, at any depth.
   - In use: a process has a file open inside it (lsof), or a process command
     line names it (ps), read after the walk, in any letter case. An item in
     use is kept. If ps or lsof fails, the run stops (exit 20) and suggests
@@ -106,8 +114,8 @@ The checks behind every would-delete line:
     git call) can take up to two more minutes.
 
 Exit codes: 0 done; 1 delete refused or failed (nothing was moved);
-2 usage (also for --apply without delete); 20 stopped (see the last line);
-64 bad settings.
+20 stopped (see the last line); 64 bad options (also --apply without delete)
+or bad settings.
 """
 
 from __future__ import annotations
@@ -127,6 +135,10 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(HERE, "lib"))
 import satlib  # noqa: E402
 
+ME = satlib.ME = "satellites cleanup"  # the command that a person runs: its name starts every message
+if satlib.wants_help(sys.argv[1:]):  # before the config is read: help needs none
+    print(__doc__)
+    raise SystemExit(0)
 satlib.load_config()
 ENV = os.environ.get
 HOME = os.path.realpath(os.path.expanduser("~"))
@@ -143,7 +155,7 @@ XCODE_CACHES = {"ModuleCache.noindex", "SDKStatCaches.noindex", "SymbolCache.noi
 SAT = satlib.satellites_command()
 SAT_SHOWN = shlex.quote(SAT)  # in a printed command: the path may hold spaces
 NOT_LISTED = "not created by satellites setup and not in CLEANUP_DERIVED_ROOTS, so never deleted"
-NOT_LISTED_PATH = ("the report does not list it. dev-cleanup delete takes only a folder with a would-delete line, "
+NOT_LISTED_PATH = ("the report does not list it. cleanup delete takes only a folder with a would-delete line, "
                    f"exactly as the report prints it; a simulator: {SAT_SHOWN} job-sim delete <UDID> --apply")
 
 
@@ -170,6 +182,27 @@ def is_archive(name):
     return name.lower().endswith(".xcarchive") or name.lower() == "archives"
 
 
+HELD = "; a person decides"  # the end of a reason that makes an item report-only
+
+
+def root_marked(root):
+    """True when the folder holds the ownership file that setup or test-change wrote there: a
+    real file (never a symlink) whose first line starts with "made by satellites ". A file of
+    that name with other text proves nothing."""
+    try:
+        fd = os.open(os.path.join(root, ROOT_MARK), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        return os.read(fd, 64).startswith(b"made by satellites ")
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def derived_markers(path):
     """None when the folder is Xcode DerivedData (exact names), else why it is left alone."""
     name = os.path.basename(path)
@@ -180,7 +213,7 @@ def derived_markers(path):
     if lower & {".git", "package.swift"} or any(n.endswith((".xcodeproj", ".xcworkspace")) for n in lower):
         return "holds source code (.git, Package.swift or an Xcode project); never deleted"
     if name in XCODE_CACHES:
-        return None
+        return f"has only the name of an Xcode cache folder, and a name proves nothing{HELD}"
     if "info.plist" in names:
         try:
             with open(os.path.join(path, "info.plist"), "rb") as f:
@@ -191,9 +224,6 @@ def derived_markers(path):
     if "Build" in names and "Intermediates.noindex" in os.listdir(os.path.join(path, "Build")):
         return None
     return "not Xcode DerivedData (no info.plist with WorkspacePath, no Build/Intermediates.noindex)"
-
-
-HELD = "; a person decides"  # the end of a reason that makes an item report-only
 
 
 def ownership(item):
@@ -281,12 +311,13 @@ class Reporter:
         return self.inuse.uses(paths, udid)
 
     # ---- facts about one item ----
-    def busy(self, path, seconds, max_depth=99, owned=False, folder=True):
+    def busy(self, path, seconds, max_depth=None, owned=False, folder=True):
         """None when nothing inside changed for `seconds` and it holds no Xcode archive, else why not.
         owned (a would-delete candidate): also why not when it holds a git repository, Swift package
         checkouts or a symlink that resolves outside it (such a reason ends with HELD). folder=False
         (a simulator's folder): only the idle check, the same one that `job-sim delete` runs. Never
-        follows symlinks or leaves the disk. last_change: the newest change that it saw."""
+        follows symlinks or leaves the disk. last_change: the newest change that it saw. max_depth:
+        only for an item that is reported and never suggested (see satlib.quiet_since)."""
         self.last_change = None
         inspect = None if not folder else ownership(os.path.realpath(path)) if owned else archives
         why, self.last_change = satlib.quiet_since(path, seconds, max_depth, tick=self.check_budget, inspect=inspect)
@@ -375,7 +406,7 @@ class Reporter:
                         continue
                     not_ours = markers(path) if markers else None
                     # A report needs no full walk: two levels are enough to see recent use.
-                    why = not_ours or self.busy(path, idle_s, max_depth=2 if report_only else 99,
+                    why = not_ours or self.busy(path, idle_s, max_depth=2 if report_only else None,
                                                 owned=not report_only)
                     if why:
                         self.emit("report" if why.endswith(HELD) else "keep", cat, path, why,
@@ -501,7 +532,7 @@ class Reporter:
             else:
                 try:
                     self.last_change = None
-                    busy = self.busy(path, idle_s, max_depth=8, folder=False) \
+                    busy = self.busy(path, idle_s, folder=False) \
                         if os.path.isdir(path) and not os.path.islink(path) else "no device folder"
                 except OSError as e:
                     busy = f"cannot read: {e.strerror}"
@@ -593,7 +624,7 @@ def derived_roots(idle):
 
     def owned(r):
         try:
-            return identity(r) in listed_ids or os.path.isfile(os.path.join(r, ROOT_MARK))
+            return identity(r) in listed_ids or root_marked(r)
         except OSError:
             return False
 
@@ -660,7 +691,7 @@ def delete(path, apply):
     Trash. It runs the report's own checks again, for that one path, and moves it only if every one
     of them passes."""
     def refuse(why):
-        print(f"dev-cleanup: refusing {path}: {why}. Nothing was moved or deleted.", file=sys.stderr)
+        print(f"{ME}: refusing {path}: {why}. Nothing was moved or deleted.", file=sys.stderr)
         return 1
 
     idle = settings()
@@ -718,21 +749,25 @@ def delete(path, apply):
     return 0
 
 
+def usage(msg):
+    print(f"{ME}: {msg} (see: {SAT_SHOWN} cleanup --help)", file=sys.stderr)
+    return 64
+
+
 def main(argv):
     if argv[:1] == ["delete"]:
         rest = argv[1:]
         if len(rest) in (1, 2) and set(rest[1:]) <= {"--dry-run", "--apply"} and not rest[0].startswith("-"):
             return delete(rest[0], "--apply" in rest)
-        print(__doc__, file=sys.stderr)
-        return 2
+        return usage("delete takes one PATH, and then --dry-run or --apply")
     only, args, log, as_json = list(CATEGORIES), list(argv), None, False
     while args:
         a = args.pop(0)
         if a == "--apply":
-            print("dev-cleanup: the report has no --apply; it deletes nothing. Move one folder that it lists to "
+            print(f"{ME}: the report has no --apply; it deletes nothing. Move one folder that it lists to "
                   f"the Trash with: {SAT_SHOWN} cleanup delete PATH --apply (it checks the folder again). Automatic "
                   "cleanup comes in a later version.", file=sys.stderr)
-            return 2
+            return 64
         elif a == "--dry-run":
             pass
         elif a == "--json":
@@ -741,27 +776,21 @@ def main(argv):
             only = args.pop(0).split(",")
         elif a == "--log" and args:
             log = args.pop(0)
-        elif a in ("-h", "--help"):
-            print(__doc__)
-            return 0
         else:
-            print(__doc__, file=sys.stderr)
-            return 2
+            return usage(f"unknown option or missing value: {a}")
     if not set(only) <= set(CATEGORIES):
-        print(__doc__, file=sys.stderr)
-        return 2
+        return usage(f"--only takes these categories: {', '.join(CATEGORIES)}")
     if as_json and log:
-        print("dev-cleanup: --json prints to stdout; it does not go with --log", file=sys.stderr)
-        return 2
+        return usage("--json prints to stdout; it does not go with --log")
     idle = settings()
     if log:
         open_log(log)
     c = Reporter(collect=as_json)
     roots = derived_roots(idle)
     disk = os.statvfs(HOME)
-    free_gb = disk.f_bavail * disk.f_frsize / 1e9
+    free_gb = disk.f_bavail * disk.f_frsize / 1073741824
     if not as_json:
-        print(f"dev-cleanup: report only, nothing is deleted; {free_gb:.0f} GB free")
+        print(f"{ME}: report only, nothing is deleted; {free_gb:.0f} GB free")
     results_s = idle["CLEANUP_RESULTS_IDLE_DAYS"] * 24 * HOUR
 
     def instruments():
@@ -793,11 +822,11 @@ def main(argv):
                           "items": c.items}, indent=2))
         return 20 if stopped else 0
     if stopped:
-        print(f"dev-cleanup: STOPPED: {stopped}")
+        print(f"{ME}: STOPPED: {stopped}")
         return 20
     if not complete:
-        print("dev-cleanup: the time budget is spent; the rest waits for the next run")
-    print(f"dev-cleanup: done; nothing was deleted. {c.suggested} item(s) could be deleted by hand, with the "
+        print(f"{ME}: the time budget is spent; the rest waits for the next run")
+    print(f"{ME}: done; nothing was deleted. {c.suggested} item(s) could be deleted by hand, with the "
           "command under each would-delete line (a folder goes to the Trash). Automatic cleanup comes in a later "
           "version.")
     return 0

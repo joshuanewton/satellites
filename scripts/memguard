@@ -24,6 +24,14 @@ leader alive with the recorded start time. A record that cannot be proven
 (the leader is gone, so the group id may belong to someone else now, or the
 Mac restarted) is report-only: logged, never signalled.
 
+Right before each signal memguard looks again, with new readings: the group
+must still be proven by the same record, no veto below may hold now
+(PROTECTED_SIMS, the arguments and the members are read again; for rule 2
+also those of a group that joined the job since the first look), and for
+rule 1 the process must be the same one (same start time), in the same
+group, and still over the limit. What changed since the first look is not
+signalled: the log says NOT STOPPED, and why.
+
 Everything else is observed only: it is logged, never stopped. That includes
 Xcode and its builds, Simulator, terminals and the builds you start in them,
 your apps, browsers and agent apps. It also includes every app that runs
@@ -58,7 +66,8 @@ PROTECTED_SIMS, which it reads again for every check.
   MEMGUARD_COOLDOWN        seconds after a job stop (default 30)
   MEMGUARD_PROTECT_NAMES   more process names (comma-separated) whose groups are never
                            stopped; they add to the default list, never replace it
-  MEMGUARD_ALERT_CMD       a command that gets the alert text as its one argument
+  MEMGUARD_ALERT_CMD       a command (absolute path, or ~/) that gets the alert text as
+                           its one argument; at most one alert a minute
   MEMGUARD_OFF_FILE        while this file exists: log and alert, stop nothing
                            (default ~/.config/satellites/memguard-off)
   MEMGUARD_LOG             default ~/Library/Logs/satellites/memguard.log (a log that memguard
@@ -86,13 +95,13 @@ DEFAULT_PROTECT = ("loginwindow,Finder,Dock,SystemUIServer,WindowServer,sshd,ssh
 
 
 def parse_args(argv):
+    if satlib.wants_help(argv):  # before the config is read: help needs none
+        print(__doc__)
+        raise SystemExit(0)
     flags = set()
     for a in argv:
         if a in ("--apply", "--once", "--dry-run", "--check"):
             flags.add(a)
-        elif a in ("-h", "--help"):
-            print(__doc__)
-            raise SystemExit(0)
         else:
             print(f"memguard: unknown option {a} (see memguard --help)", file=sys.stderr)
             raise SystemExit(64)
@@ -131,12 +140,13 @@ INTERVAL = satlib.number("MEMGUARD_INTERVAL", 2, minimum=0.5)
 COOLDOWN = satlib.number("MEMGUARD_COOLDOWN", 30, minimum=0, allow_zero=True)
 PROTECT = {n.strip() for n in (DEFAULT_PROTECT + "," + ENV("MEMGUARD_PROTECT_NAMES", "")).split(",") if n.strip()}
 satlib.protected_sims()  # a bad entry stops the start (exit 64); each check reads the list again
-ALERT_CMD = satlib.tilde(ENV("MEMGUARD_ALERT_CMD", "").strip())
+ALERT_CMD = satlib.path_setting("MEMGUARD_ALERT_CMD")
 OFF = satlib.path_setting("MEMGUARD_OFF_FILE", "~/.config/satellites/memguard-off")
 LOG = satlib.path_setting("MEMGUARD_LOG", "~/Library/Logs/satellites/memguard.log")
 UID, SELF, OWN_GROUP = os.getuid(), os.getpid(), os.getpgid(0)
 UDID_IN_ARGS = re.compile(r"/(?:Devices|XCTestDevices)/([0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})/")
-last_log, last_alert, last_group_stop = {}, 0.0, -1e9
+last_log, last_alert, last_group_stop = {}, -1e9, -1e9  # a monotonic clock may start at 0: "never" is far before it
+alerts = []  # the alert commands that still run
 PRESSURE_KEYS = ("kern.memorystatus_vm_pressure_level", "vm.compressor_bytes_used")
 if "--check" in FLAGS:
     unreadable = [k for k in PRESSURE_KEYS if not TEST_TABLE and sysctl_int(k, None) is None]
@@ -168,30 +178,37 @@ def alert(text):
         return
     last_alert = time.monotonic()
     try:
-        subprocess.Popen([ALERT_CMD, text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
+        alerts.append(subprocess.Popen([ALERT_CMD, text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, start_new_session=True))
     except OSError as e:
         log(f"alert not sent: {e}", key="alert")
+
+
+def reap_alerts():
+    """Reap the alert commands that have ended, without a wait for one that still runs: the guard
+    runs for weeks, and must not gather zombies."""
+    alerts[:] = [p for p in alerts if p.poll() is None]
 
 
 # ---- readings ----
 
 def readings():
-    """(pressure level, compressed MB, [Proc] of this user, {pgid: (job, label)} proven,
+    """(pressure level, compressed MB, [Proc] of this user, {pgid: (job, label, record)} proven,
     {pgid: (job, label, why)} report-only, args_of). Level and compressed MB are None
-    when they cannot be read."""
+    when they cannot be read. record: the text that proves the group (satlib.group_proofs)."""
     if TEST_TABLE:
         procs = [satlib.Proc(p["pid"], p.get("ppid", 1), p["pgid"], UID, p["name"], (0, 0), float(p["mb"]))
                  for p in TABLE.get("processes", [])]
         args = {int(k): v for k, v in TABLE.get("args", {}).items()}  # null: arguments that cannot be read
-        groups = {int(k): (tuple(v) if isinstance(v, list) else (k, v)) for k, v in TABLE.get("registered", {}).items()}
+        groups = {int(k): (tuple(v) if isinstance(v, list) else (k, v)) + ("",)
+                  for k, v in TABLE.get("registered", {}).items()}
         unproven = {int(k): tuple(v) for k, v in TABLE.get("unproven", {}).items()}
         return int(TABLE.get("level", 1)), float(TABLE.get("compressed_mb", 0)), procs, groups, unproven, \
             lambda pid: args.get(pid, [])
     level = sysctl_int(PRESSURE_KEYS[0], None)  # 1 normal, 2 warning, 4 critical
     comp = sysctl_int(PRESSURE_KEYS[1], None)
     procs = satlib.processes(UID)
-    proven, unproven = satlib.group_records(procs)
+    proven, unproven = satlib.group_proofs(procs)
     return level, None if comp is None else comp / 1048576, procs, proven, unproven, satlib.proc_args
 
 
@@ -236,7 +253,70 @@ def veto(pgids, procs, by_pid, args_of, protected):
     return None
 
 
+def changed_since(pgid, record, job_groups, member=None):
+    """A new look, right before a signal: why the group `pgid` must not be signalled now, or None.
+    record: the record's text from the look that chose it. The group must still be proven by that
+    same record, so it is still the group that a wrapper registered. No veto may hold now:
+    PROTECTED_SIMS, the arguments and the members are read again.
+    member (rule 1, a Proc from the first look): that process must still be the same one (same
+    start time), in the same group, and still over the limit; the veto looks at its group.
+    Without member (rule 2, which stops a job as a whole): the veto looks at job_groups (the
+    groups from the first look) and at every group that is registered for the same job now, so
+    also at one that joined the job since the first look."""
+    _, _, procs, groups, _, args_of = readings()
+    if pgid not in groups or groups[pgid][2] != record:
+        return f"process group {pgid} is no longer proven to be the one that a wrapper registered"
+    by_pid = {p.pid: p for p in procs}
+    look_at = set(job_groups)
+    if member is None:
+        root = satlib.job_root(groups[pgid][0])
+        look_at |= {g for g, (job, _, _) in groups.items() if g > 1 and satlib.job_root(job) == root}
+    else:
+        now = by_pid.get(member.pid)
+        if now is None:
+            return "it has ended"
+        if now.start != member.start:
+            return f"pid {member.pid} is another process now"
+        if now.pgid != member.pgid:
+            return "it left its process group"
+        if now.mb < LIMIT_MB:
+            return f"it is under {LIMIT_MB / 1024:.1f} GB now"
+    try:
+        protected = satlib.current_protected()
+    except ValueError as e:
+        return f"the protected simulators cannot be read ({e})"
+    return veto(look_at, procs, by_pid, args_of, protected)
+
+
+def kill_process(p, record):
+    """Rule 1: SIGKILL one process of a registered group, after a new look.
+    -> (what was signalled, why the rest was not: None when nothing was held back)."""
+    why = changed_since(p.pgid, record, {p.pgid}, member=p)
+    if why is None:
+        os.kill(p.pid, signal.SIGKILL)
+    return ([p.pid] if why is None else []), why
+
+
+def kill_groups(records):
+    """Rule 2: SIGKILL every group of one job ({pgid: record}), each after its own new look. A
+    group that changed is not signalled, and neither are the groups after it.
+    -> (the groups that were signalled, why the rest was not: None when nothing was held back)."""
+    done = []
+    for g in sorted(records):
+        why = changed_since(g, records[g], set(records))
+        if why is not None:
+            return done, why
+        try:
+            os.killpg(g, signal.SIGKILL)
+            done.append(g)
+        except ProcessLookupError:
+            pass
+    return done, None
+
+
 def stop(kill, what, why, key, group=False):
+    """Observe mode: log what would be stopped. Else kill(): it looks again and signals, and
+    returns (what it signalled, why it held the rest back)."""
     global last_group_stop
     if not APPLY or os.path.exists(OFF):
         mode = "observe mode" if not APPLY else "off switch"
@@ -244,23 +324,21 @@ def stop(kill, what, why, key, group=False):
         alert(f"memguard ({mode}): would stop {what} ({why}).")
         return
     try:
-        kill()
-        log(f"STOPPED: {what} ({why})")
-        alert(f"memguard stopped {what} ({why}) before it could freeze the Mac.")
+        done, held = kill()
     except ProcessLookupError:
-        pass
+        return
     except OSError as e:
         log(f"could not stop {what}: {e}", key=key)
-    if group:
-        last_group_stop = time.monotonic()
-
-
-def kill_groups(pgids):
-    for g in pgids:
-        try:
-            os.killpg(g, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        return
+    if held:
+        log(f"NOT STOPPED: {what}: {held} (seen in a new look right before the signal)"
+            + (f"; already stopped: process group(s) {', '.join(map(str, done))}" if done else ""), key=key)
+    if done:
+        if not held:
+            log(f"STOPPED: {what} ({why})")
+        alert(f"memguard stopped {what} ({why}) before it could freeze the Mac.")
+        if group:
+            last_group_stop = time.monotonic()
 
 
 def check():
@@ -290,12 +368,12 @@ def check():
             log(f"over {LIMIT_MB / 1024:.1f} GB, not started by a Satellites wrapper, observed only: {what}",
                 key=f"left {p.pid}")
             continue
-        job, label = groups[p.pgid]
+        job, label, record = groups[p.pgid]
         shield = veto({p.pgid}, procs, by_pid, args_of, protected)
         if shield:
             log(f"over {LIMIT_MB / 1024:.1f} GB, but its group {shield}; left alone: {what}", key=f"shield {p.pgid}")
             continue
-        stop(lambda pid=p.pid: os.kill(pid, signal.SIGKILL), what,
+        stop(lambda p=p, record=record: kill_process(p, record), what,
              f"over {LIMIT_MB / 1024:.1f} GB; job {satlib.job_root(job)}, {label or 'a wrapper'}", key=f"pid {p.pid}")
         return
     if not pressure:
@@ -307,7 +385,7 @@ def check():
     for p in procs:
         totals[p.pgid] = totals.get(p.pgid, 0.0) + max(p.mb, 0.0)
         names.setdefault(p.pgid, set()).add(p.name)
-    for g, (job, _) in groups.items():
+    for g, (job, _, _) in groups.items():
         if g > 1:
             jobs.setdefault(satlib.job_root(job), set()).add(g)
     job_mb = {j: sum(totals.get(g, 0.0) for g in gs) for j, gs in jobs.items()}
@@ -322,7 +400,7 @@ def check():
             log(f"pressure, but {what}: {shield}; left alone", key=f"shield job {j}")
             continue
         labels = sorted({groups[g][1] for g in gs if groups[g][1]})
-        stop(lambda gs=sorted(gs): kill_groups(gs), what,
+        stop(lambda records={g: groups[g][2] for g in gs}: kill_groups(records), what,
              f"pressure level {level}, compressed {comp / 1024:.1f} GB; registered by {', '.join(labels) or 'a wrapper'}",
              key=f"job {j}", group=True)
         return
@@ -334,6 +412,7 @@ log(f"started ({'APPLY: stops job work' if APPLY else 'observe mode: stops nothi
     f"group {GROUP_MIN_MB:.0f} MB, compressed {COMP_MB:.0f} MB, cool-down {COOLDOWN:.0f} s")
 while True:
     try:
+        reap_alerts()
         check()
     except Exception as e:  # never die: launchd would restart it, but a crash loop protects nothing
         log(f"check failed: {e}", key="fail")

@@ -8,14 +8,21 @@
 # (sleep, small Python programs) and the read-only tools ps, lsof and sysctl.
 # The stopping and deleting paths run for real, but only on what the tests
 # made: processes that the tests started and registered in the fake HOME, and
-# folders and stub simulators under tests/.tmp. Nothing here touches real
+# folders and stub simulators under tests/.tmp. git commits only in fixture
+# repositories that the tests make there. Nothing here touches real
 # simulators, LaunchAgents or files outside tests/.tmp. Run it under a time
 # limit: timeout 600 tests/run.sh. With CI=true, a skipped test is a failure.
 # Run one at a time: the in-use checks look at every process on the Mac, so a
 # second run (with the same fixture UDIDs) makes the first one refuse deletes.
 #
 #   tests/run.sh            all tests
-#   tests/run.sh NAME...    only the named tests (for example: capped_run memguard)
+#   tests/run.sh NAME...    only the named tests (for example: capped_run memguard).
+#                           A name that is not a test: exit 64, and nothing runs.
+#   tests/run.sh --help     this text and the names of the tests
+#
+# For the maintainer, before a push: SATELLITES_PRIVATE_WORDS=<file> and
+# SATELLITES_MAINTAINER_CHECK=1 add two checks to the privacy scan (see
+# privacy_scanner).
 
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
 export REPO
@@ -31,9 +38,11 @@ LEAK=DDDDDDDD-0000-4000-8000-000000000004
 NOREC=EEEEEEEE-0000-4000-8000-000000000005
 BUSY=FFFFFFFF-0000-4000-8000-000000000006
 pass=0 failed=0 current=""
-# The optional deny list of private words (see privacy_scanner), read before new_env clears SATELLITES_*.
+# The optional deny list of private words, and the maintainer's switch for the check of the commit
+# identities (see privacy_scanner), read before new_env clears SATELLITES_*.
 PRIVATE_WORDS=${SATELLITES_PRIVATE_WORDS:-}
 case $PRIVATE_WORDS in '' | /*) ;; *) PRIVATE_WORDS=$PWD/$PRIVATE_WORDS ;; esac
+MAINTAINER_CHECK=${SATELLITES_MAINTAINER_CHECK:-}
 
 chmod +x "$STUBS"/* 2>/dev/null
 
@@ -251,6 +260,13 @@ PROTECTED_SIMS="$OTHER"#$PROT	64
 PROTECTED_SIMS='$OTHER, $PROT' # both	$both
 PROTECTED_SIMS= # none\nHEAVY_MIN= # default	|
 HEAVY_MIN=2 # two	|2
+HEAVY_MIN="2" # two	|2
+HEAVY_MIN="2"3	64
+MEMGUARD_PROTECT_NAMES="AppOne","AppTwo"	64
+protected_sims=$PROT	64
+PROTECTED_SIM=$PROT	64
+Heavy_Min=2	64
+SATELLITES_CONFIG=/tmp/other	64
 EOF
   config "PROTECTED_SIMS=$OTHER\n"
   PROTECTED_SIMS="$PROT
@@ -287,7 +303,7 @@ test_config_paths() {
   mkdir -p "$HOME/dd"
   mkdd "$HOME/dd/App-1"
   old "$HOME/dd/App-1"
-  "$S/heavy-slot" --status >"$T/out" 2>&1
+  "$S/heavy-slot" -- true >"$T/out" 2>&1
   check "bash: ~/ in a config value is the home folder" [ -d "$HOME/locks" ]
   check "bash: no literal '~' folder in the current folder" [ ! -e "$T/~" ]
   "$S/dev-cleanup" --only derived-data >"$T/out" 2>&1
@@ -302,7 +318,76 @@ test_config_paths() {
   check "a relative cleanup root exits 64" is "$?" 64
   MEMGUARD_LOG=relative.log "$S/memguard" --check >"$T/out" 2>&1
   check "a relative MEMGUARD_LOG exits 64" is "$?" 64
+  MEMGUARD_ALERT_CMD=relative/alert.sh "$S/memguard" --check >"$T/out" 2>&1
+  check "a relative MEMGUARD_ALERT_CMD exits 64" is "$?" 64
+  mksim "$OTHER" "My iPhone"
+  SIMSLIM_BIN=relative/simslim "$S/simslim-guard" status "$OTHER" >"$T/out" 2>&1
+  check "a relative SIMSLIM_BIN exits 64" is "$?" 64
+  check "  and simslim never ran" hasnt "$STUB_STATE/calls" simslim
   check "nothing was made in the current folder" [ ! -e "$T/locks" ]
+
+  # The config file and the state folder: a relative path would follow the current folder, and
+  # with it the protected simulators. Every script refuses it, shell or Python.
+  local v s
+  for v in SATELLITES_CONFIG=relative.conf SATELLITES_STATE_DIR=relative-state; do
+    env "$v" "$S/simslim-guard" status "$OTHER" >"$T/out" 2>&1
+    check "$v: a shell script exits 64" is "$?" 64
+    for s in "dev-cleanup --json --only worktrees" "memguard --check" "job-sim list" "capped-run -- true"; do
+      # shellcheck disable=SC2086 # the command and its arguments
+      env "$v" "$S/"$s >"$T/out" 2>&1
+      check "$v: $s exits 64" is "$?" 64
+    done
+  done
+  check "no state folder was made in the current folder" [ ! -e "$T/relative-state" ]
+}
+
+# A config line that names no setting, or that would lose part of its value, stops every
+# script (exit 64): a typo must never switch a rule off without a word.
+test_config_keys() {
+  new_env config_keys
+  local b p k line
+  mksim "$PROT" "job-sim-mine"
+  mkrec "$PROT" "job-sim-mine"
+  old "$HOME/Library/Developer/CoreSimulator"
+  for line in "protected_sims=$PROT" "PROTECTED_SIM=$PROT" "Protected_Sims=$PROT"; do
+    config "$line\n"
+    "$S/job-sim" delete "$PROT" --apply >"$T/out" 2>&1
+    check "'${line%%=*}' is not a setting: job-sim stops (exit 64)" is "$?" 64
+    check "  it names the line and the key" has "$T/out" "line 1 of .*: '${line%%=*}' is not a Satellites setting"
+    "$S/simslim-guard" on "$PROT" >"$T/out" 2>&1
+    check "  simslim-guard stops too (exit 64)" is "$?" 64
+    check "  with the same words" has "$T/out" "line 1 of .*: '${line%%=*}' is not a Satellites setting"
+  done
+  check "the simulator that the mistyped line meant to protect was never deleted" hasnt "$STUB_STATE/calls" "simctl delete"
+  check "  nor slimmed" hasnt "$STUB_STATE/calls" simslim
+  config 'MEMGUARD_PROTECT_NAMES="AppOne","AppTwo"\n'
+  "$S/memguard" --check >"$T/out" 2>&1
+  check "a second quoted name after the first: memguard stops (exit 64)" is "$?" 64
+  check "  it says that the rest would be lost" has "$T/out" "MEMGUARD_PROTECT_NAMES has text after its closing quote"
+  "$S/heavy-slot" --status >"$T/out" 2>&1
+  check "  the shell scripts stop too (exit 64)" is "$?" 64
+  config 'MEMGUARD_PROTECT_NAMES="AppOne,AppTwo" # two apps\n'
+  "$S/memguard" --check >"$T/out" 2>&1
+  check "one pair of quotes around the whole list is fine" is "$?" 0
+
+  b=$(bash -c '. "$1/scripts/lib/config.sh"; printf "%s\n" $SAT_KEYS | LC_ALL=C sort | tr "\n" " "' _ "$REPO")
+  p=$(python3 -c 'import os, sys; sys.path.insert(0, os.path.join(sys.argv[1], "scripts", "lib")); import satlib
+print("".join(k + " " for k in sorted(satlib.KEYS)))' "$REPO")
+  check "the shell parser and the Python parser know the same settings" is "$b" "$p"
+  check "  and there are some" [ "$(printf '%s' "$b" | wc -w)" -gt 40 ]
+  local missing=""
+  for k in $(sed -n 's/^# \{0,1\}\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$S/config.example"); do
+    case " $b" in *" $k "*) ;; *) missing="$missing $k" ;; esac
+  done
+  check "every setting that config.example names is a known setting" is "$missing" ""
+  # Every setting that a script reads from the environment may also stand in the config file.
+  missing=""
+  for k in $(grep -ohE '\b(PROTECTED_SIMS|JOB_SIM_[A-Z_]+|SIMSLIM_[A-Z_]+|BUILD_LOCK[A-Z_]*|TEST_WORKERS_MAX|XCODEBUILD_REAL|HEAVY_[A-Z_]+|DERIVED_DATA_ROOT|CLEANUP_[A-Z_]+|MEMGUARD_[A-Z_]+|HEALTH_[A-Z_]+|LOAD_LOG_[A-Z_]+|ACTIVE_WORK_[A-Z_]+|TEST_CHANGE_[A-Z_]+)\b' \
+    "$S"/[a-z]* "$S/lib/satlib.py" 2>/dev/null | sort -u); do
+    case $k in BUILD_LOCK_HELD | HEAVY_SLOT_HELD | HEAVY_SLOT_FD | MEMGUARD_TEST_TABLE) continue ;; esac # set by the scripts themselves, or by the tests
+    case " $b" in *" $k "*) ;; *) missing="$missing $k" ;; esac
+  done
+  check "every setting that a script reads is a known setting" is "$missing" ""
 }
 
 # ---------------------------------------------------------------- simulators
@@ -380,7 +465,15 @@ test_job_sim() {
   "$S/job-sim" run t2 --time 1 -- sleep 30 >"$T/out" 2>&1
   check "a job over its time limit exits 124" is "$?" 124
   check "the time limit acted quickly" [ $((SECONDS - t0)) -lt 25 ]
+  "$S/job-sim" run t2b --time 0.2 -- sleep 0.95 >"$T/out" 2>&1
+  check "a job that ends after its time limit, but before the next look at it, still exits 124, not 0" is "$?" 124
   local deletes
+  deletes=$(count "$STUB_STATE/calls" 'simctl create')
+  "$S/job-sim" create demo >"$T/out" 2>&1
+  check "there is no 'job-sim create' (exit 64): a simulator comes only with a job, which deletes it" is "$?" 64
+  check "  no simulator was created" is "$(count "$STUB_STATE/calls" 'simctl create')" "$deletes"
+  "$S/job-sim" --help >"$T/out" 2>&1
+  check "  the help does not offer it" hasnt "$T/out" "^ *job-sim create "
   deletes=$(count "$STUB_STATE/calls" 'simctl delete')
   STUB_CREATE_FAIL=1 "$S/job-sim" run t3 -- true >"$T/out" 2>&1
   check "a failed create fails the run" [ "$?" -ne 0 ]
@@ -440,7 +533,7 @@ test_job_sim() {
   check "satellites status shows the leftover" has "$T/out" "job simulator: .*job-sim-t8-.*LEFTOVER"
   deletes=$(count "$STUB_STATE/calls" 'simctl delete')
   "$S/job-sim" reap --apply >"$T/reap" 2>&1
-  check "reap --apply is refused (exit 2): reap only reports" is "$?" 2
+  check "reap --apply is refused (exit 64): reap only reports" is "$?" 64
   check "reap --apply stopped nothing" alive "$(cat "$T/pid8")"
   "$S/job-sim" delete "$u8" --apply >"$T/out" 2>&1
   check "delete by hand is refused while the job's processes run" has "$T/out" "processes of its job may still run"
@@ -500,7 +593,7 @@ p.wait()' "$T/pid12" >"$T/out12" 2>&1
 
   deletes=$(count "$STUB_STATE/calls" 'simctl create')
   "$S/job-sim" run --slim -- true >"$T/out" 2>&1
-  check "a forgotten name ('--slim' as the name) is refused (exit 2)" is "$?" 2
+  check "a forgotten name ('--slim' as the name) is refused (exit 64)" is "$?" 64
   check "and no simulator was created" is "$(count "$STUB_STATE/calls" 'simctl create')" "$deletes"
   "$S/job-sim" run t13 -- "$T/no-such-command" >"$T/out" 2>&1
   check "a command that cannot start: exit 127" is "$?" 127
@@ -546,6 +639,116 @@ test_job_sim_delete_checks() {
   "$S/job-sim" delete "$OTHER" >"$T/out" 2>&1
   check "the dry run for a gone simulator does not claim that the record is removed" has "$T/out" "--apply would remove its record"
   check "  and keeps it" [ -f "$HOME/.cache/satellites/sims/$OTHER" ]
+
+  # Idle means that nothing inside changed, at any depth: the whole folder is read.
+  mksim "$NOREC" "job-sim-deep-eeeeee"
+  mkrec "$NOREC" "job-sim-deep-eeeeee"
+  mkdir -p "$D/$NOREC/data/1/2/3/4/5/6/7/8/9/10"
+  old "$D/$NOREC"
+  : >"$D/$NOREC/data/1/2/3/4/5/6/7/8/9/10/fresh"
+  "$S/job-sim" delete "$NOREC" --apply >"$T/out" 2>&1
+  check "a change eleven folders deep in a simulator's folder is recent use: refused (exit 1)" is "$?" 1
+  check "  as changed recently" has "$T/out" "changed recently"
+  "$S/dev-cleanup" --json --only simulators >"$T/report.json" 2>/dev/null
+  check "  the report agrees: not safe to delete" is "$(jget "$T/report.json" "it['$NOREC']['safe_to_delete']")" false
+  check "  it was not deleted" hasnt "$STUB_STATE/calls" "simctl delete $NOREC"
+}
+
+# job-sim delete looks again after its checks, right before the simulator goes: the walk and the
+# process scan take time, and the simulator may have been booted, renamed or taken over meanwhile.
+test_job_sim_delete_recheck() {
+  new_env job_sim_delete_recheck
+  local D=$HOME/Library/Developer/CoreSimulator/Devices R=$HOME/.cache/satellites/sims
+  mksim "$JOB" "job-sim-late-aaaaaa"
+  mkrec "$JOB" "job-sim-late-aaaaaa"
+  old "$D/$JOB"
+  after_first_look() { # name commands -> a script that runs the commands once: after the first list of the devices
+    printf '#!/bin/sh\n[ ! -e "%s.done" ] || exit 0\n: >"%s.done"\n%s\n' "$T/$1" "$T/$1" "$2" >"$T/$1"
+    chmod +x "$T/$1"
+  }
+  after_first_look boot "simset $JOB state Booted"
+  STUB_AFTER_LIST=$T/boot "$S/job-sim" delete "$JOB" --apply >"$T/out" 2>&1
+  check "booted while job-sim delete ran its checks: refused (exit 1)" is "$?" 1
+  check "  it says what changed" has "$T/out" "it is Booted"
+  check "  it was not deleted" hasnt "$STUB_STATE/calls" "simctl delete"
+  check "  nor shut down" hasnt "$STUB_STATE/calls" "simctl shutdown"
+  simset "$JOB" state Shutdown
+  after_first_look rename "simset $JOB name 'My iPhone'"
+  STUB_AFTER_LIST=$T/rename "$S/job-sim" delete "$JOB" --apply >"$T/out" 2>&1
+  check "renamed while the checks ran: refused (exit 1)" is "$?" 1
+  check "  it says what changed" has "$T/out" "its name is now 'My iPhone'"
+  simset "$JOB" name job-sim-late-aaaaaa
+  cp "$R/$JOB" "$T/record"
+  after_first_look unrecord "rm '$R/$JOB'"
+  STUB_AFTER_LIST=$T/unrecord "$S/job-sim" delete "$JOB" --apply >"$T/out" 2>&1
+  check "its record removed while the checks ran: refused (exit 1)" is "$?" 1
+  cp "$T/record" "$R/$JOB"
+  after_first_look newjob "sed -i '' 's/^job=.*/job=another-job/' '$R/$JOB'"
+  STUB_AFTER_LIST=$T/newjob "$S/job-sim" delete "$JOB" --apply >"$T/out" 2>&1
+  check "its record changed while the checks ran: refused (exit 1)" is "$?" 1
+  check "  it says so" has "$T/out" "changed while job-sim checked it"
+  check "none of them was deleted" hasnt "$STUB_STATE/calls" "simctl delete"
+  cp "$T/record" "$R/$JOB"
+  "$S/job-sim" delete "$JOB" --apply >"$T/out" 2>&1
+  check "when nothing changes during the checks, the delete works" has "$STUB_STATE/calls" "simctl delete $JOB"
+}
+
+# reap tells a leftover simulator from a record whose simulator is gone, and it never calls a
+# simulator gone when it could not read the list of simulators.
+test_job_sim_reap() {
+  new_env job_sim_reap
+  local dead line R=$HOME/.cache/satellites/sims
+  sleep 60 &
+  dead=$!
+  mksim "$LEAK" "job-sim-left-aaaaaa"
+  mkrec "$LEAK" "job-sim-left-aaaaaa" "$dead"
+  mkrec "$NOREC" "job-sim-gone-bbbbbb" "$dead" # the simulator of this record no longer exists
+  kill "$dead"
+  wait "$dead" 2>/dev/null
+  "$S/job-sim" reap >"$T/reap" 2>&1
+  check "reap exits 0" is "$?" 0
+  check "a simulator that a killed job left is listed as a leftover" has "$T/reap" "^leftover job-sim-left-aaaaaa ($LEAK)"
+  check "a record whose simulator is gone is not listed as a leftover" hasnt "$T/reap" "leftover job-sim-gone-bbbbbb"
+  check "  reap says that it is already gone" has "$T/reap" "^already gone: job-sim-gone-bbbbbb ($NOREC)"
+  check "  it prints no command that would delete a simulator that is not there" hasnt "$T/reap" "delete it by hand.*$NOREC"
+  line=$(sed -n "s/^  only its record is left; this removes the record: \(.*$NOREC.*\)/\1/p" "$T/reap")
+  check "  it prints the command that removes the record" is "$line" "$SAT_BIN job-sim delete $NOREC --apply"
+  check "  reap itself removes nothing: it only reports" [ -f "$R/$NOREC" ]
+  (eval "$line") >"$T/out" 2>&1
+  check "  the printed command removes the record (exit 0)" is "$?" 0
+  check "  the record is gone" [ ! -e "$R/$NOREC" ]
+  check "  no simulator was deleted for it" hasnt "$STUB_STATE/calls" "simctl delete"
+  "$S/job-sim" reap >"$T/reap" 2>&1
+  check "  after that, reap no longer names it" hasnt "$T/reap" "$NOREC"
+  STUB_LIST_FAIL=1 "$S/job-sim" reap >"$T/reap" 2>&1
+  check "when simctl cannot list the simulators, reap exits 0" is "$?" 0
+  check "  it calls no simulator 'already gone'" hasnt "$T/reap" "already gone"
+  check "  it lists the record as a leftover" has "$T/reap" "^leftover job-sim-left-aaaaaa ($LEAK)"
+  check "  and says that its state is unknown" has "$T/reap" "its state is unknown"
+  rm "$R/$LEAK"
+  mkrec "$NOREC" "job-sim-gone-bbbbbb"
+  "$S/job-sim" reap >"$T/reap" 2>&1
+  check "with only a record of a gone simulator: no leftovers" has "$T/reap" "^no leftovers$"
+  check "  and the record is still named as already gone" has "$T/reap" "^already gone: job-sim-gone-bbbbbb ($NOREC)"
+  # The simulator is gone, but a process group of its job still runs.
+  python3 - "$NOREC" "$T/left" <<'EOF'
+import os, subprocess, sys
+sys.path.insert(0, os.path.join(os.environ["REPO"], "scripts", "lib"))
+import satlib
+job = satlib.job_id()
+p = subprocess.Popen(["sleep", "60"], start_new_session=True)
+assert satlib.register_group(p.pid, "test left", job)
+satlib.write_sim_record(sys.argv[1], "job-sim-gone-bbbbbb", job, None)
+with open(sys.argv[2], "w") as f:
+    f.write(str(p.pid))
+EOF
+  "$S/job-sim" reap >"$T/reap" 2>&1
+  check "a gone simulator whose job left processes: reap names their process group" has "$T/reap" "process group(s) $(cat "$T/left")"
+  check "  the gone simulator is still not listed as a leftover" hasnt "$T/reap" "^leftover "
+  check "  reap does not claim that only the record is left" hasnt "$T/reap" "only its record is left"
+  check "  and reap does not say 'no leftovers' about work that still runs" hasnt "$T/reap" "^no leftovers$"
+  check "  reap stopped nothing" alive "$(cat "$T/left")"
+  kill "$(cat "$T/left")"
 }
 
 # A clone in a folder whose path holds a space: each printed command runs as it is printed.
@@ -585,10 +788,32 @@ test_job_sim_protection() {
   printf '#!/bin/sh\necho "simslim $*" >>"$STUB_STATE/calls"\ncase $1 in\n  on) printf "PROTECTED_SIMS=%%s,%%s\\n" "%s" "$2" >"$HOME/.config/satellites/config" ;;\n  status) echo "slim: on" ;;\nesac\nexit 0\n' "$PROT" >"$T/simslim"
   chmod +x "$T/simslim"
   SIMSLIM_BIN=$T/simslim "$S/job-sim" run ps --slim -- sh -c 'echo "$SIM_UDID" >"$0"' "$T/udid" >"$T/out" 2>&1
-  check "protected while slimming: a teardown failure (70)" is "$?" 70
-  check "  simslim ran" has "$STUB_STATE/calls" "simslim on $(cat "$T/udid")"
-  check "  no shutdown after the slimming" hasnt "$STUB_STATE/calls" "simctl shutdown $(cat "$T/udid")"
-  check "  no delete at the end" hasnt "$STUB_STATE/calls" "simctl delete $(cat "$T/udid")"
+  check "protected while slimming: job-sim stops (exit 70)" is "$?" 70
+  local udid
+  udid=$(sed -n 's/.*created job-sim-ps-[0-9a-f]* (\([0-9A-F-]*\)).*/\1/p' "$T/out")
+  check "  simslim ran" has "$STUB_STATE/calls" "simslim on $udid"
+  check "  the job never got the simulator: its command did not run" [ ! -e "$T/udid" ]
+  check "  it says that the simulator is protected now" has "$T/out" "$udid is protected now; it is kept"
+  check "  no shutdown after the slimming" hasnt "$STUB_STATE/calls" "simctl shutdown $udid"
+  check "  no delete at the end" hasnt "$STUB_STATE/calls" "simctl delete $udid"
+
+  # Without --slim too: PROTECTED_SIMS is read again right before the command gets the simulator.
+  new_env job_sim_protect_start
+  config "PROTECTED_SIMS=$PROT\n"
+  printf '#!/bin/sh\nprintf "PROTECTED_SIMS=%%s,%%s\\n" "%s" "$1" >"$HOME/.config/satellites/config"\n' "$PROT" >"$T/hook"
+  chmod +x "$T/hook"
+  STUB_CREATE_HOOK=$T/hook "$S/job-sim" run pc -- sh -c 'echo ran >"$0"' "$T/ran" >"$T/out" 2>&1
+  check "protected right after it was created: job-sim stops (exit 70)" is "$?" 70
+  check "  the command never ran" [ ! -e "$T/ran" ]
+  check "  the simulator is kept" hasnt "$STUB_STATE/calls" "simctl delete"
+  config "PROTECTED_SIMS=$PROT\n"
+  printf '#!/bin/sh\nchmod 000 "$HOME/.config/satellites/config"\n' >"$T/hook"
+  STUB_CREATE_HOOK=$T/hook "$S/job-sim" run pu -- sh -c 'echo ran >"$0"' "$T/ran" >"$T/out" 2>&1
+  check "a config that cannot be read right before the command starts: job-sim stops (exit 70)" is "$?" 70
+  check "  the command never ran" [ ! -e "$T/ran" ]
+  check "  it says why" has "$T/out" "cannot read the protected simulators again"
+  check "  the simulator is kept" hasnt "$STUB_STATE/calls" "simctl delete"
+  chmod 600 "$HOME/.config/satellites/config"
 
   new_env job_sim_protect_record
   config "PROTECTED_SIMS=$PROT\n"
@@ -637,6 +862,35 @@ test_gate() {
   echo '{"default": [], "testing": []}' >"$STUB_STATE/devices.json"
   "$S/active-work-gate" >"$T/out" 2>&1
   check "a protected simulator is missing: UNCERTAIN" is "$?" 20
+
+  # A config that does not load, or a switch that is not 0 or 1: the gate has three answers
+  # only, and this one is UNCERTAIN (20), never a silent CLEAR.
+  new_env gate_settings
+  mksim "$OTHER" "My iPhone" Booted
+  "$S/active-work-gate" >"$T/out" 2>&1
+  check "a booted simulator alone does not make the gate BUSY" is "$?" 0
+  ACTIVE_WORK_BLOCK_ON_BOOTED=1 "$S/active-work-gate" >"$T/out" 2>&1
+  check "with ACTIVE_WORK_BLOCK_ON_BOOTED=1 it does: BUSY" is "$?" 10
+  ACTIVE_WORK_BLOCK_ON_BOOTED=yes "$S/active-work-gate" >"$T/out" 2>&1
+  check "ACTIVE_WORK_BLOCK_ON_BOOTED=yes is not 0 or 1: UNCERTAIN, never CLEAR" is "$?" 20
+  check "  the last line is the status" is "$(tail -1 "$T/out")" "gate_status=UNCERTAIN"
+  check "  it names the setting" has "$T/out" "gate_error=bad_setting name=ACTIVE_WORK_BLOCK_ON_BOOTED"
+  config "this line is not a setting\n"
+  "$S/active-work-gate" >"$T/out" 2>&1
+  check "a config that does not load: UNCERTAIN (20), not exit 64" is "$?" 20
+  check "  the last line is the status" is "$(tail -1 "$T/out")" "gate_status=UNCERTAIN"
+  rm "$HOME/.config/satellites/config"
+
+  # The names are names: never patterns for the files of the current folder, never options of pgrep.
+  sleep 30 &
+  sl=$!
+  : >"$T/sleepX"
+  ACTIVE_WORK_PROCESSES="sleep?" "$S/active-work-gate" >"$T/out" 2>&1
+  check "a file in the current folder does not change the name that the gate looks for" has "$T/out" "active_process=sleep? "
+  kill "$sl"
+  wait "$sl" 2>/dev/null
+  ACTIVE_WORK_PROCESSES="-l" "$S/active-work-gate" >"$T/out" 2>&1
+  check "a name that starts with '-' is a name, not an option of pgrep" has "$T/out" "^process_clear=-l$"
 }
 
 # ---------------------------------------------------------------- slots and limits
@@ -671,6 +925,19 @@ test_heavy_slot_and_build_lock() {
   : >"$STUB_STATE/calls"
   "$S/xcodebuild-lock" test -scheme App2 >"$T/out" 2>&1
   check "without TEST_WORKERS_MAX the worker cap follows RAM (${ramgb} GB -> $want)" has "$STUB_STATE/calls" "test -scheme App2 -maximum-parallel-testing-workers $want "
+  : >"$STUB_STATE/calls"
+  TEST_WORKERS_MAX=2 "$S/xcodebuild-lock" test -scheme App3 -maximum-parallel-testing-workers 0 \
+    -maximum-concurrent-test-simulator-destinations 0 >"$T/out" 2>&1
+  check "0 workers and 0 destinations do not get past the cap" has "$STUB_STATE/calls" \
+    "test -scheme App3 -maximum-parallel-testing-workers 2 -maximum-concurrent-test-simulator-destinations 1$"
+  : >"$STUB_STATE/calls"
+  TEST_WORKERS_MAX=2 "$S/xcodebuild-lock" test -scheme App4 -parallel-testing-worker-count auto \
+    -maximum-concurrent-test-simulator-destinations 99999999999999999999 >"$T/out" 2>&1
+  check "a word, or a number too long to compare, becomes the cap too" has "$STUB_STATE/calls" \
+    "test -scheme App4 -parallel-testing-worker-count 2 -maximum-concurrent-test-simulator-destinations 1$"
+  : >"$STUB_STATE/calls"
+  TEST_WORKERS_MAX=3 "$S/xcodebuild-lock" test -scheme App5 -parallel-testing-worker-count 1 >"$T/out" 2>&1
+  check "a worker count under the cap is kept" has "$STUB_STATE/calls" "test -scheme App5 -parallel-testing-worker-count 1 -maximum-concurrent"
 
   (umask 022 && "$S/heavy-slot" -- sh -c 'umask >"$0"' "$T/umask1")
   check "the command under heavy-slot keeps the caller's umask" is "$(cat "$T/umask1")" 0022
@@ -706,6 +973,28 @@ test_heavy_slot_and_build_lock() {
   unset HEAVY_MIN HEAVY_MAX BUILD_LOCK_SLOTS XCODEBUILD_REAL
 }
 
+# --status only looks: it makes no lock folder and no slot file, also through `satellites status`.
+test_heavy_slot_status() {
+  new_env heavy_slot_status
+  local H=$HOME/.cache/satellites/heavy
+  "$S/heavy-slot" --status >"$T/out" 2>&1
+  check "--status exits 0 before any slot was used" is "$?" 0
+  check "  it shows a slot that was never used as free" has "$T/out" "slot 1 (always open): free"
+  check "  it made no state folder" [ ! -e "$HOME/.cache/satellites" ]
+  mkdir -p "$H"
+  "$S/heavy-slot" --status >"$T/out" 2>&1
+  check "with a lock folder there, --status makes no slot file" is "$(ls -A "$H")" ""
+  "$S/setup" --status >"$T/out" 2>&1
+  check "satellites status shows the slots" has "$T/out" "heavy slot 1 (always open): free"
+  check "  and makes no slot file either" is "$(ls -A "$H")" ""
+  HEAVY_MAX=1 "$S/heavy-slot" -- true >"$T/out" 2>&1
+  check "a run makes the slot file" [ -f "$H/slot1" ]
+  HEAVY_MAX=1 "$S/heavy-slot" --status >"$T/out" 2>&1
+  check "a slot file that nothing holds is free" has "$T/out" "slot 1 (always open): free"
+  "$S/heavy-slot" --status --more >"$T/out" 2>&1
+  check "--status with another option is a usage error (exit 64)" is "$?" 64
+}
+
 test_capped_run() {
   new_env capped_run
   local t0=$SECONDS
@@ -713,6 +1002,10 @@ test_capped_run() {
   check "time limit: exit 124" is "$?" 124
   check "time limit: no traceback (EPERM on an unreaped child)" hasnt "$T/out" Traceback
   check "time limit: fast" [ $((SECONDS - t0)) -lt 25 ]
+  "$S/capped-run" --time 0.5 -- sleep 1.9 >"$T/out" 2>&1
+  check "a command that ends after its time limit, but before the next look at it, still exits 124, not 0" is "$?" 124
+  "$S/capped-run" --time 2 -- sleep 0.3 >"$T/out" 2>&1
+  check "a command that ends inside its time limit exits 0" is "$?" 0
   "$S/capped-run" --mem 100M --time 60 -- python3 -c 'import time; b = b"x" * (300 << 20); time.sleep(30)' >"$T/out" 2>&1
   check "memory limit: exit 125" is "$?" 125
   check "memory limit: says why" has "$T/out" "memory limit"
@@ -727,7 +1020,7 @@ test_capped_run() {
   for bad in "--time -5" "--time nan" "--mem 0" "--mem lots" "--grace inf" "--bogus"; do
     # shellcheck disable=SC2086
     "$S/capped-run" $bad -- true >"$T/out" 2>&1
-    check "bad option '$bad' exits 2" is "$?" 2
+    check "bad option '$bad' exits 64" is "$?" 64
   done
   "$S/capped-run" --help >"$T/out" 2>&1
   check "--help exits 0" is "$?" 0
@@ -866,6 +1159,63 @@ EOF
   check "nothing was deleted" hasnt "$STUB_STATE/calls" "simctl delete"
   "$S/job-sim" delete "$JOB" --apply >"$T/out" 2>&1
   check "once the registry can be read, the delete works" has "$STUB_STATE/calls" "simctl delete $JOB"
+}
+
+# A wrapper that cannot record its command's process group does not run the command: no outer
+# wrapper could count or stop that group, and the memory guard could not act on it.
+test_registration_required() {
+  new_env registration_required
+  mkdir -p "$HOME/.cache/satellites" "$T/app/bin"
+  : >"$HOME/.cache/satellites/groups" # a file where the folder of the records must be
+  "$S/capped-run" --time 10 -- sh -c 'echo ran >"$0"' "$T/ran1" >"$T/out" 2>&1
+  check "capped-run cannot record the process group: exit 125, not 0" is "$?" 125
+  check "  it says why" has "$T/out" "cannot record the process group"
+  check "  the command never ran" [ ! -e "$T/ran1" ]
+  "$S/job-sim" run r1 -- sh -c 'echo ran >"$0"' "$T/ran2" >"$T/out" 2>&1
+  check "job-sim run cannot record the process group: it fails" [ "$?" -ne 0 ]
+  check "  it says why" has "$T/out" "cannot record the process group"
+  check "  the command never ran" [ ! -e "$T/ran2" ]
+  check "  no simulator was created" hasnt "$STUB_STATE/calls" "simctl create"
+  printf '#!/bin/sh\necho "xcodebuild $*" >>"$STUB_STATE/calls"\n' >"$T/app/bin/xcodebuild"
+  chmod +x "$T/app/bin/xcodebuild"
+  (cd "$T/app" && PATH="$T/app/bin:$PATH" TEST_CHANGE_BUILD_TIMEOUT=15 "$S/test-change" --sim "$OTHER" --scheme App --derived-data "$T/dd" >"$T/out" 2>&1)
+  check "test-change cannot record the build's process group: the build fails (exit 1)" is "$?" 1
+  check "  it says why" has "$T/out" "cannot record the process group"
+  check "  the build never ran" hasnt "$STUB_STATE/calls" "xcodebuild build-for-testing"
+  rm "$HOME/.cache/satellites/groups"
+
+  # The record cannot be written after the command has started (a full disk, say): the command
+  # is stopped at once and reaped; it is never left to run without a record.
+  python3 - "$S/capped-run" >"$T/out" 2>&1 <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader("capped_run", sys.argv[1])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("capped_run", loader))
+loader.exec_module(mod)
+def full_disk(_pgid, _label, _job):
+    raise OSError(28, "No space left on device")
+mod.satlib.register_group = full_disk
+real, started = mod.subprocess.Popen, []
+def spy(*args, **kwargs):
+    started.append(real(*args, **kwargs))
+    return started[-1]
+mod.subprocess.Popen = spy
+try:
+    rc = mod.main(["--time", "60", "--grace", "1", "--", "sleep", "60"])
+except BaseException as e:
+    rc = f"raised {type(e).__name__}"
+print("exit", rc)
+print("reaped" if started and started[0].returncode is not None else "not reaped")
+try:
+    os.killpg(started[0].pid, 0)
+    print("still runs")
+    os.killpg(started[0].pid, 9)
+except ProcessLookupError:
+    print("gone")
+EOF
+  check "a record that cannot be written after the start: exit 125" has "$T/out" "^exit 125$"
+  check "  it says why" has "$T/out" "cannot record the process group"
+  check "  the command was stopped" has "$T/out" "^gone$"
+  check "  and reaped" has "$T/out" "^reaped$"
 }
 
 # A registered build is waited for as a whole: what it leaves running stays counted and stoppable.
@@ -1043,6 +1393,24 @@ test_memguard_apply() {
   local plain=$!
   waitfor "$T/reg.pid" && waitfor "$T/plain.pid"
   sleep 1
+  # The guard runs for weeks: an alert command that has ended must not stay behind as a zombie.
+  printf '#!/bin/sh\necho $$ >"%s"\n' "$T/alert.pid" >"$T/alert"
+  chmod +x "$T/alert"
+  MEMGUARD_ALERT_CMD=$T/alert MEMGUARD_LIMIT_MB=300 MEMGUARD_COMP_MB=100000000 MEMGUARD_INTERVAL=0.5 \
+    MEMGUARD_LOG=$T/observe.log "$S/memguard" >/dev/null 2>&1 &
+  local mg=$!
+  waitfor "$T/alert.pid"
+  check "in observe mode the guard runs the alert command" [ -s "$T/alert.pid" ]
+  local n=0
+  while [ "$n" -lt 50 ] && [ -n "$(ps -o stat= -p "$(cat "$T/alert.pid")" 2>/dev/null)" ]; do
+    sleep 0.2
+    n=$((n + 1))
+  done
+  check "an alert command that has ended is reaped, not left as a zombie of the guard" is \
+    "$(ps -o stat= -p "$(cat "$T/alert.pid")" 2>/dev/null | tr -d ' ')" ""
+  check "  observe mode stopped nothing" alive "$(cat "$T/reg.pid")"
+  kill "$mg" 2>/dev/null
+  wait "$mg" 2>/dev/null
   MEMGUARD_LIMIT_MB=300 MEMGUARD_COMP_MB=100000000 MEMGUARD_LOG=$T/apply.log "$S/memguard" --apply --once >"$T/out" 2>&1
   check "memguard --apply --once exits 0" is "$?" 0
   wait "$cr"
@@ -1057,6 +1425,44 @@ test_memguard_apply() {
   wait "$plain" 2>/dev/null
 }
 
+# memguard looks again right before each signal. What changed since the look that chose the
+# target (the group's record, the process behind the pid, a protection) keeps it from the signal.
+test_memguard_recheck() {
+  new_env memguard_recheck
+  local rule case
+  mg() { # case rule -> runs the helper; its output goes to $T/out, memguard's log to $T/log
+    config "PROTECTED_SIMS=$PROT\n"
+    : >"$T/log"
+    if [ "$2" = process ]; then
+      MEMGUARD_LOG=$T/log MEMGUARD_LIMIT_MB=256 MEMGUARD_COMP_MB=100000000 \
+        python3 "$REPO/tests/fixtures/memguard/recheck.py" "$REPO" "$1" process "$OTHER" >"$T/out" 2>&1
+    else
+      MEMGUARD_LOG=$T/log MEMGUARD_LIMIT_MB=100000000 MEMGUARD_GROUP_MIN_MB=64 \
+        python3 "$REPO/tests/fixtures/memguard/recheck.py" "$REPO" "$1" job "$OTHER" >"$T/out" 2>&1
+    fi
+  }
+  for rule in process job; do
+    mg none "$rule"
+    check "$rule rule, nothing changes before the signal: the registered work is stopped" has "$T/out" "^member: gone$"
+    check "  the log says STOPPED" has "$T/log" "STOPPED: "
+    for case in record protect; do
+      mg "$case" "$rule"
+      check "$rule rule, '$case' changes after the look that chose the target: no signal is sent" has "$T/out" "^signals: \[\]$"
+      check "  the work still runs" has "$T/out" "^member: runs$"
+      check "  the log says that it was not stopped" has "$T/log" "NOT STOPPED: "
+      check "  and nothing went wrong in the check" hasnt "$T/log" "check failed"
+    done
+  done
+  check "the log names the protection that came after the first look" has "$T/log" "names protected simulator $OTHER"
+  mg reused process
+  check "process rule, the pid is another process by the time of the signal: no signal is sent" has "$T/out" "^signals: \[\]$"
+  check "  the log says why" has "$T/log" "NOT STOPPED: .*is another process now"
+  mg joined job
+  check "job rule, a group that names a protected simulator joins the job after the first look: no signal is sent" has "$T/out" "^signals: \[\]$"
+  check "  the work still runs" has "$T/out" "^member: runs$"
+  check "  the log says why" has "$T/log" "NOT STOPPED: .*names protected simulator $PROT"
+}
+
 # ---------------------------------------------------------------- tests of changes
 
 test_test_change_args() {
@@ -1065,7 +1471,7 @@ test_test_change_args() {
   for a in "--scheme" "--sim" "--workers" "--scheme X --sim $OTHER --workers 9" "--scheme X --sim $OTHER Foo/bar"; do
     # shellcheck disable=SC2086
     limit 10 "$S/test-change" $a >"$T/out" 2>&1
-    check "'test-change $a' exits 2 at once" is "$?" 2
+    check "'test-change $a' exits 64 at once" is "$?" 64
   done
   config "PROTECTED_SIMS=$PROT\n"
   "$S/test-change" --scheme X --sim "$PROT" >"$T/out" 2>&1
@@ -1104,6 +1510,80 @@ test_test_change_runs() {
   done
   check "a failing test is named" has "$T/out-fail" "FAIL MathTests/testAdd()"
   check "every test skipped is a failure too" has "$T/out-skipped" "2 tests, 0 passed, 0 failed, 2 skipped"
+
+  # The number of test runners follows TEST_WORKERS_MAX and the Mac's memory, like the build lock.
+  tc() { (cd "$T/app" && PATH="$T/app/bin:$PATH" "$S/test-change" --sim "$OTHER" --scheme App --no-build --derived-data "$T/dd" "$@" >"$T/out" 2>&1); }
+  local ramgb
+  ramgb=$(($(/usr/sbin/sysctl -n hw.memsize) / 1073741824))
+  want=2
+  [ "$ramgb" -ge 32 ] || want=1
+  : >"$STUB_STATE/calls"
+  tc
+  check "without TEST_WORKERS_MAX the number of test runners follows RAM (${ramgb} GB -> $want)" has "$STUB_STATE/calls" "maximum-parallel-testing-workers $want$"
+  : >"$STUB_STATE/calls"
+  TEST_WORKERS_MAX=1 tc
+  check "TEST_WORKERS_MAX=1 in the environment: 1 test runner" has "$STUB_STATE/calls" "maximum-parallel-testing-workers 1$"
+  config "TEST_WORKERS_MAX=3\n"
+  : >"$STUB_STATE/calls"
+  tc
+  check "TEST_WORKERS_MAX=3 in the config: 3 test runners" has "$STUB_STATE/calls" "maximum-parallel-testing-workers 3$"
+  : >"$STUB_STATE/calls"
+  tc --workers 4
+  check "--workers above TEST_WORKERS_MAX is lowered to it" has "$STUB_STATE/calls" "maximum-parallel-testing-workers 3$"
+  check "  and test-change says so" has "$T/out" "workers 4 is above the limit of 3"
+  : >"$STUB_STATE/calls"
+  tc --workers 1
+  check "--workers under TEST_WORKERS_MAX is kept" has "$STUB_STATE/calls" "maximum-parallel-testing-workers 1$"
+  : >"$STUB_STATE/calls"
+  TEST_WORKERS_MAX=9 tc
+  check "a bad TEST_WORKERS_MAX stops test-change (exit 64)" is "$?" 64
+  check "  before any test runs" [ ! -s "$STUB_STATE/calls" ]
+  rm "$HOME/.config/satellites/config"
+}
+
+# PROTECTED_SIMS is read again before the build and before every test run: a simulator that
+# became protected, or a config that cannot be read again, stops test-change.
+test_test_change_protection() {
+  new_env test_change_protection
+  local C=$HOME/.config/satellites/config
+  config "PROTECTED_SIMS=$PROT\n"
+  mkdir -p "$T/app/bin"
+  # An xcodebuild that runs "$T/during-<action>", if it is there, while it "builds" or "tests".
+  cat >"$T/app/bin/xcodebuild" <<EOF
+#!/bin/sh
+echo "xcodebuild \$*" >>"\$STUB_STATE/calls"
+[ ! -x "$T/during-\$1" ] || "$T/during-\$1"
+exit 0
+EOF
+  chmod +x "$T/app/bin/xcodebuild"
+  tc() { (cd "$T/app" && PATH="$T/app/bin:$PATH" "$S/test-change" --sim "$OTHER" --scheme App --derived-data "$T/dd" "$@" >"$T/out" 2>&1); }
+  printf '#!/bin/sh\nprintf "PROTECTED_SIMS=%%s,%%s\\n" "%s" "%s" >"%s"\n' "$PROT" "$OTHER" "$C" >"$T/during-build-for-testing"
+  chmod +x "$T/during-build-for-testing"
+  tc
+  check "protected during the build: test-change stops (exit 64)" is "$?" 64
+  check "  it says that the simulator is protected now" has "$T/out" "the simulator $OTHER is protected now"
+  check "  the build ran" has "$STUB_STATE/calls" "xcodebuild build-for-testing"
+  check "  no test ran on the simulator" hasnt "$STUB_STATE/calls" "test-without-building"
+  rm "$T/during-build-for-testing"
+
+  config "PROTECTED_SIMS=$PROT\n"
+  : >"$STUB_STATE/calls"
+  printf '#!/bin/sh\nprintf "PROTECTED_SIMS=%%s,%%s\\n" "%s" "%s" >"%s"\n' "$PROT" "$OTHER" "$C" >"$T/during-test-without-building"
+  chmod +x "$T/during-test-without-building"
+  tc --no-build SettingsHostedTests
+  check "protected during the fast plan: test-change stops before the next run (exit 64)" is "$?" 64
+  check "  only the fast plan ran" is "$(count "$STUB_STATE/calls" "test-without-building")" 1
+  rm "$T/during-test-without-building"
+
+  config "PROTECTED_SIMS=$PROT\n"
+  : >"$STUB_STATE/calls"
+  printf '#!/bin/sh\nchmod 000 "%s"\n' "$C" >"$T/during-build-for-testing"
+  chmod +x "$T/during-build-for-testing"
+  tc
+  check "a config that cannot be read after the build: test-change stops (exit 64)" is "$?" 64
+  check "  it says why" has "$T/out" "cannot read the protected simulators again"
+  check "  no test ran" hasnt "$STUB_STATE/calls" "test-without-building"
+  chmod 600 "$C"
 }
 
 fastplan_cfg() { # key json-value -> edit the fixture config in $P
@@ -1126,6 +1606,17 @@ test_fast_test_plan() {
   check "an external logic base class is read" has "$T/list" "fast  SnapTests"
   check "a Swift Testing suite does not stop the generator" has "$T/list" "fast  MathSuite"
   check "markers in comments and strings are ignored" has "$T/list" "fast  PriceMathTests"
+  # A name refers to a window helper only where Swift would read it as that helper.
+  check "a local with the name of a helper function is not that helper" has "$T/list" "fast  URLTests "
+  check "nor is a member of another value, an argument label or a parameter" has "$T/list" "fast  URLMemberTests "
+  check "nor is a closure parameter" has "$T/list" "fast  ClosureHostTests "
+  check "a call of the helper on self is a use of it" has "$T/list" "ui    SelfHostTests  (uses window helper host"
+  # File-level variables: a window helper like a function, and never text of the class below them.
+  check "a file-level let that names a window type makes its user hosted" has "$T/list" "ui    LeakWindowTests  (uses window helper sharedWindow"
+  check "a file-level computed var too" has "$T/list" "ui    ComputedWindowTests  (uses window helper keyWindow"
+  check "a file-level var with a modifier too" has "$T/list" "ui    ShortNameTests  (uses window helper w;"
+  check "a class below a file-level window variable, which it does not use, stays in the fast plan" has "$T/list" "fast  TimeoutTests "
+  check "a local with the name of a file-level window variable is the local" has "$T/list" "fast  WidthTests "
   "$S/fast-test-plan" --root "$P" >"$T/out" 2>&1
   check "writes the fast plan" is "$?" 0
   check "the fast plan carries its marker" has "$P/MyAppFast.xctestplan" "(fast-test-plan)"
@@ -1218,7 +1709,7 @@ test_dev_cleanup() {
   check "Xcode's own DerivedData is only reported" has "$T/out" "report .*App-abc"
   check "the report deleted nothing" [ -d "$R/build-a" ] && check "nor the listed folder" [ -d "$L/listed-a" ]
   DERIVED_DATA_ROOT=$R "$S/dev-cleanup" --apply --only derived-data >"$T/out" 2>&1
-  check "--apply is refused (exit 2): 0.1.0 only reports" is "$?" 2
+  check "--apply is refused (exit 64): 0.1.0 only reports" is "$?" 64
   check "it says that automatic cleanup comes later" has "$T/out" "Automatic cleanup comes in a later version"
   check "--apply deleted nothing" [ -d "$R/build-a" ]
   DERIVED_DATA_ROOT=$U "$S/dev-cleanup" --only derived-data >"$T/out" 2>&1
@@ -1319,7 +1810,7 @@ test_dev_cleanup_simulators() {
   check "a simulator whose job still runs is kept" has "$T/out" "keep .*iPhone-busy-dddddd .*(its job still runs"
   check "a protected simulator is kept, even with a record" has "$T/out" "keep .*iPhone mine.* (protected"
   "$S/dev-cleanup" --apply --only simulators >"$T/out" 2>&1
-  check "--apply is refused (exit 2)" is "$?" 2
+  check "--apply is refused (exit 64)" is "$?" 64
   check "no simulator was ever deleted" hasnt "$STUB_STATE/calls" "simctl delete"
   check "no simulator was shut down either" hasnt "$STUB_STATE/calls" "simctl shutdown"
   kill "$owner" 2>/dev/null
@@ -1356,6 +1847,11 @@ test_dev_cleanup_json() {
   check "--json exits 0" is "$?" 0
   check "stdout is one JSON object, version 1" is "$(jget "$T/out" 'd["version"]')" 1
   check "with free_gb, complete and stopped" is "$(jget "$T/out" '[type(d["free_gb"]).__name__, d["complete"], d["stopped"]]')" '["float", true, null]'
+  check "free_gb is in binary GB (1073741824 bytes), like every other size that Satellites prints" is \
+    "$(python3 -c 'import json, os, sys
+d, st = json.load(open(sys.argv[1])), os.statvfs(os.path.expanduser("~"))
+gib = st.f_bavail * st.f_frsize / 1073741824
+print(abs(d["free_gb"] - gib) < max(0.5, gib * 0.03))' "$T/out")" True
   check "every item has exactly the documented fields" is "$(jget "$T/out" 'sorted({",".join(sorted(i)) for i in d["items"]})')" \
     '["delete_command,kind,last_used,name,path_or_udid,reason,safe_to_delete,size_bytes,why_not"]'
   check "safe_to_delete, a command and no why_not always go together" is \
@@ -1407,7 +1903,7 @@ for i in json.load(open(sys.argv[1]))["items"]:
   "$S/dev-cleanup" --only derived-data >"$T/text" 2>&1
   check "the text report stays the default" has "$T/text" "by hand: $SAT_BIN cleanup delete $R/build-a --apply$"
   "$S/dev-cleanup" --json --log "$T/log" >"$T/out" 2>&1
-  check "--json with --log is a usage error" is "$?" 2
+  check "--json with --log is a usage error (exit 64)" is "$?" 64
   mv "$HOME/.Trash" "$T/trash-away"
   "$S/dev-cleanup" --json --only derived-data >"$T/out" 2>/dev/null
   check "without a usable Trash, a build folder is not safe and has no command" is \
@@ -1561,9 +2057,9 @@ EOF
   check "  the folder left its root" [ ! -e "$R/build-c" ]
 
   "$S/dev-cleanup" delete >"$T/out" 2>&1
-  check "delete without a path is a usage error" is "$?" 2
+  check "delete without a path is a usage error (exit 64)" is "$?" 64
   "$S/dev-cleanup" delete "$R/build-b" --force >"$T/out" 2>&1
-  check "an unknown option is a usage error" is "$?" 2
+  check "an unknown option is a usage error (exit 64)" is "$?" 64
   check "  and deletes nothing" [ -d "$R/build-b" ]
 }
 
@@ -1615,6 +2111,80 @@ test_dev_cleanup_ownership() {
   check "nothing went to the Trash" is "$(find "$HOME/.Trash" -mindepth 1 | wc -l | tr -d ' ')" 0
   "$S/dev-cleanup" delete "$R/build-plain" --apply >"$T/del" 2>&1
   check "the plain build folder can still be moved to the Trash" is "$?" 0
+
+  # The setup file proves a root only when it is a real file with the text that Satellites wrote:
+  # a file of that name with other text, or a symlink to such a file, proves nothing.
+  new_env dev_cleanup_marker
+  mktrash
+  local N=$T/roots/notes L=$T/roots/linked G=$T/roots/good
+  mkdir -p "$N" "$L" "$G" "$T/elsewhere"
+  echo "my notes" >"$N/.satellites-root"
+  echo "made by satellites setup" >"$T/elsewhere/marker"
+  ln -s "$T/elsewhere/marker" "$L/.satellites-root"
+  echo "made by satellites setup; dev-cleanup may suggest deleting idle build folders in here" >"$G/.satellites-root"
+  for d in "$N" "$L" "$G"; do mkdd "$d/build-a"; done
+  mkdir -p "$G/ModuleCache.noindex/x" "$G/SDKStatCaches.noindex"
+  echo "not a cache at all" >"$G/ModuleCache.noindex/x/notes.txt"
+  old "$T/roots" "$T/elsewhere"
+  for d in "$N" "$L"; do
+    DERIVED_DATA_ROOT=$d "$S/dev-cleanup" --json --only derived-data >"$T/out" 2>/dev/null
+    check "a .satellites-root that Satellites did not write (${d##*/}): its folders are not safe to delete" is \
+      "$(jget "$T/out" "[it['$d/build-a'][k] for k in ('safe_to_delete', 'delete_command')]")" '[false, null]'
+    DERIVED_DATA_ROOT=$d "$S/dev-cleanup" delete "$d/build-a" --apply >"$T/del" 2>&1
+    check "  delete refuses (exit 1)" is "$?" 1
+    check "  the folder is still there" [ -d "$d/build-a/Build" ]
+  done
+  export DERIVED_DATA_ROOT=$G
+  "$S/dev-cleanup" --json --only derived-data >"$T/out" 2>/dev/null
+  check "a root with the setup file as Satellites wrote it: its build folder is safe to delete" is "$(jget "$T/out" "it['$G/build-a']['safe_to_delete']")" true
+  # A folder that has only the name of an Xcode cache: nothing inside proves what it is.
+  for d in ModuleCache.noindex SDKStatCaches.noindex; do
+    check "a folder with only the name of an Xcode cache ($d) is not safe to delete and has no command" is \
+      "$(jget "$T/out" "[it['$G/$d'][k] for k in ('safe_to_delete', 'delete_command')]")" '[false, null]'
+  done
+  check "  why: a person decides" is "$(jget "$T/out" "it['$G/ModuleCache.noindex']['why_not'].endswith('a person decides')")" true
+  "$S/dev-cleanup" --only derived-data >"$T/text" 2>&1
+  check "  the text report shows it as a report line" has "$T/text" "^report .*ModuleCache.noindex (.*a person decides"
+  "$S/dev-cleanup" delete "$G/ModuleCache.noindex" --apply >"$T/del" 2>&1
+  check "  delete refuses it (exit 1)" is "$?" 1
+  check "  what it holds is still there" has "$G/ModuleCache.noindex/x/notes.txt" "not a cache at all"
+  check "nothing went to the Trash" is "$(find "$HOME/.Trash" -mindepth 1 | wc -l | tr -d ' ')" 0
+}
+
+# A Homebrew install: the commands that Satellites prints name the stable opt path, not the
+# versioned Cellar path, so they still work after `brew upgrade`.
+test_homebrew_paths() {
+  new_env homebrew_paths
+  local B=$T/brew K R=$T/roots/shared sat line
+  K=$B/Cellar/satellites/9.9.9
+  sat=$B/opt/satellites/libexec/bin/satellites
+  mkdir -p "$K/libexec" "$B/opt" "$R"
+  cp -R "$REPO/bin" "$REPO/scripts" "$REPO/VERSION" "$K/libexec/"
+  ln -s ../Cellar/satellites/9.9.9 "$B/opt/satellites"
+  echo "made by satellites setup" >"$R/.satellites-root"
+  mkdd "$R/build-a"
+  old "$R"
+  mktrash
+  export DERIVED_DATA_ROOT=$R
+  "$B/opt/satellites/libexec/scripts/dev-cleanup" --json --only derived-data >"$T/out" 2>/dev/null
+  check "cleanup --json: the delete command starts with the opt path" is "$(jget "$T/out" "it['$R/build-a']['delete_command'][0]")" "\"$sat\""
+  # As the command of the Homebrew formula runs it: SATELLITES_ROOT is the opt path.
+  SATELLITES_ROOT=$B/opt/satellites/libexec "$K/libexec/bin/satellites" cleanup --only derived-data >"$T/text" 2>&1
+  check "the text report prints the opt path too" has "$T/text" "by hand: $sat cleanup delete $R/build-a --apply$"
+  check "  and never the versioned Cellar path" hasnt "$T/text" "Cellar"
+  sleep 60 &
+  local dead=$!
+  mksim "$LEAK" "job-sim-left-aaaaaa"
+  mkrec "$LEAK" "job-sim-left-aaaaaa" "$dead"
+  kill "$dead"
+  wait "$dead" 2>/dev/null
+  old "$HOME/Library/Developer/CoreSimulator"
+  "$K/libexec/scripts/job-sim" reap >"$T/reap" 2>&1
+  line=$(sed -n "s/^  delete it by hand, when it has been idle CLEANUP_SIM_IDLE_DAYS: \(.*$LEAK.*\)/\1/p" "$T/reap")
+  check "job-sim reap prints the opt path" is "$line" "$sat job-sim delete $LEAK --apply"
+  (eval "$line") >"$T/del" 2>&1
+  check "  the printed command runs (exit 0)" is "$?" 0
+  check "  and deletes the leftover through job-sim (stub)" has "$STUB_STATE/calls" "simctl delete $LEAK"
 }
 
 # ---------------------------------------------------------------- setup
@@ -1671,10 +2241,18 @@ test_setup_and_undo() {
   check "the .zshrc in the home folder is still a symlink" [ -L "$HOME/.zshrc" ]
   check "the rc file keeps its mode" is "$(stat -f %Lp "$HOME/dotfiles/zshrc")" 600
   local zpath
-  zpath=$(HOME=$HOME zsh -f -c 'source ~/.zshenv; print -r -- $PATH')
+  # A real start of zsh, with a clean environment: no file is sourced by hand.
+  zpath=$(env -i HOME="$HOME" PATH="$BASE_PATH" zsh -c 'print -r -- $PATH')
   check "a non-interactive zsh finds the build lock first" is "${zpath%%:*}" "$HOME/.local/share/satellites/bin"
+  zpath=$(env -i HOME="$HOME" PATH="$BASE_PATH" zsh -l -c 'print -r -- $PATH')
+  check "a login zsh finds it first too (after path_helper)" is "${zpath%%:*}" "$HOME/.local/share/satellites/bin"
   zpath=$(HOME=$HOME zsh -f -c 'source ~/.zshenv; PATH=/usr/bin:/bin:$PATH; source ~/.zshrc; print -r -- $PATH')
   check "the .zshrc puts it first again, once" is "$(printf '%s' "$zpath" | tr ':' '\n' | grep -cxF "$HOME/.local/share/satellites/bin")" 1
+  env -i HOME="$HOME" PATH="$BASE_PATH" STUB_STATE="$STUB_STATE" XCODEBUILD_REAL="$STUBS/xcodebuild-real" BUILD_LOCK_SLOTS=1 \
+    zsh -c 'xcodebuild build -scheme ViaPath; xcodebuild --help' >"$T/out" 2>&1
+  check "xcodebuild in that zsh runs through the build lock (stub)" has "$STUB_STATE/calls" "xcodebuild-real build -scheme ViaPath"
+  check "  it held a build slot" [ -f "$HOME/.cache/satellites/build-lock/slot1.info" ]
+  check "  xcodebuild --help there is a question for xcodebuild, not for Satellites" has "$STUB_STATE/calls" "xcodebuild-real --help"
   check "Time Machine exclusions were added" has "$STUB_STATE/calls" "tmutil addexclusion $HOME/Library/Developer/Xcode/DerivedData"
   check "a missing folder is skipped, not created" has "$T/tm" "skip .*XCTestDevices does not exist"
   "$S/setup" --status >"$T/status" 2>&1
@@ -1807,6 +2385,84 @@ test_setup_safety() {
     check "  it says why" has "$T/out" "FAILED  Time Machine: $root is not excluded"
   done
   check "the last one: a folder that holds git checkouts" has "$T/out" "it holds git checkouts"
+
+  # Time Machine: an exclusion is added, and recorded for undo, only when tmutil says plainly
+  # that the folder is included. An unknown state is left as it is.
+  new_env setup_tm_unknown
+  local X=$HOME/Library/Developer/Xcode/DerivedData
+  mkdir -p "$X"
+  STUB_ISEXCLUDED_FAIL=1 "$S/setup" --no-agents --time-machine >"$T/out" 2>&1
+  check "tmutil cannot say whether a folder is excluded: that step fails (exit 1)" is "$?" 1
+  check "  it says that it cannot tell" has "$T/out" "FAILED  Time Machine: cannot tell whether $X is excluded"
+  check "  no exclusion is added" hasnt "$STUB_STATE/calls" "tmutil addexclusion"
+  check "  and none is recorded for undo" hasnt "$HOME/.config/satellites/setup-manifest" "^tm"
+  STUB_ISEXCLUDED_SAYS="no answer that setup knows" "$S/setup" --no-agents --time-machine >"$T/out" 2>&1
+  check "an answer that is neither [Excluded] nor [Included]: the same (exit 1)" is "$?" 1
+  check "  no exclusion is added" hasnt "$STUB_STATE/calls" "tmutil addexclusion"
+  echo "$X" >"$STUB_STATE/excluded" # your own exclusion, from before Satellites
+  "$S/setup" --no-agents --time-machine >"$T/out" 2>&1
+  check "a folder that you excluded yourself is kept" has "$T/out" "kept    Time Machine already skips $X"
+  check "  and not recorded as setup's" hasnt "$HOME/.config/satellites/setup-manifest" "^tm.*$X\$"
+  "$S/setup" --undo --apply >"$T/out" 2>&1
+  check "  so undo leaves your exclusion" hasnt "$STUB_STATE/calls" "tmutil removeexclusion $X"
+  check "  while it removes the one that setup added" has "$STUB_STATE/calls" "tmutil removeexclusion $HOME/.derived"
+
+  # A path that would run as code inside a file that setup writes is refused.
+  new_env setup_path_chars
+  local bad
+  for bad in 'ho$(touch pwned)me' 'ho`touch pwned`me' "ho
+me"; do
+    mkdir -p "$T/$bad"
+    HOME="$T/$bad" "$S/setup" --no-agents --build-lock >"$T/out" 2>&1
+    check "a home folder with \$, \` or a line break in its name is refused (exit 64)" is "$?" 64
+    check "  nothing was written there" is "$(find "$T/$bad" -mindepth 1 | wc -l | tr -d ' ')" 0
+  done
+  "$S/setup" --no-agents --build-lock >"$T/out" 2>&1
+  check "in the build lock, every path stands in single quotes (never where the shell reads it as code)" is \
+    "$(grep -F "$HOME" "$HOME/.local/share/satellites/bin/xcodebuild" | grep -cv "^[a-z]*='[^']*'\$")" 0
+}
+
+# undo reads every option, and removes a LaunchAgent's file and its manifest line only when
+# the job is proven unloaded.
+test_setup_undo_checks() {
+  new_env setup_undo_options
+  local M=$HOME/.config/satellites/setup-manifest
+  "$S/setup" --agents memguard >"$T/out" 2>&1
+  "$S/setup" --undo --dry-run --not-an-option >"$T/out" 2>&1
+  check "undo with an unknown second option is a usage error (exit 64)" is "$?" 64
+  "$S/setup" --undo --apply --dry-run >"$T/out" 2>&1
+  check "undo --apply --dry-run is refused (exit 64): they exclude each other" is "$?" 64
+  check "  nothing was removed" [ -f "$(agent memguard)" ]
+  "$S/setup" --undo --dry-run --apply >"$T/out" 2>&1
+  check "  in the other order too (exit 64)" is "$?" 64
+  check "  nothing was removed" [ -f "$(agent memguard)" ]
+  check "  nothing was unloaded" hasnt "$STUB_STATE/calls" "launchctl bootout"
+  "$S/setup" --apply-memguard --observe-memguard >"$T/out" 2>&1
+  check "setup --apply-memguard --observe-memguard is refused (exit 64)" is "$?" 64
+
+  # A bootout that fails: the job still runs, so its file and its manifest line stay.
+  STUB_BOOTOUT_FAIL=1 "$S/setup" --undo --apply >"$T/out" 2>&1
+  check "a LaunchAgent that cannot be stopped: undo fails (exit 1)" is "$?" 1
+  check "  it says so" has "$T/out" "FAILED  stop and remove LaunchAgent local.satellites.memguard"
+  check "  its file is kept" [ -f "$(agent memguard)" ]
+  check "  its manifest line is kept" has "$M" "$(agent memguard)"
+  "$S/setup" --undo --apply >"$T/out" 2>&1
+  check "a second undo, once the job can be stopped, removes it (exit 0)" is "$?" 0
+  check "  its file is gone" [ ! -e "$(agent memguard)" ]
+  check "  the job is not loaded" hasnt "$STUB_STATE/loaded" "local.satellites.memguard"
+
+  # A plist that someone removed: the job that setup loaded still runs. undo stops it.
+  new_env setup_undo_missing_plist
+  M=$HOME/.config/satellites/setup-manifest
+  "$S/setup" --agents memguard >"$T/out" 2>&1
+  rm "$(agent memguard)"
+  STUB_BOOTOUT_FAIL=1 "$S/setup" --undo --apply >"$T/out" 2>&1
+  check "a LaunchAgent whose file is gone and that cannot be stopped: undo fails (exit 1)" is "$?" 1
+  check "  its manifest line is kept" has "$M" "$(agent memguard)"
+  "$S/setup" --undo --apply >"$T/out" 2>&1
+  check "a LaunchAgent whose file is gone: undo exits 0" is "$?" 0
+  check "  and it unloaded the job" hasnt "$STUB_STATE/loaded" "local.satellites.memguard"
+  check "  the manifest is empty now" [ ! -e "$M" ]
 }
 
 # --protect-existing leaves out simulators whose runtime is gone: the gate could never find them.
@@ -1959,6 +2615,30 @@ test_setup_shells() {
   "$S/setup" --no-agents >"$T/out" 2>&1
   check "a leading ~/ in DERIVED_DATA_ROOT: the folder is in the home folder" [ -f "$HOME/builds/.satellites-root" ]
   check "no literal '~' folder" [ ! -e "$T/~" ]
+
+  # With ZDOTDIR set, zsh reads its files from that folder: a zsh that starts with it must find
+  # the build lock, and so must a zsh that starts without it.
+  new_env setup_zdotdir
+  local zpath f
+  mkdir -p "$T/zsh"
+  ZDOTDIR=$T/zsh "$S/setup" --no-agents --build-lock >"$T/out" 2>&1
+  check "with ZDOTDIR set: setup exits 0" is "$?" 0
+  zpath=$(env -i HOME="$HOME" ZDOTDIR="$T/zsh" PATH="$BASE_PATH" zsh -c 'print -r -- $PATH')
+  check "a non-interactive zsh that starts with ZDOTDIR finds the build lock first" is "${zpath%%:*}" "$HOME/.local/share/satellites/bin"
+  zpath=$(env -i HOME="$HOME" ZDOTDIR="$T/zsh" PATH="$BASE_PATH" zsh -l -c 'print -r -- $PATH')
+  check "a login zsh with ZDOTDIR finds it first too" is "${zpath%%:*}" "$HOME/.local/share/satellites/bin"
+  zpath=$(env -i HOME="$HOME" PATH="$BASE_PATH" zsh -c 'print -r -- $PATH')
+  check "a zsh that starts without ZDOTDIR finds it first too (~/.zshenv)" is "${zpath%%:*}" "$HOME/.local/share/satellites/bin"
+  ZDOTDIR=$T/zsh "$S/setup" --no-agents --build-lock >"$T/out" 2>&1
+  check "a second setup adds no second PATH block" is "$(count "$T/zsh/.zshenv" '>>> satellites build lock >>>')" 1
+  ZDOTDIR=$T/zsh "$S/setup" --undo --apply >"$T/out" 2>&1
+  check "undo with ZDOTDIR exits 0" is "$?" 0
+  for f in "$T/zsh/.zshenv" "$T/zsh/.zprofile" "$T/zsh/.zshrc" "$HOME/.zshenv"; do
+    check "undo removed the PATH block from ${f#"$T"/}" hasnt "$f" "satellites build lock"
+  done
+  ZDOTDIR=zsh "$S/setup" --no-agents --build-lock >"$T/out" 2>&1
+  check "a ZDOTDIR that is not an absolute path is refused (exit 64)" is "$?" 64
+  check "  no PATH block was written through it" hasnt "$T/zsh/.zshenv" "satellites build lock"
 }
 
 # ---------------------------------------------------------------- the rest
@@ -1974,14 +2654,93 @@ test_dispatcher() {
   ln -s "$REPO/bin/satellites" "$T/satellites"
   "$T/satellites" capped-run --time 5 -- sh -c 'exit 7' >"$T/out" 2>&1
   check "a symlinked dispatcher finds the scripts and passes the exit code" is "$?" 7
-  "$REPO/bin/satellites" help >"$T/out" 2>&1
-  check "help lists the commands" has "$T/out" "satellites setup"
+  local c
+  for c in help --help -h; do
+    "$REPO/bin/satellites" "$c" >"$T/out" 2>"$T/err"
+    check "satellites $c exits 0" is "$?" 0
+    check "  its first line says what the tool does" is "$(head -1 "$T/out")" \
+      "satellites: keep a Mac responsive while many Xcode builds and iOS simulators run."
+    check "  then comes the usage line" is "$(sed -n 3p "$T/out")" "Usage: satellites <command> [options]"
+    check "  nothing is on stderr" [ ! -s "$T/err" ]
+  done
+  for c in setup status undo health cleanup heavy-slot job-sim capped-run xcodebuild-lock test-change fast-test-plan \
+    memguard simslim-guard load-logger active-work-gate; do
+    check "help lists the command $c" has "$T/out" "^  $c "
+  done
+  check "help names every health verdict" has "$T/out" "OK, WAIT, STOP, UNKNOWN or LOW-DISK"
+  check "help says nothing about how the wrapper is built" hasnt "$T/out" "no logic of its own"
   "$REPO/bin/satellites" capped-run --time 5 -- sh -c 'command -v satellites' >"$T/out" 2>&1
   check "a command inside finds satellites in a clone that is not in PATH" is "$(cat "$T/out")" "$REPO/bin/satellites"
   BUILD_LOCK=0 XCODEBUILD_REAL=$STUBS/xcodebuild-real "$REPO/bin/satellites" xcodebuild-lock -version >"$T/out" 2>&1
   check "the dispatcher runs xcodebuild-lock" has "$STUB_STATE/calls" "xcodebuild-real -version"
   "$S/setup" --help >"$T/out" 2>&1
   check "setup --help prints the header, not code" hasnt "$T/out" "sat_here"
+}
+
+# Every command answers -h and --help before anything else: usage on stdout, exit 0. It needs no
+# config (a broken one does not stop it), makes no file and runs no tool.
+test_help() {
+  new_env help
+  config "this line is not a setting\n" # stops every script, but not its help
+  export XCODEBUILD_REAL=$STUBS/xcodebuild-real
+  local c flag before
+  : >"$STUB_STATE/calls"
+  before=$(find "$T" | LC_ALL=C sort)
+  for c in setup status undo health cleanup active-work-gate capped-run dev-cleanup fast-test-plan health-check \
+    heavy-slot job-sim load-logger memguard simslim-guard test-change xcodebuild-lock; do
+    for flag in --help -h; do
+      "$REPO/bin/satellites" "$c" "$flag" >"$T/out" 2>"$T/err"
+      check "satellites $c $flag exits 0" is "$?" 0
+      check "  its usage is on stdout" [ -s "$T/out" ]
+      check "  nothing is on stderr" [ ! -s "$T/err" ]
+    done
+  done
+  rm -f "$T/out" "$T/err"
+  check "no help call made a file, wrote a log or took a lock" is "$(find "$T" | LC_ALL=C sort)" "$before"
+  check "  none of them ran simctl, xcodebuild, launchctl or tmutil" [ ! -s "$STUB_STATE/calls" ]
+
+  new_env help_options
+  export XCODEBUILD_REAL=$STUBS/xcodebuild-real
+  "$S/setup" --dry-run --no-agents --help >"$T/out" 2>&1
+  check "--help after other options is still help (exit 0)" is "$?" 0
+  check "  it is the help, not a setup run" hasnt "$T/out" "dry run: nothing changes"
+  "$S/memguard" --bogus --help >"$T/out" 2>&1
+  check "  for memguard too" is "$?" 0
+  "$S/capped-run" -- sh -c 'echo "got $1"' _ --help >"$T/out" 2>&1
+  check "what follows -- belongs to the command: capped-run passes --help on" is "$(cat "$T/out")" "got --help"
+  "$S/heavy-slot" -- sh -c 'echo "got $1"' _ -h >"$T/out" 2>&1
+  check "  heavy-slot too" is "$(cat "$T/out")" "got -h"
+  "$S/heavy-slot" sh -c 'echo "got $1"' _ --help >"$T/out" 2>&1
+  check "  also when its command comes without --" is "$(cat "$T/out")" "got --help"
+  "$S/xcodebuild-lock" --help >"$T/out" 2>&1
+  check "xcodebuild-lock --help prints its own help" has "$T/out" "one build lock for every xcodebuild"
+  check "  it took no build slot" [ ! -e "$HOME/.cache/satellites/build-lock" ]
+  check "  and did not run xcodebuild" hasnt "$STUB_STATE/calls" "xcodebuild-real"
+  SATELLITES_XCODEBUILD_SHIM=1 "$S/xcodebuild-lock" --help >"$T/out" 2>&1
+  check "called as xcodebuild (through the PATH entry of setup), --help goes to xcodebuild" has "$STUB_STATE/calls" "xcodebuild-real --help"
+  check "  without a wait for a build slot" [ ! -e "$HOME/.cache/satellites/build-lock" ]
+
+  # A usage error is exit 64 everywhere, and its message starts with the command that was run.
+  for c in "nonsense" "setup --bogus" "status --bogus" "undo --bogus" "health --bogus" "health -q -q" "cleanup --bogus" \
+    "cleanup --apply" "cleanup delete" "cleanup --json --log $T/log" "capped-run" "capped-run --bogus -- true" "job-sim" \
+    "job-sim bogus" "job-sim delete" "job-sim delete not-a-udid" "job-sim reap --apply" "job-sim run --slim -- true" \
+    "test-change" "test-change --bogus" "test-change --scheme" "fast-test-plan --bogus" "memguard --bogus" "heavy-slot" \
+    "heavy-slot --bogus" "simslim-guard" "simslim-guard erase $OTHER" "load-logger --bogus" "active-work-gate --bogus"; do
+    # shellcheck disable=SC2086 # the command and its arguments
+    "$REPO/bin/satellites" $c >"$T/out" 2>&1
+    check "usage error: 'satellites $c' exits 64" is "$?" 64
+  done
+  check "none of them ran a tool" hasnt "$STUB_STATE/calls" "simctl create\|simctl delete\|launchctl\|tmutil"
+  "$REPO/bin/satellites" undo --bogus >"$T/out" 2>&1
+  check "an error of undo names undo" has "$T/out" "^satellites undo: unknown option --bogus"
+  "$REPO/bin/satellites" status --bogus >"$T/out" 2>&1
+  check "an error of status names status" has "$T/out" "^satellites status: "
+  "$REPO/bin/satellites" cleanup --apply >"$T/out" 2>&1
+  check "an error of cleanup names cleanup" has "$T/out" "^satellites cleanup: the report has no --apply"
+  "$REPO/bin/satellites" health --bogus >"$T/out" 2>&1
+  check "an error of health names health" has "$T/out" "^satellites health: unknown option --bogus"
+  PROTECTED_SIMS=not-a-udid "$REPO/bin/satellites" cleanup --only simulators >"$T/out" 2>&1
+  check "a bad setting under cleanup names cleanup too" has "$T/out" "^satellites cleanup: PROTECTED_SIMS holds"
 }
 
 test_health_and_logger() {
@@ -1998,6 +2757,22 @@ test_health_and_logger() {
   check "low disk is not a reason to wait" has "$T/out" "waiting does not free it"
   check "low disk alone is LOW-DISK (4), unless memory says more" grep -Eq "verdict: (LOW-DISK|WAIT|STOP)" "$T/out"
   [ "$rc" -ne 4 ] || check "LOW-DISK exits 4" has "$T/out" "verdict: LOW-DISK"
+  # A build is every xcodebuild of this user: with or without an action word (the default action
+  # is build), also from a folder with a space in its name. A call that only asks for
+  # information is not a build.
+  mkdir -p "$T/Xcode Beta/bin"
+  ln -s /bin/sleep "$T/Xcode Beta/bin/xcodebuild"
+  "$T/Xcode Beta/bin/xcodebuild" 30 &
+  local build=$! info
+  (exec -a xcodebuild sh -c 'sleep 30; :' -scheme MyApp -showBuildSettings) &
+  info=$!
+  sleep 1
+  "$S/health-check" >"$T/out" 2>&1
+  check "an xcodebuild without an action word, in a folder with a space in its name, is listed as a build" has "$T/out" "^$build .*Xcode Beta/bin/xcodebuild 30"
+  check "  and counted" has "$T/out" "^== builds and test runs: [1-9]"
+  check "an xcodebuild that only asks for information is not a build" hasnt "$T/out" "^$info "
+  kill "$build" "$info" 2>/dev/null
+  wait "$build" "$info" 2>/dev/null
   LOAD_LOG_THRESHOLD=0 LOAD_LOG_FILE=$T/load.log "$S/load-logger"
   check "load-logger exits 0" is "$?" 0
   if [ -f "$T/load.log" ]; then
@@ -2027,6 +2802,65 @@ EOF
   [ -s "$out" ] && sed 's/^/   /' "$out"
 }
 
+# The Homebrew formula installs the pages in its documentation folder. Every local link in an
+# installed page must lead to something that is installed there too; and the formula's own test
+# must hold for this checkout.
+test_formula() {
+  current=formula
+  local out=$TMP_ROOT/formula.txt
+  mkdir -p "$TMP_ROOT"
+  (cd "$REPO" && python3 - <<'EOF') >"$out"
+import os, re, subprocess
+rb = open("packaging/homebrew/Formula/satellites.rb", encoding="utf-8").read()
+names = lambda text: re.findall(r'"([^"]+)"', text)
+libexec = {n for m in re.finditer(r'^\s*libexec\.install\s+((?:"[^"]+",?\s*)+)', rb, re.M) for n in names(m.group(1))}
+tops = {n for m in re.finditer(r'^\s*doc\.install\s+((?:"[^"]+",?\s*)+)', rb, re.M) for n in names(m.group(1))}
+# (doc/"a/b").install "a/b/file" puts the file in a/b; doc.install_symlink libexec/"x" links x to the installed x.
+tops |= {f"{folder}/{os.path.basename(src)}" for folder, src in re.findall(r'\(doc/"([^"]+)"\)\.install\s+"([^"]+)"', rb)}
+tops |= {n for n in re.findall(r'doc\.install_symlink\s+libexec/"([^"]+)"', rb) if n in libexec}
+def installed(path):
+    return any(path == t or path.startswith(t + "/") for t in tops) and os.path.exists(path)
+for t in sorted(tops):
+    if not os.path.exists(t):
+        print(f"the formula installs {t}, which is not in the repository")
+files = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "*.md"], capture_output=True, text=True).stdout.split()
+for f in files:
+    if not installed(f):
+        continue
+    text = open(f, encoding="utf-8").read()
+    for target in re.findall(r"\]\(([^)\s]+)\)", text) + re.findall(r'(?:src|href)="([^"]+)"', text):
+        if re.match(r"^(https?:|mailto:|#)", target):
+            continue
+        path = os.path.normpath(os.path.join(os.path.dirname(f), target.split("#")[0]))
+        if not installed(path):
+            print(f"{f}: the link {target} has no destination in the installed pages")
+version = open("VERSION", encoding="utf-8").read().strip()
+for want, args in re.findall(r'assert_match "([^"]+)", shell_output\("#\{bin\}/satellites ([^"]+)"\)', rb):
+    want = want.replace("#{version}", version)
+    got = subprocess.run(["bin/satellites", *args.split()], capture_output=True, text=True).stdout
+    if want not in got:
+        print(f"the formula's test expects 'satellites {args}' to print '{want}', and it does not")
+EOF
+  check "every local link in a page that the Homebrew formula installs has a destination there, and the formula's test holds" \
+    is "$(wc -l <"$out" | tr -d ' ')" 0
+  [ -s "$out" ] && sed 's/^/   /' "$out"
+}
+
+# The workflows: a job that runs tests/run.sh fetches the whole history (the privacy scan reads it,
+# and a shallow checkout is a skipped test), every job tests the default ref (for a pull request:
+# the merged result), and a release is checked on the same runners as every push.
+test_workflows() {
+  current=workflows
+  local W=$REPO/.github/workflows f
+  for f in ci.yml release.yml; do
+    check "$f fetches the whole history for the tests" has "$W/$f" "^ *fetch-depth: 0$"
+  done
+  for f in ci.yml install.yml release.yml; do
+    check "$f checks out the default ref, not a commit that it picks itself" hasnt "$W/$f" "^ *ref:"
+  done
+  check "a release is checked on the same runners as every push" is "$(sed -n 's/^ *os: *//p' "$W/release.yml")" "$(sed -n 's/^ *os: *//p' "$W/ci.yml")"
+}
+
 # SETUP.md step 1: the tool check must not fail when only optional tools are missing
 # (the playbook tells the agent to stop on a failed command).
 test_setup_md_tool_check() {
@@ -2045,9 +2879,19 @@ test_setup_md_tool_check() {
 }
 
 # The privacy scan of every tracked file (what a release ships, tests included)
-# and of the whole history that a push publishes (git log -p HEAD, with author
-# and committer). It runs in the current folder, a git checkout, and prints one
-# line per finding: where it is and which rule it broke, never the text.
+# and of the whole history that a push publishes (git log -p HEAD): every commit
+# message and every changed line. It runs in the current folder, a git checkout,
+# and prints one line per finding: where it is and which rule it broke, never
+# the text. A git call that fails is a finding too, never a clean scan. In a
+# shallow checkout it prints a line that starts with "shallow:": the history
+# scan is not complete there.
+# The identities of the commits (author, committer, and the lines of a message
+# that name a person with an address: Signed-off-by, Co-authored-by and the
+# like) are scanned only with SATELLITES_MAINTAINER_CHECK=1. That check is for
+# the maintainer's own commits, before a push: a contributor's own name and
+# email address, or the merge commit of a hosting service, must not fail the
+# tests. With it, an identity must be the owner's GitHub noreply address (or
+# GitHub's own committer identity), or it is scanned like every other line.
 # Rules: home paths, email addresses (noreply and example.com are fine), UDIDs
 # (the synthetic fixture UDIDs of this file, 8 letters A-F then
 # -0000-4000-8000-0000000000NN, and the made-up id in the fixture test plan are
@@ -2061,9 +2905,13 @@ test_setup_md_tool_check() {
 privacy_scanner() {
   python3 - <<'EOF'
 import os, re, subprocess
+class GitFailed(Exception):
+    pass
 def git(*args):
     r = subprocess.run(["git", *args], capture_output=True, text=True, errors="replace")
-    return r.stdout if r.returncode == 0 else ""
+    if r.returncode != 0:
+        raise GitFailed()
+    return r.stdout
 FIXTURE = "tests/fixtures/fastplan/MyApp.xctestplan"
 def udid_ok(m, path):
     return bool(re.fullmatch(r"([A-F])\1{7}-0000-4000-8000-0{10}[0-9]{2}", m)) or \
@@ -2109,8 +2957,11 @@ if words:
             except re.error:
                 print(f"SATELLITES_PRIVATE_WORDS line {n}: not a valid pattern")
 SPLIT = re.compile(r"""["']\s*\+?\s*["']""")  # the seam between two string literals
-def scan(path, line, where):
-    if IDENTITY is not None and IDENTITY.match(line):
+MAINTAINER = os.environ.get("SATELLITES_MAINTAINER_CHECK", "") == "1"
+# A line of a commit message that names a person with an address.
+TRAILER = re.compile(r"^\s+[A-Za-z][A-Za-z-]*-by:\s.*<[^<>]*>\s*$")
+def scan(path, line, where, identity=False):
+    if identity and (not MAINTAINER or (IDENTITY is not None and IDENTITY.match(line))):
         return
     for rule, rx, ok in RULES:
         if any(not ok(m.group(0), path) for m in rx.finditer(line)):
@@ -2120,20 +2971,40 @@ def scan(path, line, where):
         print(f"{where}: private word")
     elif any(rx.search(joined) for rx in PRIVATE):
         print(f"{where}: private word (split)")
-for f in filter(None, git("ls-files", "-z").split("\0")):
+try:
+    files = git("ls-files", "-z")
+except GitFailed:
+    files = ""
+    print("git ls-files failed: the tracked files were not scanned")
+for f in filter(None, files.split("\0")):
     try:
         text = open(f, encoding="utf-8", errors="replace").read()
     except (OSError, IsADirectoryError):
         continue
     for n, line in enumerate(text.splitlines(), 1):
         scan(f, line, f"{f}:{n}")
-commit, path = "?", "(commit header)"
-for n, line in enumerate(git("log", "-p", "--format=fuller", "HEAD").splitlines(), 1):
+log = ""
+if subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], capture_output=True).returncode == 0:
+    try:  # a checkout without a commit has no history to scan
+        log = git("log", "-p", "--format=fuller", "HEAD")
+        if git("rev-parse", "--is-shallow-repository").strip() == "true":
+            print("shallow: this checkout holds only a part of the history, so the history scan is not complete")
+    except GitFailed:
+        print("git log failed: the history was not scanned")
+# Each commit: its header (to the first empty line), its message, then its changes.
+commit, path, part = "?", "(commit header)", "changes"
+for n, line in enumerate(log.splitlines(), 1):
     if line.startswith("commit "):
-        commit, path = line.split()[1][:10], "(commit header)"
+        commit, path, part = line.split()[1][:10], "(commit header)", "header"
+    elif part == "header" and not line:
+        part = "message"
+    elif line.startswith("diff --git "):
+        part = "changes"
     elif line.startswith("+++ b/") or line.startswith("--- a/"):
         path = line[6:]
-    scan(path, line, f"git log -p HEAD line {n} (commit {commit}, {path})")
+    identity = (part == "header" and line.startswith(("Author:", "Commit:"))) or \
+        (part == "message" and TRAILER.match(line) is not None)
+    scan(path, line, f"git log -p HEAD line {n} (commit {commit}, {path})", identity)
 EOF
 }
 
@@ -2141,11 +3012,73 @@ test_privacy_scan() {
   current=privacy_scan
   local out=$TMP_ROOT/privacy.txt
   mkdir -p "$TMP_ROOT"
-  (cd "$REPO" && SATELLITES_PRIVATE_WORDS=$PRIVATE_WORDS privacy_scanner) >"$out"
+  if ! git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
+    skip "this folder is not a git checkout: the privacy scan of the tracked files and of the history cannot run"
+    return
+  fi
+  (cd "$REPO" && SATELLITES_PRIVATE_WORDS=$PRIVATE_WORDS SATELLITES_MAINTAINER_CHECK=$MAINTAINER_CHECK privacy_scanner) >"$out"
+  if grep -q '^shallow: ' "$out"; then
+    skip "this checkout is shallow: the scan saw only a part of the history (fetch all of it; in a workflow: fetch-depth: 0)"
+    grep -v '^shallow: ' "$out" >"$out.rest"
+    mv "$out.rest" "$out"
+  fi
   check "no home paths, email addresses, UDIDs, host names, IP addresses, stray account names (or private words) in tracked files or history" \
     is "$(wc -l <"$out" | tr -d ' ')" 0
   [ -s "$out" ] && sed 's/^/   /' "$out"
   [ -n "$PRIVATE_WORDS" ] || echo "note: SATELLITES_PRIVATE_WORDS is not set; the private-word rule was skipped"
+  [ "$MAINTAINER_CHECK" = 1 ] || echo "note: SATELLITES_MAINTAINER_CHECK is not 1; the identities of the commits were not checked"
+}
+
+# The history scan, on a fixture repository with commits of a contributor and the merge commit
+# that a hosting service makes for a pull request. (Every git call names the fixture folder, and
+# never looks for a repository above the test's folder.)
+test_privacy_history() {
+  new_env privacy_history
+  local R=$T/repo domain=contributor.invalid mail first
+  mail="dev@${domain}" # put together here: this file must hold no address that the scan would find
+  fgit() { GIT_CEILING_DIRECTORIES=$T GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -C "$R" "$@"; }
+  as_contributor() { fgit -c user.name="A Contributor" -c user.email="$mail" -c commit.gpgsign=false "$@"; }
+  mkdir -p "$R"
+  fgit init -q >/dev/null 2>&1
+  if [ ! -d "$R/.git" ]; then
+    skip "git cannot make a repository here: the history scan was not tested"
+    return
+  fi
+  printf 'line one\n' >"$R/a.txt"
+  fgit add a.txt
+  as_contributor commit -q -m "first change"
+  first=$(fgit symbolic-ref --short HEAD)
+  fgit checkout -q -b topic
+  printf 'line two\n' >>"$R/a.txt"
+  fgit add a.txt
+  as_contributor commit -q -m "second change" -m "Signed-off-by: A Contributor <$mail>"
+  fgit checkout -q "$first"
+  GIT_COMMITTER_NAME="A Hosting Service" GIT_COMMITTER_EMAIL="merge@${domain}" GIT_AUTHOR_NAME="A Maintainer" \
+    GIT_AUTHOR_EMAIL="lead@${domain}" fgit -c commit.gpgsign=false merge -q --no-ff -m "Merge topic" topic
+  check "the fixture history ends in a merge commit" is "$(fgit rev-list --count --min-parents=2 -1 HEAD)" 1
+  (cd "$R" && privacy_scanner) >"$T/out" 2>&1
+  check "a contributor's own email address, and a merge commit of a hosting service, pass the scan" is "$(cat "$T/out")" ""
+  (cd "$R" && SATELLITES_MAINTAINER_CHECK=1 privacy_scanner) >"$T/out" 2>&1
+  check "with SATELLITES_MAINTAINER_CHECK=1 the identities are scanned: an email address is a finding" has "$T/out" "(commit header)): email address$"
+  check "  for the author and the committer of every commit, and the sign-off line" is "$(count "$T/out" "email address")" 7
+  check "  the address itself is never printed" hasnt "$T/out" "$domain"
+  # The text of a change and of a commit message is scanned for everyone.
+  printf 'ask %s\n' "$mail" >"$R/b.txt"
+  fgit add b.txt
+  as_contributor commit -q -m "third change, see $mail"
+  (cd "$R" && privacy_scanner) >"$T/out" 2>&1
+  check "an email address in a tracked file is a finding without that switch" has "$T/out" "^b.txt:1: email address$"
+  check "  in the text of a change too" has "$T/out" "b.txt): email address$"
+  check "  and in a commit message" has "$T/out" "(commit header)): email address$"
+  # A git that fails, or a checkout with a part of the history, must not look like a clean scan.
+  mkdir -p "$T/nogit"
+  printf '#!/bin/sh\nexit 1\n' >"$T/nogit/git"
+  chmod +x "$T/nogit/git"
+  (cd "$R" && PATH="$T/nogit:$PATH" privacy_scanner) >"$T/out" 2>&1
+  check "a git that fails is a finding, not a clean scan" has "$T/out" "^git ls-files failed"
+  fgit rev-parse HEAD >"$R/.git/shallow"
+  (cd "$R" && privacy_scanner) >"$T/out" 2>&1
+  check "a shallow checkout is reported: its history scan is not complete" has "$T/out" "^shallow: "
 }
 
 # The private-word rule, on a fixture repository: found in any form, and never printed.
@@ -2178,17 +3111,52 @@ test_privacy_words() {
   check "a deny list that is a tracked file is a finding" has "$T/out" "the deny list is a tracked file"
 }
 
+# The runner itself: a name that is not a test must fail the run, not pass with "0 failed".
+test_runner() {
+  new_env runner
+  bash "$REPO/tests/run.sh" no_such_test >"$T/out" 2>&1
+  check "an unknown test name fails with exit 64" is "$?" 64
+  check "  it names the test" has "$T/out" "there is no test 'no_such_test'"
+  check "  and runs nothing" hasnt "$T/out" "^== "
+  bash "$REPO/tests/run.sh" dispatcher no_such_test >"$T/out" 2>&1
+  check "an unknown name among known ones stops the whole run (exit 64)" is "$?" 64
+  check "  before any test runs" hasnt "$T/out" "^== "
+  bash "$REPO/tests/run.sh" --help >"$T/out" 2>"$T/err"
+  check "--help exits 0" is "$?" 0
+  check "  it prints the usage and the names of the tests, and runs none" grep -q "^  runner$" "$T/out"
+  check "  nothing is on stderr" [ ! -s "$T/err" ]
+}
+
 # ---------------------------------------------------------------- run
 
-all="protected_config_variants config_parsing config_paths simslim_guard job_sim job_sim_delete_checks space_in_path
-  job_sim_protection gate heavy_slot_and_build_lock capped_run end_groups group_registry test_change_group memguard
-  memguard_apply test_change_args test_change_runs fast_test_plan dev_cleanup dev_cleanup_results dev_cleanup_simulators
-  dev_cleanup_json dev_cleanup_delete dev_cleanup_ownership setup_and_undo setup_folders setup_safety
-  setup_protect_existing setup_protect_unavailable setup_modes setup_shells log_rotation dispatcher health_and_logger
-  doc_links setup_md_tool_check privacy_scan privacy_words"
-mkdir -p "$TMP_ROOT"
+all="protected_config_variants config_parsing config_paths config_keys simslim_guard job_sim job_sim_delete_checks
+  job_sim_delete_recheck job_sim_reap space_in_path job_sim_protection gate heavy_slot_and_build_lock heavy_slot_status
+  capped_run end_groups group_registry registration_required test_change_group memguard memguard_apply
+  memguard_recheck test_change_args test_change_runs test_change_protection fast_test_plan dev_cleanup
+  dev_cleanup_results dev_cleanup_simulators dev_cleanup_json dev_cleanup_delete dev_cleanup_ownership homebrew_paths
+  setup_and_undo setup_folders setup_safety setup_undo_checks setup_protect_existing setup_protect_unavailable
+  setup_modes setup_shells log_rotation dispatcher health_and_logger help doc_links formula workflows
+  setup_md_tool_check privacy_scan privacy_words privacy_history runner"
+case ${1:-} in
+  -h | --help)
+    sed -n '3,25p' "$0" | sed 's/^# \{0,1\}//'
+    printf '\nThe tests:\n'
+    # shellcheck disable=SC2086 # the list is split on purpose
+    printf '  %s\n' $all
+    exit 0 ;;
+esac
 # shellcheck disable=SC2086 # the list is split on purpose
 [ $# -gt 0 ] || set -- $all
+# A name that is not a test stops the run before any test runs (exit 64).
+for t in "$@"; do
+  # shellcheck disable=SC2086 # the list is split on purpose
+  case " $(echo $all) " in
+    *" $t "*) ;;
+    *) echo "tests/run.sh: there is no test '$t'. The tests are: $(echo $all)" >&2; exit 64 ;;
+  esac
+  declare -F "test_$t" >/dev/null || { echo "tests/run.sh: the test '$t' is in the list, but test_$t is not defined" >&2; exit 70; }
+done
+mkdir -p "$TMP_ROOT"
 for t in "$@"; do
   echo "== $t"
   "test_$t"
