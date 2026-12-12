@@ -33,9 +33,10 @@ erases the one that you use by hand. Old simulators also fill the disk.
   partial UDID to `simctl delete`, `shutdown` or `erase`.
 - **The job runs in its own process group**, registered under a job id. A
   `capped-run` inside the job joins the same job. When the job ends, reaches
-  its time limit (6 h by default), or job-sim gets TERM, INT or HUP, every
-  group of the job gets TERM, then KILL after 10 s. The simulator is shut
-  down and deleted only when every registered group of the job is proven
+  its time limit (6 h by default), or job-sim gets TERM, INT or HUP (a HUP
+  that was already ignored when it started, as under `nohup`, stays ignored),
+  every group of the job gets TERM, then KILL after 10 s. The simulator is
+  shut down and deleted only when every registered group of the job is proven
   gone. Otherwise the simulator and its record are kept, and job-sim says so.
   Nothing outside the job's proven groups is signalled.
 - **A failed teardown is an error.** If the job passed but its simulator could

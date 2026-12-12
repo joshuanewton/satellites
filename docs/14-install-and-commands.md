@@ -87,10 +87,11 @@ without that line. To update, run `git -C ~/satellites pull` and then
 - It stops only a LaunchAgent label that it installed
   ([with one limit](15-known-limits.md#limits-of-the-tools)).
 - Undo removes the whole marked `PATH` block, with any line that you added
-  inside it; a copy of the old file stays next to it.
+  inside it; a copy of the old file stays next to it. A start file that setup
+  made, and that holds only the block, is removed instead, without a copy.
 - It changes the mode only of folders that it made.
-- `--time-machine` never excludes your home folder, a broad folder or a git
-  checkout.
+- `--time-machine` excludes only a folder that its safety check finds safe
+  ([which ones](08-spotlight-and-time-machine.md#keep-backups-small)).
 
 ## Wrap the heavy work
 

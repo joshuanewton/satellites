@@ -29,7 +29,7 @@ space" in [docs/07-storage-cleanup.md](docs/07-storage-cleanup.md).
 
   ```sh
   tests/lint.sh
-  tests/run.sh        # or: timeout 600 tests/run.sh
+  tests/run.sh        # or: timeout 900 tests/run.sh
   ```
 
 - The tests use a fake home folder and stubs. Never test a script against real

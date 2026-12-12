@@ -165,7 +165,12 @@ Then ask about each option on its own. Show `--dry-run` first, and run
   other shell, it prints the line to add; show it to the person. New
   terminals and agent sessions pick the lock up.
 - `--time-machine`: Time Machine skips Xcode build output (DerivedData,
-  `~/.derived`, parallel-test clones). This uses `tmutil addexclusion`.
+  `~/.derived`, parallel-test clones). This uses `tmutil addexclusion`, only
+  for a folder that setup's safety check says is safe: never the home folder
+  or a folder above it, a broad folder, or a folder that holds a git
+  repository (Swift package checkouts apart). The check reads every folder
+  inside, which can take minutes. If it fails, setup excludes nothing, says
+  why and exits 1.
 
 ## Step 5: Spotlight for Xcode projects (ask first)
 
@@ -223,15 +228,16 @@ reap`, which only reports. Do not delete the simulator in any other way.
 ## Step 8: a first look (read-only)
 
 ```sh
-satellites health
-[ $? -le 4 ] && satellites cleanup
+satellites health; code=$?
+if [ "$code" -le 4 ]; then satellites cleanup; else echo "satellites health failed: exit code $code is not a verdict" >&2; false; fi
 ```
 
 Run the two lines as one command. The exit code of `satellites health` is its
 verdict, not a failure: 0 `OK`, 1 `WAIT`, 2 `STOP`, 3 `UNKNOWN`,
 4 `LOW-DISK`. Tell the person the verdict line. After `LOW-DISK` the cleanup
 report is what they need next. Any other exit code is a failed command: the
-second line then skips the cleanup report and fails, so stop there (rule 7).
+second line then says so, skips the cleanup report and fails, so stop there
+(rule 7).
 
 `satellites cleanup` only reports; it never deletes. Show its "would-delete"
 lines and the "by hand" command under each. Do not run any of those commands

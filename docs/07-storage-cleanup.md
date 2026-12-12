@@ -29,17 +29,18 @@ a folder is `satellites cleanup delete <path> --apply`. It runs all the
 checks again (see below), then renames the folder into `~/.Trash` on the same
 disk, under a new name (`<name> <date> <time>`), and prints that name and the
 command that puts the folder back. That command refuses while something is at
-the old path again, because a build may have made it anew. If the folder
-cannot go to the Trash (the Trash is on another disk, for example), the
-delete refuses and moves nothing. The space comes free when you empty the
-Trash. Simulators are the exception: `satellites job-sim delete` uses
-`simctl delete`, so that CoreSimulator knows. That cannot be undone, so it
-has the strictest checks (below).
+the old path again, because a build may have made it anew. If your home
+folder has no Trash yet, `--apply` makes `~/.Trash` first, for you only (mode
+700). If the Trash is not a folder of yours, or is on another disk than the
+folder, the delete refuses and moves nothing. The space comes free when you
+empty the Trash. Simulators are the exception: `satellites job-sim delete`
+uses `simctl delete`, so that CoreSimulator knows. That cannot be undone, so
+it has the strictest checks (below).
 
 | Category | `would-delete`, with the command | Only reported |
 |---|---|---|
 | derived-data | build folders in the folders that you opted into: the shared build folder that `satellites setup` or `test-change` made (`~/.derived`, with a `.satellites-root` file in it), and the folders that you list in `CLEANUP_DERIVED_ROOTS`; idle 72 h (24 h for Xcode's DerivedData, if you list it) | Xcode's own DerivedData, and any other build folder |
-| test-results | `test-change` run folders in those build folders that test-change marked complete; idle 3 days | `.xcresult` bundles in `CLEANUP_RESULT_ROOTS` |
+| test-results | `test-change` run folders that test-change marked complete, in those build folders; idle 3 days. A run folder gets no line while its build folder has a `would-delete` line: it goes with that folder | run folders in any other build folder; `.xcresult` bundles in `CLEANUP_RESULT_ROOTS` |
 | simulators | simulators that `job-sim` created and recorded, by UDID, with the recorded name: shut down, idle 2 days, their job ended. The command is `satellites job-sim delete <UDID> --apply`, which checks all of that again; it never shuts a simulator down | simulators with the job-sim name prefix but no record; a booted leftover of a killed job (`satellites job-sim reap` lists it) |
 | test-clones | nothing | parallel-test clones in `XCTestDevices` (Xcode makes them) |
 | instruments | nothing | raw `xctrace` recordings in the user temp folder (1-4 GB each) |
@@ -62,8 +63,11 @@ The checks behind every `would-delete` line:
   (`.git`) anywhere inside, or a symlink that resolves outside the item, gets
   a `report` line instead. Swift package checkouts
   (`SourcePackages/checkouts`, which most apps have) are the exception: the
-  item keeps its `would-delete` line while `git status` shows every checkout
-  clean ([what this check can miss](15-known-limits.md#limits-of-the-tools)).
+  item keeps its `would-delete` line while every checkout is as git made it:
+  no changed, new or ignored file, no other repository inside, and no git
+  setting that could run a command (cleanup reads the settings first and
+  does not run git there)
+  ([what this check can miss](15-known-limits.md#limits-of-the-tools)).
 - **Never an Xcode archive.** Not a folder named `*.xcarchive` or `Archives`,
   and not a folder that holds an `.xcarchive` anywhere inside.
 - **Idle means nothing inside changed**, not only the folder's own date.
@@ -144,10 +148,12 @@ by hand, or from your own scripts.
 
 `satellites cleanup` lists old linked worktrees with their changed files,
 unpushed commits and ignored files, and never deletes one. It calls git
-without optional locks, so it never blocks a job's git command. A person
-decides, because the part that deletes is where work gets lost: `git worktree
-remove --force` deletes ignored files such as `.env` without a word, and a
-write can land between the last check and the delete.
+without optional locks, so it never blocks a job's git command. It runs no
+command that a repository's own git settings name: a repository with a filter
+of its own is not looked at, and the report says so. A person decides,
+because the part that deletes is where work gets lost: `git worktree remove
+--force` deletes ignored files such as `.env` without a word, and a write can
+land between the last check and the delete.
 
 Before you remove a worktree by hand, run in it: `git status --ignored`,
 `git stash list`, and `git log --branches --not --remotes`.

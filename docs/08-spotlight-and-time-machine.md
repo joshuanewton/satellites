@@ -45,8 +45,12 @@ satellites setup --time-machine --no-agents
 
 This runs `tmutil addexclusion` for DerivedData, `~/.derived` and
 `XCTestDevices`, and records them in setup's manifest; `satellites undo
---apply` removes exactly those again. To do it by hand, use
-`tmutil addexclusion <folder>`; `tmutil isexcluded <folder>` shows the result.
+--apply` removes exactly those again. It excludes a folder only when its
+safety check says that it is safe: never your home folder or a folder above
+it, a broad folder, or a folder that holds a git repository (Swift package
+checkouts apart). If the check itself fails, setup excludes nothing, says why
+and exits 1. To do it by hand, use `tmutil addexclusion <folder>`;
+`tmutil isexcluded <folder>` shows the result.
 
 For dependency folders inside your projects (CocoaPods `Pods`, Carthage
 builds, `.build` of Swift packages, `node_modules`), use

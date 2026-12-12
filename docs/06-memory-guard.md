@@ -46,16 +46,16 @@ your apps, browsers and agent apps are written to the log as "observed only".
 Every 2 s it reads the memory of your processes from the kernel (libproc; a
 check costs a few milliseconds of CPU):
 
-- One process of a registered group over a third of RAM: it is stopped
-  (SIGKILL).
+- One process of a registered group over a third of RAM: its whole process
+  group is stopped (SIGKILL).
 - The whole Mac under pressure (kernel level critical, or compressed memory
   over half of RAM): every group of the largest registered job over 2 GB is
   stopped. Then the guard waits 30 s before the next job.
 - Vetoes for both rules: a group is never stopped when a process in it names
   a protected simulator's UDID in its arguments (for example `xcodebuild
-  -destination "id=<UDID>"`), has arguments that cannot be read, or is Xcode,
-  Simulator, a terminal app, tmux or sshd. If the protected list cannot be
-  read, nothing is stopped in that check.
+  -destination "id=<UDID>"`), still runs with arguments that cannot be read,
+  or is Xcode, Simulator, a terminal app, tmux or sshd. If the protected list
+  cannot be read, nothing is stopped in that check.
 - If the kernel's pressure readings cannot be read, it logs that; `memguard
   --check` (which setup runs first) fails with exit 69.
 
@@ -105,10 +105,11 @@ These examples come from one setup
    `MEMGUARD_ALERT_CMD=/path/to/notify-me`. It gets the alert text as its one
    argument.
 6. To protect more apps, set `MEMGUARD_PROTECT_NAMES` to the names of their
-   executables (the file in an app's `Contents/MacOS` folder, which is not
-   always the name that Activity Monitor shows). They add to the default list
-   (Xcode, Simulator, terminal apps, tmux, sshd, ...); they never replace it.
-   A registered group that holds one of them is never stopped.
+   processes, in any letter case: the last part of each path that
+   `ps -axo comm` shows (WezTerm runs as `wezterm-gui`), which is not always
+   the name that Activity Monitor shows. They add to the default list (Xcode,
+   Simulator, terminal apps, tmux, sshd, ...); they never replace it. A
+   registered group that holds one of them is never stopped.
 7. The guard reads `PROTECTED_SIMS` again for every check, so a simulator that
    you protect counts at once. It reads its other settings when it starts.
    After you change one of those, run `satellites setup` again: it checks the

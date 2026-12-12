@@ -56,7 +56,7 @@ terminal apps, tmux, sshd, ..., plus MEMGUARD_PROTECT_NAMES), or when it is
 memguard's own group. PROTECTED_SIMS is read again for every check; if it
 cannot be read, nothing is stopped in that check. A protected name is the
 name of a process, in any letter case: the process of the Ghostty app is
-"ghostty", that of WezTerm "wezterm-gui" (ps -axo comm shows the names).
+"ghostty", that of WezTerm "wezterm-gui" (the last part of each path that ps -axo comm shows).
 
 Rules, checked every MEMGUARD_INTERVAL seconds. Memory is the physical
 footprint (compressed pages included), read from the kernel (libproc):
