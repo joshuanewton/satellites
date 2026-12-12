@@ -4,9 +4,9 @@
 
 Your agents each test the app on their own simulator. A booted iOS simulator
 runs many background services: widgets, Siri, Spotlight, iCloud, the App
-Store, health, photos, messaging and more. Most tests use few of them. Each
-service costs memory. With several agents, each with its own simulator,
-memory runs out first.
+Store, health, photos, messaging and more. Most tests use few of them, and
+each one costs memory. With several agents, each with its own simulator,
+memory is the first thing to run out.
 
 ## How it works
 
@@ -15,33 +15,35 @@ use.
 
 - simslim is a third-party, open-source tool (MIT license) by MobAI:
   <https://github.com/MobAI-App/simslim>. All credit for it goes to its
-  authors. Satellites does not include or change its code. It is a separate
-  install, and optional: `brew install mobai-app/tap/simslim`.
-- Satellites slims only **disposable** simulators: the ones that a job
+  authors. Satellites does not include or change its code. It is a separate,
+  optional install: `brew install mobai-app/tap/simslim`.
+- Satellites slims only **disposable** simulators, the ones that a job
   creates and deletes (see
-  [Disposable simulators](02-disposable-simulators.md)).
-- Keep release test runs on stock simulators.
+  [Disposable simulators](02-disposable-simulators.md)). Keep release test
+  runs on stock simulators.
 - Satellites calls simslim only through a guard,
-  [`simslim-guard`](../scripts/simslim-guard). It refuses `on`, `off` and
-  `measure` for any simulator that `job-sim` did not create and record, every
-  option except `--except` and `--keep`, and every command for a protected
-  simulator.
-- Agents cannot run simslim themselves. The job runner slims the simulator
-  before the agent starts. The agent gets one line in its brief that says
-  which services are off.
+  [`simslim-guard`](../scripts/simslim-guard). The guard refuses `on`, `off`
+  and `measure` for any simulator that `job-sim` did not create and record,
+  every option except `--except` and `--keep`, every command for a protected
+  simulator, and runs as root.
+- Agents should not run simslim themselves
+  ([deny it](11-background-agents.md#deny-rules-for-agent-shells)). The job
+  runner slims the simulator before the agent starts, and one line in the
+  agent's brief says which services are off.
 
 ### Keep services on per job
 
-simslim groups the services. `simslim profiles` lists the groups and what stops
-when a group is off. At the time of writing, the groups are: widgets, siri,
-search, icloud, store, pim (contacts, calendar, reminders), web, family,
-health, photos, apps, messaging, connectivity, telemetry, mdm, other.
+simslim sorts the services into groups, and `simslim profiles` lists the
+groups and what stops when one is off. At the time of writing they are
+widgets, siri, search, icloud, store, pim (contacts, calendar, reminders),
+web, family, health, photos, apps, messaging, connectivity, telemetry, mdm
+and other.
 
-Keep on the groups that your app uses, with `--except`. Keep single services on
-with `--keep`. For example, an app with a widget and in-app purchases keeps
-`widgets,store` on.
+Use `--except` to keep on the groups that your app uses, and `--keep` for
+single services. An app with a widget and in-app purchases, for example,
+keeps `widgets,store` on.
 
-Before you start a job, look at what its tests or screens use. Keep those
+Before you start a job, look at what its tests or screens use, and keep those
 groups on for that job only:
 
 | The job tests... | Also keep on |
@@ -51,15 +53,15 @@ groups on for that job only:
 | a share extension or Messages | `messaging` |
 | web views or a web sign-in | `web` |
 
-If you are not sure which group a test needs, use a stock simulator for that
-job. Do not guess twice.
+If you are not sure which group a test needs, give that job a stock simulator
+instead of guessing a second time.
 
 ## Example numbers
 
-Example: one app's fast test plan, on one Mac, on the same commit, with an
-earlier, unpublished version of Satellites. One reading for each simulator,
-taken once while the tests ran, not repeated. Treat it as one example, not a
-benchmark; step 3 below shows how to measure your own:
+One app's fast test plan, run on the same commit on one Mac
+([how to read these numbers](../README.md#example-numbers)). Each simulator
+was read once, while the tests ran, so this is one example and not a
+benchmark:
 
 | | Stock simulator | Slim simulator |
 |---|---|---|
@@ -67,11 +69,9 @@ benchmark; step 3 below shows how to measure your own:
 | Memory used by the simulator | 10.6 GB | 5.9 GB |
 | Test time | about the same | about the same |
 
-- `simslim on` took 19 s on a fresh simulator.
-- The slim state stayed after a shutdown and the next boot.
-
-That is 4.7 GB less for one simulator in this measurement. Your app and tests
-will give other numbers: measure your own (below).
+That is 4.7 GB less for one simulator. `simslim on` took 19 s on a fresh
+simulator, and the slim state survived a shutdown and the next boot. Your app
+and tests will give other numbers, and step 3 below measures them.
 
 ## How to set it up
 
@@ -93,8 +93,8 @@ will give other numbers: measure your own (below).
    JOB_SIM_SLIM_EXCEPT=widgets,store satellites job-sim run my-job --slim -- ./run-tests.sh
    ```
 
-5. Run your fast tests on a slim and on a stock simulator. Compare the pass
-   counts. Only then slim the simulators of that repo by default.
+5. Run your fast tests on a slim simulator and on a stock one, and compare
+   the pass counts. Only then slim that repo's simulators by default.
 
 ## Pitfalls
 
@@ -102,15 +102,14 @@ will give other numbers: measure your own (below).
   Run the tests on a stock simulator until the slim run has passed.
 - **A failure on a slim simulator is not yet a real failure.** Run the test
   again on a stock simulator before you call it a bug.
-- **simslim ignores SIGALRM** (it is a Go program). A plain `alarm` timeout does
-  not stop it. Run it in its own process group, and send TERM, then KILL, to
-  the group after a time limit. `job-sim` does this (default 150 s).
-- **Never let slimming stop a job.** If simslim fails, switch the services back
-  on (`off`) and continue with a stock simulator. Write down which one the job
-  got. `job-sim` does this.
+- **simslim ignores SIGALRM** (it is a Go program), so a plain `alarm` timeout
+  does not stop it. Run it in its own process group and, at a time limit,
+  send TERM and then KILL to the group. `job-sim` does this (after 150 s by
+  default).
+- **Never let slimming stop a job.** If simslim fails, switch the services
+  back on (`off`), continue with a stock simulator, and note which kind the
+  job got. `job-sim` does this.
 - **Parallel test clones are not slimmed.** `xcodebuild` clones the simulator
   for parallel test workers, and the clones are stock.
-- **Never run the dangerous commands.** The guard refuses `watch`, `erase`,
-  `delete`, `clone`, a partial UDID, any other option, any argument that
-  contains a protected UDID, slimming a simulator that job-sim did not create,
-  and runs as root.
+- **Never call simslim directly.** Only the guard keeps `watch`, `erase`,
+  `delete` and `clone`, partial UDIDs and protected simulators away from it.

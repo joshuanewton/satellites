@@ -3,15 +3,15 @@
 ## The problem
 
 An agent reports "the settings screen feels slow" or "the app hangs on
-launch". Without numbers, nobody can tell if a fix helped. Agents cannot click
-in the Instruments app.
+launch". Without numbers, nobody can tell whether a fix helped, and agents
+cannot click in the Instruments app.
 
 ## What to do
 
 Agents profile with `xcrun xctrace` on their own disposable simulator, and
 report numbers before and after the fix.
 
-1. Build the app and launch it on the simulator.
+1. Build the app, boot the simulator, then install and launch the app.
 2. Drive the app to the slow screen.
 3. **Attach** to the running app and record.
 4. Export the data as XML and read it.
@@ -28,17 +28,19 @@ versions can differ:
 | Recording with `--attach` after launch | worked |
 | SwiftUI template | failed: "Hitches is not supported on this platform" |
 
-Raw recordings stay in the user temp folder after a run, 1-4 GB each.
-`dev-cleanup` reports `instruments*.ktrace` files there that are idle for an
-hour. It does not delete them (xctrace made them, not Satellites): delete them
-by hand when you are done with them.
+Raw recordings stay in the user temp folder after a run, at 1-4 GB each.
+`satellites cleanup` reports the `instruments*.ktrace` files there once they
+have been idle for an hour, but it does not delete what xctrace made: delete
+them by hand when you are done with them.
 
 ## How to set it up
 
 ```sh
-# 1. Build and launch on the job's own simulator.
-xcodebuild build -scheme MyApp -destination "platform=iOS Simulator,id=$SIM_UDID" \
-  -derivedDataPath ~/.derived/myapp
+# 1. Build, then boot the job's own simulator (job-sim hands it over shut down),
+#    install the app and launch it. -configuration Debug fixes the product path.
+xcodebuild build -scheme MyApp -configuration Debug \
+  -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath ~/.derived/myapp
+xcrun simctl bootstatus "$SIM_UDID" -b    # boots it if needed; returns when it is ready
 xcrun simctl install "$SIM_UDID" ~/.derived/myapp/Build/Products/Debug-iphonesimulator/MyApp.app
 xcrun simctl launch "$SIM_UDID" com.example.MyApp
 
@@ -58,18 +60,16 @@ Look in `toc.xml` for the table names that your Xcode version records (for
 example, a hangs table). `xcrun xctrace help` lists the commands of your
 version; newer versions add more.
 
-Brief for agents: "Profile with `xctrace` on your own simulator. Build and
-launch first, then use `--attach`. Drive the app to the slow screen before you
-record. Report numbers before and after. Label them as simulator numbers."
+Give agents this brief: "Profile with `xctrace` on your own simulator. Build,
+boot and launch first, then use `--attach`. Drive the app to the slow screen
+before you record. Report simulator numbers from before and after the fix."
 
 ## Pitfalls
 
 - **Simulator numbers are not device numbers.** A debug build on a simulator
   on a busy Mac is slower in some places and faster in others. Compare before
   and after on the same setup, and say so in the report.
-- **Use `--attach`, not `--launch`.** Launch traces did not symbolicate in the
-  example above.
-- **The SwiftUI template did not work on the simulator.** Use Time Profiler,
-  or profile on a device.
-- **Clean up raw recordings.** They are large and stay in the temp folder.
+- **Use `--attach` and the Time Profiler template.** In the example above,
+  traces recorded with `--launch` did not symbolicate, and the SwiftUI
+  template failed on the simulator. For SwiftUI hitches, profile on a device.
 - **Never point the profiler at your own simulator.** Use the job's UDID.

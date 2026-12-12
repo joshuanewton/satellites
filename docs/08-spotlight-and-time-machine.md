@@ -4,27 +4,28 @@
 
 Each Xcode build writes tens of thousands of files into DerivedData. Each test
 run writes simulator data and result bundles. Agents add worktrees and shared
-build folders. Spotlight indexes each new file. Time Machine copies each new
-file. A sync tool (iCloud Drive, Dropbox, Google Drive, OneDrive) uploads each
-new file if the project is in a synced folder. None of this has value for
-build output, and all of it costs CPU and disk while your builds run.
+build folders. Spotlight indexes each new file, Time Machine copies it, and a
+sync tool (iCloud Drive, Dropbox, Google Drive, OneDrive) uploads it if the
+project is in a synced folder. None of this has value for build output, and
+all of it costs CPU and disk while your builds run.
 
 ## What to do
 
 - **Spotlight skips the Xcode build folders** and the agents' checkouts. On a
-  headless Mac that only runs agents, nobody searches: Spotlight indexing can
-  be off for the whole disk.
+  headless Mac that only runs agents, nobody searches, so Spotlight indexing
+  can be off for the whole disk.
 - **Time Machine skips build output** that can be made again: DerivedData, the
   shared build folders, parallel-test clones. Source code, your own simulators
   and worktrees with unpushed work stay in the backup.
 - **On a Mac that only runs agents, no cloud sync of Xcode projects.**
   Projects live in a plain folder (for example `~/Developer`), not in iCloud
-  Drive or a synced Desktop or Documents folder. The sync tools are off on
-  that Mac.
+  Drive or a synced Desktop or Documents folder, and the sync tools are off
+  on that Mac.
 
 ## Example numbers
 
-Examples from one Mac that ran many agents. Your numbers will differ.
+These come from one Mac that ran many agents
+([how to read them](../README.md#example-numbers)).
 
 - Spotlight had indexed more than 50,000 files in each of these folders: the
   agents' worktrees, the shared build folders, Xcode's DerivedData, and
@@ -56,12 +57,10 @@ On a headless Mac that only runs agents, turn indexing off for the whole disk
 (as an administrator):
 
 ```sh
-sudo mdutil -a -i off    # stop indexing on every volume
+sudo mdutil -a -i off    # stop indexing on every volume (-i on undoes this)
 sudo mdutil -a -E        # erase the existing indexes
-mdutil -s /System/Volumes/Data
+mdutil -s /System/Volumes/Data    # must say: Indexing disabled.
 ```
-
-The last command must say `Indexing disabled.` Undo: `sudo mdutil -a -i on`.
 
 ### Time Machine: skip build output
 
@@ -71,16 +70,16 @@ satellites setup --time-machine --no-agents
 
 This runs `tmutil addexclusion` for DerivedData, `~/.derived` and
 `XCTestDevices`, and records them in setup's manifest; `satellites undo
---apply` removes exactly those again. By hand: `tmutil addexclusion <folder>`; `tmutil isexcluded <folder>`
-shows the result.
+--apply` removes exactly those again. To do it by hand, use
+`tmutil addexclusion <folder>`; `tmutil isexcluded <folder>` shows the result.
 
 For dependency folders inside your projects (CocoaPods `Pods`, Carthage
 builds, `.build` of Swift packages, `node_modules`), use
 [Asimov](https://github.com/stevegrunwell/asimov). It finds such folders and
 excludes them from Time Machine, and keeps doing so as new ones appear.
 
-Keep in the backup: source code, worktrees with work that is not pushed, and
-your own simulators if their data matters to you
+Keep these in the backup: source code, worktrees with work that is not
+pushed, and your own simulators if their data matters to you
 (`~/Library/Developer/CoreSimulator/Devices`).
 
 ### Cloud files on a Mac that only runs agents

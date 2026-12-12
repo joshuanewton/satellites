@@ -20,8 +20,8 @@ tests/run.sh      # the script tests, about three minutes; each test has its own
 ```
 
 On a macOS that has `timeout`, you can also bound the whole run:
-`timeout 600 tests/run.sh`. Run one `tests/run.sh` at a time: the in-use
-checks look at every process on the Mac. CI runs the same checks, plus
+`timeout 600 tests/run.sh`. Run one `tests/run.sh` at a time, because the
+in-use checks look at every process on the Mac. CI runs the same checks, plus
 shellcheck, on macOS.
 
 ## Rules for scripts
@@ -33,6 +33,8 @@ shellcheck, on macOS.
 - Settings come from environment variables or `~/.config/satellites/config`,
   through `scripts/lib/config.sh` or `scripts/lib/satlib.py`. A bad value of a
   safety setting stops the script (exit 64). It never switches a rule off.
+- Every script answers `-h` and `--help` with its usage on stdout and exit 0,
+  before it reads the config or changes anything. A usage error exits 64.
 - **Satellites stops or deletes only what Satellites itself started, created
   or recorded**, or what the user listed for it. Everything else is reported.
   If a feature cannot be made safe that simply, make it report-only.
@@ -42,10 +44,9 @@ shellcheck, on macOS.
   protected simulator. A folder is never removed: it is moved to the user's
   Trash (`satlib.move_to_trash`), so a wrong choice can be undone.
 - A process group is signalled only while it is proven to be the one that a
-  wrapper started (`satlib.end_groups` checks this right before each signal).
-  A wrapper reaps its command only after it has removed the registration.
-- Anything that stops processes must stop only process groups that a
-  Satellites wrapper registered. It must observe by default.
+  wrapper started and registered (`satlib.end_groups` checks this right before
+  each signal). A wrapper reaps its command only after it has removed the
+  registration. A script that stops processes must observe by default.
 - No network calls and no telemetry.
 - **Test with a fake `HOME`, stub commands and harmless processes only.** Never
   test a deleting or stopping change on a Mac with real work on it. The stubs
@@ -54,13 +55,12 @@ shellcheck, on macOS.
 ## Rules for pages
 
 - Start from an iOS developer's day: Xcode builds, simulators, test runs.
-- Plain, short sentences (in the style of ASD-STE100 Simplified Technical
-  English). One instruction per sentence. No hype.
+- Write plain, natural English in full sentences. No hype and no filler.
 - Each page: the problem, how it works (or what to do), example numbers, how
   to set it up, pitfalls.
 - Give numbers with their unit, what was measured, and on what (one app, one
-  Mac). Label them as examples, not as values for everyone. Say when
-  something is an estimate.
+  Mac). Label them as examples, and say when something is an estimate.
+- State each caveat once, on the page that owns it, and link to it elsewhere.
 - Describe defaults as rules that follow the Mac (RAM, cores, disk), not as
   one person's choice. Write for any reader's Mac: no "we use" or "our Mac".
 - No personal data: no names, email addresses, home paths, host names,

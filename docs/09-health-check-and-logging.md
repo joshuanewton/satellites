@@ -27,18 +27,17 @@ Your Xcode build is slow, or the simulator hangs. You want to know why
 
 ## Example numbers
 
-These examples come from two Macs. Your numbers will differ.
+These examples come from two Macs
+([how to read them](../README.md#example-numbers)).
 
-Example: on a 10-core, 24 GB Mac:
+On a 10-core, 24 GB Mac:
 
-- Load above 20: the Mac was struggling. Load above 50: remote sessions
-  dropped.
+- Above load 20 the Mac was struggling, and above 50 remote sessions dropped.
 - The worst loads were 349 (two builds and 6-10 simulators) and 1,008 (one
   uncapped test run with 4-5 clones). Swap reached 6-21 GB.
 
-Example: on an 18-core, 64 GB Mac, swap was 0 in the readings of the queue
-test, and memory became the limit (see
-[Heavy-job queue](03-heavy-job-queue.md)).
+On an 18-core, 64 GB Mac, swap was 0 in the readings of the queue test, and
+memory became the limit (see [Heavy-job queue](03-heavy-job-queue.md)).
 
 ## How to set it up
 
@@ -61,10 +60,10 @@ test, and memory became the limit (see
    ```
 
 3. `satellites setup` installs the load logger as a LaunchAgent.
-4. After a slow hour: `less ~/Library/Logs/satellites/load.log`.
+4. After a slow hour, read `~/Library/Logs/satellites/load.log`.
 5. Tell agents in their brief: "Before heavy work, run `satellites health`. On
-   WAIT, wait or queue. On LOW-DISK, go on, and say that the disk is low. Do not boot extra simulators. Shut down the simulators
-   that you booted."
+   WAIT, wait or queue. On LOW-DISK, go on, and say that the disk is low. Do
+   not boot extra simulators. Shut down the simulators that you booted."
 
 ## Pitfalls
 

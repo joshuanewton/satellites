@@ -19,9 +19,9 @@ line in [CHANGELOG.md](CHANGELOG.md) once it is public.
 
 Satellites runs with your user's rights. These count as security problems:
 
-- a script deletes, stops or changes something outside its documented scope
-  (for example a protected simulator, a folder that is not build output, a
-  process that no Satellites wrapper started);
+- a script that deletes, stops or changes something outside its documented
+  scope (a protected simulator, a folder that is not build output, a process
+  that no Satellites wrapper started);
 - a dry run or observe mode that changes something;
 - a setting or file that lets another local user or a repository's content run
   commands through Satellites;
