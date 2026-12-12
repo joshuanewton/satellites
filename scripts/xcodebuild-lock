@@ -17,8 +17,10 @@
 #     child that inherited the file have exited. xcodebuild runs with your own
 #     umask.
 #   - Nested xcodebuild calls do not wait again (BUILD_LOCK_HELD is exported).
-#   - If the lock cannot be taken (no lock folder, no python3), nothing runs:
-#     exit 75 with the reason. BUILD_LOCK=0 bypasses the slots for one call.
+#   - If the lock cannot work at all (its folder cannot be made or written,
+#     python3 is missing, a part of Satellites is gone), xcodebuild runs
+#     without the lock, after one warning line: a broken lock must not stop
+#     every build. BUILD_LOCK=0 bypasses the slots for one call.
 #   - A wait longer than BUILD_LOCK_WAIT_MAX ends with exit 75; nothing ran.
 # Not covered: `xcrun xcodebuild`, calls by absolute path, launchd jobs (their
 # PATH is /usr/bin:/bin:/usr/sbin:/sbin), Xcode's own builds, `swift build`,
@@ -42,8 +44,12 @@ while [ -L "$sat_here" ]; do
   sat_link=$(readlink "$sat_here")
   case $sat_link in /*) sat_here=$sat_link ;; *) sat_here=${sat_here%/*}/$sat_link ;; esac
 done
+if [ ! -r "${sat_here%/*}/lib/config.sh" ]; then
+  echo "xcodebuild: the Satellites build lock is broken (${sat_here%/*}/lib/config.sh is missing); running xcodebuild without it" >&2
+  exec "${XCODEBUILD_REAL:-/usr/bin/xcodebuild}" "$@"
+fi
 # shellcheck source=scripts/lib/config.sh
-. "${sat_here%/*}/lib/config.sh" || { echo "xcodebuild: Satellites build lock is broken (lib/config.sh missing); nothing ran" >&2; exit 75; }
+. "${sat_here%/*}/lib/config.sh"
 # The "xcodebuild" that setup installs says that it was called as xcodebuild.
 as_xcodebuild=${SATELLITES_XCODEBUILD_SHIM:-}
 unset SATELLITES_XCODEBUILD_SHIM
@@ -115,18 +121,20 @@ fi
 # A call that only asks for information never builds: it never waits for a slot.
 if sat_xcodebuild_asks "$@"; then exec "$REAL" "$@"; fi
 
-no_lock() {
-  echo "xcodebuild: the Satellites build lock is unavailable ($1). Nothing ran." >&2
-  echo "xcodebuild: fix it (satellites status), or bypass the lock for one call with BUILD_LOCK=0." >&2
-  exit 75
+# A lock that cannot work at all must not stop every build of this user: xcodebuild runs
+# without the lock, after one warning line.
+no_lock() { # reason
+  echo "xcodebuild: the Satellites build lock is unavailable ($1); running xcodebuild without it" >&2
+  export BUILD_LOCK_HELD=1 # a build that this one starts does not warn again
+  exec "$REAL" ${args[@]+"${args[@]}"}
 }
-(umask 077 && mkdir -p "$LOCKDIR") || no_lock "cannot make $LOCKDIR"
+(umask 077 && mkdir -p "$LOCKDIR") 2>/dev/null || no_lock "cannot make $LOCKDIR"
 export BUILD_LOCK_HELD=1
 begin=$(date +%s) said=0 last_said=$begin
 while :; do
   n=1
   while [ "$n" -le "$SLOTS" ]; do
-    exec 16>>"$LOCKDIR/slot$n" || no_lock "cannot open $LOCKDIR/slot$n"
+    { exec 16>>"$LOCKDIR/slot$n"; } 2>/dev/null || no_lock "cannot open $LOCKDIR/slot$n"
     sat_flock 16
     rc=$?
     if [ "$rc" -eq 0 ]; then

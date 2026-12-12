@@ -6,7 +6,6 @@ that sets up Satellites follows [SETUP.md](../SETUP.md) instead.
 
 ## Requirements
 
-- macOS 14.5 or later (Xcode 16 needs it).
 - Xcode 16 or later, with an iOS simulator runtime.
 - Python 3.9 or later (`/usr/bin/python3` from Xcode's command line tools; the
   slots and the build lock use its `fcntl` module), and the stock `/bin/bash`
@@ -15,8 +14,10 @@ that sets up Satellites follows [SETUP.md](../SETUP.md) instead.
   simulators (`brew install mobai-app/tap/simslim`). Everything else works
   without it.
 
-CI runs the tests on GitHub's macOS 15 and newest macOS runners, and a weekly
-check installs with Homebrew and from a clone on a clean runner.
+CI runs the tests on GitHub's macOS 15 and newest macOS runners; older
+versions of macOS are untested. A weekly check installs with Homebrew and
+from a clone on a clean runner
+([what has run on a real Mac](15-known-limits.md#what-has-run-on-a-real-mac)).
 
 ## Install with Homebrew
 
@@ -78,7 +79,9 @@ without a `PATH` change. To update, run `git -C ~/satellites pull` and then
 - setup never overwrites a file that it did not make. It also never
   overwrites an earlier backup: each copy gets a new name.
 - It stops only a LaunchAgent label that it installed. If something else was
-  loaded under that label later, undo stops it too.
+  loaded under that label later, undo stops it too. Undo also removes the
+  whole marked `PATH` block, with any line that you added inside it; a copy
+  of the old file stays next to it.
 - It changes the mode only of folders that it made.
 - `--time-machine` never excludes your home folder, a broad folder or a git
   checkout.
@@ -156,11 +159,12 @@ Settings come from environment variables, or from
 `~/.config/satellites/config` (see [config.example](../scripts/config.example)).
 An environment variable wins, except for `PROTECTED_SIMS`: both lists count.
 `PROTECTED_SIMS` takes whole UDIDs, with commas or spaces between them, on one
-line ([its limits](02-disposable-simulators.md#how-it-works)). A key that is
-misspelled is ignored, not reported. A folder or file setting may start with
-`~/`, and a relative one stops the script (exit 64); `SIMSLIM_BIN` and
-`MEMGUARD_ALERT_CMD` are not checked, so give them as full paths. Sizes in GB
-are binary everywhere (1 GB is 1,073,741,824 bytes).
+line ([its limits](02-disposable-simulators.md#how-it-works)). A line that is
+not `KEY=value`, a key that is not a setting, and a relative folder or file
+setting each stop the scripts (exit 64), so a typo never switches a rule
+off. A folder or file setting may start with `~/`. Each command's `--help`
+describes the settings that it reads. Sizes in GB are binary everywhere
+(1 GB is 1,073,741,824 bytes).
 
 The defaults of the limits follow the Mac: RAM, cores and disk size. See
 [Sizing the Mac](13-sizing-the-mac.md) for the rules.

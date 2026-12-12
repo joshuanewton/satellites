@@ -5,113 +5,72 @@
   satellites cleanup [--dry-run] [--only CATEGORY[,CATEGORY...]] [--json | --log FILE]
   satellites cleanup delete PATH [--dry-run | --apply]
 
-The report never deletes anything. For each item that Satellites made, that
-is idle and that nothing uses, it prints a "would-delete" line, and below it
-the exact command that deletes the item by hand. Check the item, then run that
-command yourself if you agree. Automatic cleanup comes in a later version.
---dry-run is accepted and changes nothing; --apply is refused (exit 64). --log
-appends the report to FILE instead of printing it (a log that dev-cleanup made
-moves to FILE.1 at 5 MB; it never replaces a FILE.1 that it did not make).
+The report deletes nothing. For each item that Satellites made, or that you
+listed for it, that is idle and that nothing uses, it prints a "would-delete"
+line and, below it, the command that deletes that one item by hand. Every
+other item gets a line that says why it is kept ("keep") or left to you
+("report"). The checks behind a would-delete line are in
+docs/07-storage-cleanup.md.
 
---json prints one JSON object instead of the text, for agents:
-  {"version": 1, "free_gb": 83.2, "complete": true, "stopped": null, "items": [...]}
-free_gb is the free space of the home folder's disk. A GB is 1073741824 bytes
-here and in every other size that Satellites prints.
-One item for each line of the report, with: kind, path_or_udid, name,
-size_bytes (null when not measured), last_used (the newest change that the
-check saw, ISO 8601 in UTC, or null), reason, safe_to_delete, why_not and
-delete_command. kind is derived-data, results, instruments, test-clone,
-simulator, simulator-record (a record whose simulator is gone), worktree, or
-root and repo (a setting to look at). Only an item with a would-delete line,
-and the record of a simulator that is gone (not a protected one), is
-safe_to_delete; never an item whose command would refuse (a folder that
-cannot go to the Trash, a simulator whose name lacks JOB_SIM_PREFIX). Only those
-items get a delete_command, a list of arguments. Its first argument is the
-absolute path of this install's `satellites` command (SAT below), so it also
-works from a clone that is not in PATH:
-  [SAT, "cleanup", "delete", PATH, "--apply"]       for a folder
-  [SAT, "job-sim", "delete", UDID, "--apply"]       for a simulator
-Each such command runs all the checks again before it acts. Every other
-item has why_not, and its delete_command is null. "complete" is false when the
-time budget ran out; "stopped" holds the reason when the run stopped (exit 20).
+  --only     only these categories (see below)
+  --json     one JSON object instead of the text, for agents (see below)
+  --log      append the report to FILE instead of printing it (a log that
+             dev-cleanup made moves to FILE.1 at 5 MB; it never replaces a
+             FILE.1 that it did not make)
+  --dry-run  accepted, and changes nothing; --apply is refused (exit 64)
 
 delete moves one folder that the report lists with a would-delete line to your
-Trash (~/.Trash), and nothing else. It runs the same checks again for that one
-PATH (its root, its markers, what it holds, idle, in use). It accepts PATH only
-exactly as the report prints it. Without --apply it is a dry run. The move is
-one rename on the same disk, to a new name in the Trash ("<name> <date>
-<time>"); it prints that name, and the command that puts the folder back
-(that command refuses, and moves nothing, while something is at the old path
-again: it never puts the folder inside a new one). If
-the Trash is missing, or on another disk than the folder, it refuses (exit 1)
-and moves nothing. The space comes free when you empty the Trash. A simulator
-is deleted only with `satellites job-sim delete <UDID> --apply` (simctl
-delete, after the same checks as the report).
+Trash (~/.Trash), and nothing else. It takes PATH exactly as the report prints
+it, and runs the report's checks again for that folder. Without --apply it is
+a dry run. It prints the folder's new name in the Trash and the command that
+puts the folder back. If the Trash is missing, or on another disk than the
+folder, it refuses and moves nothing. The space comes free when you empty the
+Trash. A simulator is deleted only with `satellites job-sim delete <UDID>
+--apply`, which runs the same checks.
 
-The rule: only what Satellites created, or what you listed for it, gets a
-"would-delete" line. Everything else is reported ("report" lines) for a
-person to decide.
-
-Categories:
-  derived-data  would-delete: folders in your build-folder roots, idle
-                CLEANUP_SHARED_DERIVED_IDLE_HOURS (72). A root counts when
-                `satellites setup` or test-change created it (DERIVED_DATA_ROOT,
-                default ~/.derived, with the .satellites-root file that they
-                write inside: a real file, not a symlink, that starts with
-                "made by satellites") or when
-                you list it in CLEANUP_DERIVED_ROOTS. Xcode's own DerivedData
-                folder is reported only, unless you list it there (then idle
-                CLEANUP_DERIVED_IDLE_HOURS, 24).
+Categories (with the setting for the idle time, and its default):
+  derived-data  would-delete: the build folders in your build-folder roots,
+                idle CLEANUP_SHARED_DERIVED_IDLE_HOURS (72). A root is
+                DERIVED_DATA_ROOT (default ~/.derived) when `satellites setup`
+                or test-change made it, or a folder that you list in
+                CLEANUP_DERIVED_ROOTS. Never offered: Xcode's own DerivedData,
+                unless you list it (then idle CLEANUP_DERIVED_IDLE_HOURS, 24);
+                a folder that is not Xcode build output, or that holds an
+                Xcode archive; and a build folder that holds a git repository,
+                a Swift package checkout (SourcePackages/checkouts) that is
+                not clean per git, or a symlink that leads out of it.
   test-results  would-delete: test-change run folders that test-change marked
-                complete, idle CLEANUP_RESULTS_IDLE_DAYS (3). Report only:
+                complete, idle CLEANUP_RESULTS_IDLE_DAYS (3). Reported only:
                 .xcresult bundles (up to 3 levels deep) in CLEANUP_RESULT_ROOTS.
-  simulators    would-delete: simulators that job-sim recorded when it created
-                them (by UDID, with the recorded name), Shutdown, idle
-                CLEANUP_SIM_IDLE_DAYS (2), whose job no longer runs. The command
-                is `satellites job-sim delete <UDID> --apply`, which checks all
-                of that again. Report only: simulators with the JOB_SIM_PREFIX
-                name but no record, and leftovers of a killed job that are still
-                booted (`satellites job-sim reap` lists those).
-  test-clones   report only: simulator clones that parallel test runs leave in
-                ~/Library/Developer/XCTestDevices.
-  instruments   report only: raw Instruments recordings (instruments*.ktrace)
-                in the user temp folder.
-  worktrees     report only: linked git worktrees of the repos in CLEANUP_REPOS
-                that are idle CLEANUP_WORKTREE_IDLE_DAYS (14).
+  simulators    would-delete: simulators that job-sim created and recorded,
+                Shutdown, idle CLEANUP_SIM_IDLE_DAYS (2), whose job no longer
+                runs. Reported only: a simulator with the JOB_SIM_PREFIX name
+                but no record, and a booted leftover of a killed job.
+  test-clones   reported only: the clones that parallel test runs leave in
+                ~/Library/Developer/XCTestDevices, idle
+                CLEANUP_CLONE_IDLE_HOURS (6).
+  instruments   reported only: Instruments recordings (instruments*.ktrace)
+                in the user temp folder, idle 1 hour.
+  worktrees     reported only: linked git worktrees of the repos in
+                CLEANUP_REPOS, idle CLEANUP_WORKTREE_IDLE_DAYS (14).
+An item in use is kept: a process has a file open inside it, or names it on
+its command line. If that cannot be read (ps or lsof fails), the run stops
+(exit 20). A run ends after about CLEANUP_BUDGET_SECS (900) seconds.
 
-The checks behind every would-delete line:
-  - Roots must be absolute folders (a relative setting stops the run: exit
-    64). Never your home folder or a folder above it, never a broad folder
-    (Library, Documents, Desktop, Downloads, Developer, ...; compared by file
-    identity, so another letter case does not get past it), never a git
-    checkout. A root's name is taken literally, never as a pattern.
-  - Only direct children of the roots. Real folders only: no symlinks, nothing
-    on another disk than the root. Each item, and each test-change-runs
-    folder, must be inside its root by its real path: a symlink is never
-    followed.
-  - A build folder must be Xcode DerivedData: an "info.plist" with a
-    WorkspacePath, or "Build/Intermediates.noindex" (exact letter case), and no
-    source code at its top (.git, Package.swift, an Xcode project). A folder
-    that has only the name of one of Xcode's cache folders (ModuleCache.noindex
-    and the like) is reported only: a name proves nothing. Never an Xcode
-    archive: a folder named *.xcarchive or Archives, or one that holds an
-    .xcarchive.
-  - What it holds: an item that holds a git repository (.git) anywhere
-    inside, Swift package checkouts (SourcePackages/checkouts, which can hold
-    local edits), or a symlink that resolves outside the item, is reported
-    only ("report" line, never safe_to_delete): a person decides.
-  - Idle: no file inside changed during the idle time (not only the folder
-    date). For a would-delete line every folder inside is read, at any depth.
-  - In use: a process has a file open inside it (lsof), or a process command
-    line names it (ps), read after the walk, in any letter case. An item in
-    use is kept. If ps or lsof fails, the run stops (exit 20) and suggests
-    nothing more. For `delete`, the command line of dev-cleanup itself and of
-    the processes that started it (a shell, a wrapper) do not count: they name
-    the folder only to ask for the delete.
-  - Simulators: also no registered process group of their job may still run.
-  - One time budget for the whole run: about CLEANUP_BUDGET_SECS (900)
-    seconds. The step that runs when it ends (one folder walk, one lsof, one
-    git call) can take up to two more minutes.
+--json prints one object:
+  {"version": 1, "free_gb": 83.2, "complete": true, "stopped": null, "items": [...]}
+free_gb is the free space of the home folder's disk. A GB is 1073741824 bytes
+here and in every other size that Satellites prints. "complete" is false when
+the time budget ran out; "stopped" holds the reason when the run stopped.
+Each item has: kind (derived-data, test-result, instruments, test-clone,
+simulator, simulator-record for a record whose simulator is gone, worktree, or
+root and repo for a setting to look at), path_or_udid, name, size_bytes (null
+when not measured), last_used (ISO 8601 in UTC, or null), reason,
+safe_to_delete, why_not and delete_command. Only an item with a would-delete
+line, and the record of a simulator that is gone, is safe_to_delete. Its
+delete_command is a list of arguments that starts with the absolute path of
+this install's `satellites` command; it runs every check again before it
+acts. Every other item has why_not, and its delete_command is null.
 
 Exit codes: 0 done; 1 delete refused or failed (nothing was moved);
 20 stopped (see the last line); 64 bad options (also --apply without delete)
@@ -140,13 +99,12 @@ if satlib.wants_help(sys.argv[1:]):  # before the config is read: help needs non
     print(__doc__)
     raise SystemExit(0)
 satlib.load_config()
-ENV = os.environ.get
 HOME = os.path.realpath(os.path.expanduser("~"))
 DEV = os.path.join(HOME, "Library", "Developer")
 XCODE_DD = os.path.join(DEV, "Xcode", "DerivedData")
 UUID_RE = satlib.UUID_RE
 CATEGORIES = ["derived-data", "test-results", "instruments", "test-clones", "simulators", "worktrees"]
-KIND = {"derived-data": "derived-data", "test-results": "results", "instruments": "instruments",
+KIND = {"derived-data": "derived-data", "test-results": "test-result", "instruments": "instruments",
         "test-clones": "test-clone", "simulators": "simulator", "worktrees": "worktree"}
 HOUR = 3600
 ROOT_MARK = ".satellites-root"
@@ -226,14 +184,19 @@ def derived_markers(path):
     return "not Xcode DerivedData (no info.plist with WorkspacePath, no Build/Intermediates.noindex)"
 
 
-def ownership(item):
-    """For the walk of a would-delete candidate: why an entry inside `item` makes it report-only."""
+def ownership(item, checkouts):
+    """For the walk of a would-delete candidate: why an entry inside `item` makes it report-only.
+    The folders in a SourcePackages/checkouts folder are Swift package checkouts. The walk only
+    gathers them in `checkouts`: git says afterwards whether each one is clean
+    (Reporter.unclean_checkout). A .git inside a checkout is the checkout's own, and no reason."""
     def inspect(folder, name, st):
         rel = os.path.relpath(os.path.join(folder, name), item)
-        if name.lower() == ".git":
+        above = rel.lower().split(os.sep)[:-1]  # the folders between the item and this entry
+        at = next((i for i in range(len(above) - 1) if above[i:i + 2] == ["sourcepackages", "checkouts"]), None)
+        if at is not None and len(above) == at + 2 and stat.S_ISDIR(st.st_mode):
+            checkouts.append(os.path.join(folder, name))
+        elif name.lower() == ".git" and (at is None or len(above) == at + 2):
             return f"holds a git repository ({rel}){HELD}"
-        if name.lower() == "checkouts" and os.path.basename(folder).lower() == "sourcepackages":
-            return f"holds Swift package checkouts ({rel}), which can hold local edits{HELD}"
         if stat.S_ISLNK(st.st_mode):
             target = os.path.realpath(os.path.join(folder, name))
             if target != item and not target.startswith(item + os.sep):
@@ -313,15 +276,38 @@ class Reporter:
     # ---- facts about one item ----
     def busy(self, path, seconds, max_depth=None, owned=False, folder=True):
         """None when nothing inside changed for `seconds` and it holds no Xcode archive, else why not.
-        owned (a would-delete candidate): also why not when it holds a git repository, Swift package
-        checkouts or a symlink that resolves outside it (such a reason ends with HELD). folder=False
-        (a simulator's folder): only the idle check, the same one that `job-sim delete` runs. Never
-        follows symlinks or leaves the disk. last_change: the newest change that it saw. max_depth:
-        only for an item that is reported and never suggested (see satlib.quiet_since)."""
+        owned (a would-delete candidate): also why not when it holds a git repository, a Swift
+        package checkout that is not clean, or a symlink that resolves outside it (such a reason
+        ends with HELD). folder=False (a simulator's folder): only the idle check, the same one
+        that `job-sim delete` runs. Never follows symlinks or leaves the disk. last_change: the
+        newest change that it saw. max_depth: only for an item that is reported and never
+        suggested (see satlib.quiet_since)."""
         self.last_change = None
-        inspect = None if not folder else ownership(os.path.realpath(path)) if owned else archives
+        real, checkouts = os.path.realpath(path), []
+        inspect = None if not folder else ownership(real, checkouts) if owned else archives
         why, self.last_change = satlib.quiet_since(path, seconds, max_depth, tick=self.check_budget, inspect=inspect)
-        return why
+        return why or self.unclean_checkout(real, checkouts)
+
+    def unclean_checkout(self, item, checkouts):
+        """Why a Swift package checkout inside `item` keeps the item report-only, or None when git
+        says that every one of them is clean: no changed file and no new one (a file that the
+        package's .gitignore hides does not count, as for git itself). git gets the place of the
+        repository, so it never looks for one above the checkout. It takes no optional lock (so it
+        writes nothing), runs no fsmonitor command, and shows untracked files and submodules
+        whatever the user's own git config says."""
+        for path in checkouts:
+            self.check_budget()
+            rel = os.path.relpath(path, item)
+            gitdir = os.path.join(path, ".git")
+            if os.path.islink(gitdir) or not os.path.exists(gitdir):
+                return f"holds a folder among its Swift package checkouts that is not a git checkout ({rel}){HELD}"
+            changes = self.git(path, "-c", "core.fsmonitor=", "--git-dir", gitdir, "--work-tree", path, "status",
+                               "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+            if changes is None:
+                return f"git could not say whether a Swift package checkout is clean ({rel}){HELD}"
+            if changes.strip():
+                return f"holds a Swift package checkout with local changes ({rel}){HELD}"
+        return None
 
     def size(self, path):
         """Bytes (du), -1 when du fails, None when sizes are off."""
@@ -553,12 +539,12 @@ class Reporter:
                 self.emit("would-delete", cat, label, why, self.size(path), seen=why,
                           hand=" ".join(shlex.quote(a) for a in command), command=command, **facts)
 
-    # ---- worktrees (report only) ----
+    # ---- git, and worktrees (report only) ----
     def git(self, where, *args):
         """stdout of one git call, without optional locks, with a time limit. None on failure."""
         try:
             r = subprocess.run(["git", "--no-optional-locks", "-C", where, *args], capture_output=True, text=True,
-                               timeout=self.left(60))
+                               errors="replace", timeout=self.left(60))
         except (subprocess.SubprocessError, OSError):
             return None
         return r.stdout if r.returncode == 0 else None
@@ -765,8 +751,8 @@ def main(argv):
         a = args.pop(0)
         if a == "--apply":
             print(f"{ME}: the report has no --apply; it deletes nothing. Move one folder that it lists to "
-                  f"the Trash with: {SAT_SHOWN} cleanup delete PATH --apply (it checks the folder again). Automatic "
-                  "cleanup comes in a later version.", file=sys.stderr)
+                  f"the Trash with: {SAT_SHOWN} cleanup delete PATH --apply (it checks the folder again).",
+                  file=sys.stderr)
             return 64
         elif a == "--dry-run":
             pass
@@ -790,7 +776,8 @@ def main(argv):
     disk = os.statvfs(HOME)
     free_gb = disk.f_bavail * disk.f_frsize / 1073741824
     if not as_json:
-        print(f"{ME}: report only, nothing is deleted; {free_gb:.0f} GB free")
+        # Whole GB, cut and not rounded, as df does: `satellites health` shows the same number.
+        print(f"{ME}: report only, nothing is deleted; {int(free_gb)} GB free")
     results_s = idle["CLEANUP_RESULTS_IDLE_DAYS"] * 24 * HOUR
 
     def instruments():
@@ -827,8 +814,7 @@ def main(argv):
     if not complete:
         print(f"{ME}: the time budget is spent; the rest waits for the next run")
     print(f"{ME}: done; nothing was deleted. {c.suggested} item(s) could be deleted by hand, with the "
-          "command under each would-delete line (a folder goes to the Trash). Automatic cleanup comes in a later "
-          "version.")
+          "command under each would-delete line (a folder goes to the Trash).")
     return 0
 
 

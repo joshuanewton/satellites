@@ -39,6 +39,8 @@ sat_tilde() { # value -> the value with a leading "~/" (or a lone "~") replaced 
 
 SAT_CONFIG=$(sat_tilde "${SATELLITES_CONFIG:-$HOME/.config/satellites/config}")
 SAT_STATE=$(sat_tilde "${SATELLITES_STATE_DIR:-$HOME/.cache/satellites}")
+# The readings (RAM, cores, load, compressed memory) come from sysctl. The tests name a stub here.
+SAT_SYSCTL=${SATELLITES_SYSCTL:-/usr/sbin/sysctl}
 SAT_UUID_RE='^[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}$'
 SAT_PROTECTED=""
 # The name that a script's messages start with. A script that runs under another
@@ -185,7 +187,7 @@ sat_isnum() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
 
 sat_ram_gb() { # whole GB of RAM, 0 when unknown
   local b
-  b=$(/usr/sbin/sysctl -n hw.memsize 2>/dev/null)
+  b=$("$SAT_SYSCTL" -n hw.memsize 2>/dev/null)
   sat_isnum "$b" || b=0
   echo $((b / 1073741824))
 }

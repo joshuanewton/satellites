@@ -46,12 +46,12 @@ say() { [ "$quiet" -eq 1 ] || echo "$@"; }
 gb() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1073741824 }'; }
 isdec() { case $1 in '' | *[!0-9.]* | *.*.*) return 1 ;; esac; }
 
-cores=$(sysctl -n hw.ncpu 2>/dev/null)
-ram=$(sysctl -n hw.memsize 2>/dev/null)
-comp=$(sysctl -n vm.compressor_bytes_used 2>/dev/null)
-load=$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}' | tr ',' '.')
-level=$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null)
-swap=$(sysctl -n vm.swapusage 2>/dev/null | awk '{print $6}')
+cores=$("$SAT_SYSCTL" -n hw.ncpu 2>/dev/null)
+ram=$("$SAT_SYSCTL" -n hw.memsize 2>/dev/null)
+comp=$("$SAT_SYSCTL" -n vm.compressor_bytes_used 2>/dev/null)
+load=$("$SAT_SYSCTL" -n vm.loadavg 2>/dev/null | awk '{print $2}' | tr ',' '.')
+level=$("$SAT_SYSCTL" -n kern.memorystatus_vm_pressure_level 2>/dev/null)
+swap=$("$SAT_SYSCTL" -n vm.swapusage 2>/dev/null | awk '{print $6}')
 disk=$(df -g "$HOME" 2>/dev/null | awk 'NR==2 {print $2, $4}')
 total_gb=${disk% *} free_gb=${disk#* }
 

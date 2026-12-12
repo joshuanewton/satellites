@@ -100,7 +100,7 @@ if [ -z "$DD" ]; then
   shared=$(sat_path DERIVED_DATA_ROOT "$HOME/.derived") || exit 64
   # A shared build folder that test-change makes carries the ownership file that dev-cleanup looks for.
   if [ ! -d "$shared" ]; then
-    mkdir -p "$shared" && echo "made by satellites test-change; dev-cleanup may delete idle build folders in here" >"$shared/.satellites-root"
+    mkdir -p "$shared" && echo "made by satellites test-change; satellites cleanup may suggest deleting idle build folders in here" >"$shared/.satellites-root"
   fi
   DD=$shared/${PWD##*/}-$key
 fi

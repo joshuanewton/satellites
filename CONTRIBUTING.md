@@ -16,13 +16,15 @@ Run the checks. Both must pass:
 
 ```sh
 tests/lint.sh     # bash -n, zsh -n, Python 3.9 syntax, plutil; shellcheck if installed
-tests/run.sh      # the script tests, about three minutes; each test has its own time limits
+tests/run.sh      # the script tests, about four minutes; each test has its own time limits
 ```
 
 On a macOS that has `timeout`, you can also bound the whole run:
 `timeout 600 tests/run.sh`. Run one `tests/run.sh` at a time, because the
 in-use checks look at every process on the Mac. CI runs the same checks, plus
-shellcheck, on macOS.
+shellcheck, on macOS. The tests also scan every tracked file and every commit
+for personal data; your own name and email address as a commit's author are
+fine.
 
 ## Rules for scripts
 

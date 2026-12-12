@@ -37,8 +37,9 @@ under 10.
 
 Every value in this table is a default that Satellites picks from RAM. Only
 the 24 GB and 64 GB rows were tried on a real Mac; the others follow from the
-same rules. Above 64 GB the defaults barely grow, because nothing larger was
-measured.
+same rules. By the rule of thumb below, a Mac with 8 or 16 GB has room for
+one heavy job at most. Above 64 GB the defaults barely grow, because nothing
+larger was measured.
 
 | RAM | Heavy slots: floor, ceiling (`HEAVY_MIN`, `HEAVY_MAX`) | Build slots (`BUILD_LOCK_SLOTS`) | Test workers (`TEST_WORKERS_MAX`) | memguard: one process / compressed |
 |---|---|---|---|---|

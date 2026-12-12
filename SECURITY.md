@@ -15,6 +15,9 @@ reporting instead:
 You get an answer in the advisory. A fix is released as a new version, with a
 line in [CHANGELOG.md](CHANGELOG.md) once it is public.
 
+The same form takes reports of a conduct problem
+([CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)): start the title with "Conduct".
+
 ## What counts
 
 Satellites runs with your user's rights. These count as security problems:

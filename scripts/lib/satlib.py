@@ -24,7 +24,6 @@ import ctypes
 import errno
 import math
 import os
-import plistlib
 import re
 import secrets
 import signal
@@ -61,7 +60,6 @@ GROUPS_DIR = os.path.join(STATE, "groups")
 SIMS_DIR = os.path.join(STATE, "sims")
 JOB_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}(\.[A-Za-z0-9_-]{1,40}){0,15}$")
 DEVICES = os.path.join(HOME, "Library", "Developer", "CoreSimulator", "Devices")
-CLONES = os.path.join(HOME, "Library", "Developer", "XCTestDevices")
 HEAVY_SLOT_FD = 19
 # The name that this script's messages start with. A script that runs under another command name
 # (dev-cleanup is `satellites cleanup`) sets it after the import.
@@ -283,20 +281,6 @@ def satellites_command():
     in PATH, and after `brew upgrade`. "satellites" when there is no such file."""
     cmd = os.path.join(install_root(), "bin", "satellites")
     return cmd if os.path.isfile(cmd) and os.access(cmd, os.X_OK) else "satellites"
-
-
-# ---------------------------------------------------------------- simulators
-
-def device_name(udid):
-    """(name, kind) of a simulator from its device.plist; kind is 'device', 'clone' or None."""
-    for base, kind in ((DEVICES, "device"), (CLONES, "clone")):
-        path = os.path.join(base, udid, "device.plist")
-        try:
-            with open(path, "rb") as f:
-                return str(plistlib.load(f).get("name", "")), kind
-        except (OSError, ValueError, plistlib.InvalidFileException):
-            continue
-    return "", None
 
 
 # ---------------------------------------------------------------- processes
@@ -543,9 +527,8 @@ RECORD_MIN_AGE = 10.0  # seconds: a younger record may be newer than the process
 BOOT_SLACK = 120  # seconds: kern.boottime moves a little when the clock is set
 OWNER_RE = re.compile(r"^(\d+):(\d+\.\d+)$")
 # A record, exactly as register_group writes it: one line, "<start sec> <start usec> <boot or ?> <job>
-# <owner pid:start or -> <label>". A record of an older version has no owner field.
+# <owner pid:start or -> <label>".
 RECORD_RE = re.compile(r"(\d{1,20}) (\d{1,10}) (\d{1,20}|\?) (\S{1,700}) (\d{1,10}:\d{1,20}\.\d{1,10}|-) ([A-Za-z0-9._ -]{0,80})\n")
-OLD_RECORD_RE = re.compile(r"(\d{1,20}) (\d{1,10}) (\d{1,20}|\?) (\S{1,700}) ([A-Za-z0-9._ -]{0,80})\n")
 PGID_NAME_RE = re.compile(r"[1-9][0-9]{0,9}")
 # A record that is proven stale is removed only by a command that may stop or delete (a wrapper, or
 # memguard --apply), which sets this to True. A report (memguard without --apply, cleanup, job-sim reap,
@@ -598,16 +581,8 @@ def _records():
         except UnicodeDecodeError:
             continue
         m = RECORD_RE.fullmatch(text)
-        old = None if m else OLD_RECORD_RE.fullmatch(text)
-        if m:
-            fields = m.groups()
-        elif old:
-            sec, usec, rec_boot, job, label = old.groups()
-            fields = (sec, usec, rec_boot, job, "", label)
-        else:
-            continue
-        if JOB_RE.match(fields[3]):
-            out.append((int(name), fields, text.strip(), (st.st_dev, st.st_ino, st.st_mtime_ns), now - st.st_mtime))
+        if m and JOB_RE.match(m.group(4)):
+            out.append((int(name), m.groups(), text.strip(), (st.st_dev, st.st_ino, st.st_mtime_ns), now - st.st_mtime))
     return out
 
 

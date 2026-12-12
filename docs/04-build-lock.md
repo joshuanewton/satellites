@@ -101,9 +101,11 @@ folders and regular cleanup (see [Storage cleanup](07-storage-cleanup.md)).
   own builds, `swift build`, other user accounts, and simulators that a script
   boots directly. Count those when you choose the number of slots.
 - **A child that outlives a killed build keeps the slot** until it ends.
-- **The lock fails closed.** If it cannot take a slot (no lock folder, no
-  `python3`), the build does not run: it exits 75 and says why. A wait longer
-  than `BUILD_LOCK_WAIT_MAX` (4 h) also ends with exit 75.
+- **A broken lock does not stop builds.** If the lock cannot work at all
+  (its folder cannot be made or written, `python3` is missing), `xcodebuild`
+  runs without the lock and prints one warning line. Two things still stop a
+  build: a wrong setting or a config file that does not load (exit 64, with
+  the reason), and a wait longer than `BUILD_LOCK_WAIT_MAX` (4 h, exit 75).
 - **Two builds into one build folder at the same time fail.** Xcode locks its
   build database. Use one folder per checkout. The lock does not order builds
   per folder.

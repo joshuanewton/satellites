@@ -14,8 +14,8 @@
 #     and the shared build folder (DERIVED_DATA_ROOT, default ~/.derived) with
 #     a .satellites-root file in it when it makes that folder. It records each
 #     folder that it makes, and changes the mode only of those (700 for the
-#     config, cache and log folders). dev-cleanup suggests deletes of build
-#     output only in such folders and in CLEANUP_DERIVED_ROOTS;
+#     config, cache and log folders). `satellites cleanup` suggests deletes of
+#     build output only in such folders and in CLEANUP_DERIVED_ROOTS;
 #   - copies config.example to ~/.config/satellites/config if there is none;
 #   - --protect: adds whole UDIDs to PROTECTED_SIMS in the config (it only adds;
 #     each UDID must be a simulator that exists). If that fails, setup stops.
@@ -32,9 +32,8 @@
 #     --apply-memguard / --observe-memguard change the mode, and setup prints
 #     every mode change. It refuses the acting mode unless the config file can
 #     be read and holds every protected simulator (the agents do not see your
-#     shell's variables). There is no cleanup LaunchAgent in 0.1.0: dev-cleanup
-#     only reports, when you run it (setup removes the one that an earlier
-#     version installed);
+#     shell's variables). There is no cleanup LaunchAgent: `satellites cleanup`
+#     only reports, when you run it;
 #   - --build-lock: a small "xcodebuild" in ~/.local/share/satellites/bin (it
 #     runs the build lock, or /usr/bin/xcodebuild if Satellites is gone). If
 #     your shell is zsh, a marked block puts that folder first in PATH in
@@ -329,7 +328,7 @@ backup_of() { # file suffix -> prints the name of the copy
 }
 
 make_root() { # folder -> makes it, with the ownership file that dev-cleanup looks for
-  make_dir "$1" && echo "made by satellites setup; dev-cleanup may suggest deleting idle build folders in here" >"$1/$ROOT_MARK" &&
+  make_dir "$1" && echo "made by satellites setup; satellites cleanup may suggest deleting idle build folders in here" >"$1/$ROOT_MARK" &&
     manifest_set root - "$1/$ROOT_MARK"
 }
 
@@ -484,8 +483,6 @@ setup() {
         [ "$1" = --apply-memguard ] || a=dry-run
         [ -z "$mg_flag" ] || [ "$mg_flag" = "$a" ] || die "--apply-memguard and --observe-memguard exclude each other"
         mg_flag=$a; shift ;;
-      --apply-cleanup | --dry-run-cleanup)
-        die "$1 is gone: in 0.1.0 dev-cleanup only reports, when you run it (satellites cleanup), and has no LaunchAgent. Automatic cleanup comes in a later version" ;;
       --build-lock) build_lock=1; shift ;;
       --time-machine) tm=1; shift ;;
       *) die "unknown option $1 (see: satellites setup --help)" ;;
@@ -541,19 +538,14 @@ setup() {
   fi
   run_step "make $CONFIG_DIR, $SAT_STATE, $LOG_DIR" make_dirs
   if [ -d "$derived" ]; then
-    if [ -f "$derived/$ROOT_MARK" ]; then step kept "shared build folder $derived"; else step skip "shared build folder $derived exists and setup did not make it: dev-cleanup only reports it (list it in CLEANUP_DERIVED_ROOTS to clean it)"; fi
+    if [ -f "$derived/$ROOT_MARK" ]; then step kept "shared build folder $derived"; else step skip "shared build folder $derived exists and setup did not make it: satellites cleanup only reports it (list it in CLEANUP_DERIVED_ROOTS to get delete commands for its build folders)"; fi
   else
-    run_step "shared build folder $derived (dev-cleanup may clean it)" make_root "$derived"
+    run_step "shared build folder $derived (satellites cleanup may suggest deletes in it)" make_root "$derived"
   fi
   if [ -f "$SAT_CONFIG" ]; then step kept "config $SAT_CONFIG"; else run_step "config $SAT_CONFIG (from config.example)" copy_config; fi
   if [ -n "$protect_list" ]; then
     run_step "protect $protect_list in $SAT_CONFIG (a copy of the old file stays next to it)" protect "$protect_list" ||
       { echo "satellites setup: the protected simulators were not saved; stopping before the LaunchAgents" >&2; exit 1; }
-  fi
-  # 0.1.0 has no cleanup LaunchAgent: remove the one that an earlier setup installed (only if unchanged).
-  f=$(agent_file dev-cleanup)
-  if manifest_get agent "$f" >/dev/null; then
-    run_step "remove the dev-cleanup LaunchAgent of an earlier version (dev-cleanup only reports now)" undo_file agent "$f" local.satellites.dev-cleanup
   fi
   for a in $agents; do
     f=$(agent_file "$a")
@@ -709,7 +701,7 @@ undo() {
   while IFS= read -r f; do run_step "remove build lock $f" undo_file shim "$f" ""; done < <(manifest_paths shim)
   while IFS= read -r f; do run_step "remove the PATH block from $f, in place (a copy of the old file stays next to it)" remove_block "$f"; done < <(manifest_paths block)
   while IFS= read -r f; do run_step "Time Machine backs up $f again" undo_tm "$f"; done < <(manifest_paths tm)
-  while IFS= read -r f; do run_step "dev-cleanup stops suggesting deletes in ${f%/*} (removes $f)" undo_root "$f"; done < <(manifest_paths root)
+  while IFS= read -r f; do run_step "satellites cleanup stops suggesting deletes in ${f%/*} (removes $f)" undo_root "$f"; done < <(manifest_paths root)
   # Deepest folders first; rmdir removes only empty ones. A folder that undo never removes is not even offered.
   while IFS= read -r f; do
     if why=$(dir_refusal "$f"); then

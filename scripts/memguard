@@ -124,15 +124,11 @@ if TEST_TABLE and APPLY:
     raise SystemExit(64)
 
 
-def sysctl_int(name, default=0):
-    return satlib.sysctl_int(name, default)
-
-
 TABLE = {}
 if TEST_TABLE:
     with open(TEST_TABLE, encoding="utf-8") as f:
         TABLE = json.load(f)
-RAM_MB = int(TABLE.get("ram_mb", 0)) or sysctl_int("hw.memsize") // 1048576 or 16384
+RAM_MB = int(TABLE.get("ram_mb", 0)) or satlib.sysctl_int("hw.memsize") // 1048576 or 16384
 LIMIT_MB = satlib.number("MEMGUARD_LIMIT_MB", RAM_MB // 3, minimum=256)
 GROUP_MIN_MB = satlib.number("MEMGUARD_GROUP_MIN_MB", 2048, minimum=64)
 COMP_MB = satlib.number("MEMGUARD_COMP_MB", RAM_MB // 2, minimum=256)
@@ -149,7 +145,7 @@ last_log, last_alert, last_group_stop = {}, -1e9, -1e9  # a monotonic clock may 
 alerts = []  # the alert commands that still run
 PRESSURE_KEYS = ("kern.memorystatus_vm_pressure_level", "vm.compressor_bytes_used")
 if "--check" in FLAGS:
-    unreadable = [k for k in PRESSURE_KEYS if not TEST_TABLE and sysctl_int(k, None) is None]
+    unreadable = [k for k in PRESSURE_KEYS if not TEST_TABLE and satlib.sysctl_int(k, None) is None]
     if unreadable:
         print(f"memguard: cannot read {', '.join(unreadable)}; the pressure rule could not work", file=sys.stderr)
         raise SystemExit(69)
@@ -205,8 +201,8 @@ def readings():
         unproven = {int(k): tuple(v) for k, v in TABLE.get("unproven", {}).items()}
         return int(TABLE.get("level", 1)), float(TABLE.get("compressed_mb", 0)), procs, groups, unproven, \
             lambda pid: args.get(pid, [])
-    level = sysctl_int(PRESSURE_KEYS[0], None)  # 1 normal, 2 warning, 4 critical
-    comp = sysctl_int(PRESSURE_KEYS[1], None)
+    level = satlib.sysctl_int(PRESSURE_KEYS[0], None)  # 1 normal, 2 warning, 4 critical
+    comp = satlib.sysctl_int(PRESSURE_KEYS[1], None)
     procs = satlib.processes(UID)
     proven, unproven = satlib.group_proofs(procs)
     return level, None if comp is None else comp / 1048576, procs, proven, unproven, satlib.proc_args

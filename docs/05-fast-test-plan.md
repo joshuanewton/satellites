@@ -101,9 +101,9 @@ One app, on an 18-core, 64 GB Mac, with 2 test workers
    satellites test-change --sim "$SIM_UDID" --scheme MyApp SettingsHostedTests
    ```
 
-   It runs 2 test workers unless you pass `--workers`; on a Mac with less
-   than 32 GB of RAM, pass `--workers 1` (the build lock, if installed, lowers
-   the number for you). It keeps its results and logs in the build folder, in
+   It runs as many test workers as the build lock allows (1 below 32 GB of
+   RAM, else 2; `TEST_WORKERS_MAX` changes it), also when the lock is not
+   installed. It keeps its results and logs in the build folder, in
    `test-change-runs/run-<time>-<pid>`, and never deletes old runs: it prints
    how much space they use, and `satellites cleanup` lists the finished, idle
    ones. The build and the test runs join the job of an outer `capped-run` or
@@ -116,11 +116,12 @@ has the lines that tell your agents to work this way.
 
 ## Pitfalls
 
-- **The rule matches names, so read `--list` after you change the tests.** A
-  logic class that uses a name that a window helper also has (a local `host`,
-  say) counts as hosted and leaves the fast plan: list it in `alwaysFast`. A
-  window made by a top-level `let` or `var` is not seen as a helper, so a
-  class that uses it can stay in the fast plan: add its name to `markers`.
+- **The rule reads names, not types, so read `--list` after you change the
+  tests.** In doubt it keeps a class in the fast plan: a class that declares
+  a name that a window helper also has (a local `host`, say) keeps that name
+  for itself, also where it calls the helper. If a hosted class stays in the
+  fast plan, put `Hosted` in its name or name its base class in
+  `hostedBases`. If a logic class leaves it, list the class in `alwaysFast`.
 - **Zero tests is not a pass.** A hosted class named under the fast plan runs
   zero tests, and `xcodebuild` still exits 0. `test-change` reads the result
   bundle and fails a run in which no test passed, also when every test was

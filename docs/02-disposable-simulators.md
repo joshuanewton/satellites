@@ -26,12 +26,12 @@ erases the one that you use by hand. Old simulators also fill the disk.
   reads the list again right before it shuts down and deletes its simulator,
   so a simulator that you protect during the job is kept; it is also kept if
   the config file cannot be read at that moment.
-- **The protection has limits.** An entry that is not a whole UDID stops the
-  scripts, but a well-formed UDID of no simulator, or a misspelled key such
-  as `PROTECTED_SIM`, is accepted in silence: after an edit by hand, check
-  with `satellites status` (`setup --protect` checks for you). `test-change`
-  reads the list only once, when it starts. And the list binds the Satellites
-  scripts only: an agent's own `simctl` needs the
+- **The protection has limits.** An entry that is not a whole UDID, or a
+  misspelled key such as `PROTECTED_SIM`, stops the scripts. But a
+  well-formed UDID of no simulator is accepted, and protects nothing: after
+  an edit by hand, check with `satellites status` (`setup --protect` checks
+  for you). And the list binds the Satellites scripts only: an agent's own
+  `simctl` needs the
   [deny rules](11-background-agents.md#deny-rules-for-agent-shells).
 - **Delete by whole UDID only.** A script never passes `all`, a name or a
   partial UDID to `simctl delete`, `shutdown` or `erase`.
@@ -77,15 +77,12 @@ These examples come from one setup with many agents
    use only that UDID, for example
    `-destination "platform=iOS Simulator,id=$SIM_UDID"`.
 4. To delete a leftover by hand, run `satellites job-sim delete <UDID>` (it
-   shows what it would do), then again with `--apply`. It repeats the checks
-   of the cleanup report: it refuses a simulator that is not shut down (it
-   never shuts one down), that changed in the last 2 days
-   (`CLEANUP_SIM_IDLE_DAYS`), that is in use, or whose job still runs.
-5. [`satellites cleanup`](07-storage-cleanup.md) lists leftovers: recorded
-   simulators that are shut down and idle for 2 days, whose job ended, each
-   with its `satellites job-sim delete` command. It also reports test clones
-   and booted leftovers (`satellites job-sim reap` lists the second). It
-   deletes nothing.
+   shows what it would do), then again with `--apply`. It repeats the
+   [checks of the cleanup report](07-storage-cleanup.md#how-it-works), so it
+   refuses a leftover that changed in the last 2 days.
+5. [`satellites cleanup`](07-storage-cleanup.md) lists the leftovers that
+   can go, each with its `satellites job-sim delete` command, and reports
+   test clones and booted leftovers. It deletes nothing.
 
 ## Pitfalls
 
@@ -95,9 +92,6 @@ These examples come from one setup with many agents
   match your own simulator.
 - **Do not give agents a shared simulator "to save memory".** Slim the
   disposable ones instead (see [Slim simulators](01-slim-simulators.md)).
-- **A simulator can be in use while it looks idle.** The cleanup report
-  suggests only recorded simulators that are shut down, whose job ended, that
-  have no open files, and that no process names by UDID.
 - **Give every `simctl` call a time limit.** A hung CoreSimulator must not hold
   a heavy slot forever. job-sim uses 120 s per call.
 - **Give agents no Xcode MCP device tools.** A deny rule for shell commands does

@@ -1,7 +1,9 @@
 name: Install check
 
 # Installs Satellites the way the README says, on a clean GitHub Mac, and runs
-# the read-only commands and the disposable-simulator demo.
+# the read-only commands and the disposable-simulator demo. From the clone it
+# then runs what the tests can only run against stubs: setup and undo with the
+# real launchctl, and the real xcodebuild through the build lock.
 on:
   workflow_dispatch:
   schedule:
@@ -35,6 +37,9 @@ jobs:
   clone:
     runs-on: macos-latest
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash # with pipefail: a failed command before a pipe fails its step
     steps:
       - name: Check out
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -46,6 +51,36 @@ jobs:
         run: |
           satellites --version
           satellites status
+          satellites health || echo "health exit code: $?"
           satellites cleanup
       - name: Disposable simulator demo
         run: satellites job-sim run demo -- printenv SIM_UDID
+      # From here on the job changes this Mac for real: the LaunchAgents, the zsh
+      # start files and xcodebuild are not stubs. The runner is thrown away afterwards.
+      - name: Setup, twice (the LaunchAgents load, then reload)
+        run: |
+          satellites setup
+          satellites setup
+      - name: Status (both LaunchAgents are loaded)
+        run: |
+          satellites status | tee "$RUNNER_TEMP/status.txt"
+          grep -q '^agent memguard: installed, loaded, observe mode' "$RUNNER_TEMP/status.txt"
+          grep -q '^agent load-logger: installed, loaded, logs what runs' "$RUNNER_TEMP/status.txt"
+      - name: Build lock (a new zsh runs the real xcodebuild through it)
+        env:
+          SHELL: /bin/zsh # setup writes its PATH lines for the user's shell
+        run: |
+          satellites setup --build-lock
+          zsh -c 'command -v xcodebuild && xcodebuild -version' | tee "$RUNNER_TEMP/xcodebuild.txt"
+          grep -qx "$HOME/.local/share/satellites/bin/xcodebuild" "$RUNNER_TEMP/xcodebuild.txt"
+          grep -q '^Xcode ' "$RUNNER_TEMP/xcodebuild.txt"
+      - name: Undo (nothing is left loaded)
+        run: |
+          satellites undo --apply
+          for agent in memguard load-logger; do
+            if launchctl print "gui/$(id -u)/local.satellites.$agent" >/dev/null 2>&1; then
+              echo "local.satellites.$agent is still loaded" >&2
+              exit 1
+            fi
+          done
+          test ! -e "$HOME/.local/share/satellites/bin/xcodebuild"

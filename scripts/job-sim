@@ -52,8 +52,8 @@ Rules:
     and job-sim says so (`job-sim reap` lists it). If the group cannot be
     recorded (the folder ~/.cache/satellites/groups cannot be written), run
     creates no simulator and starts nothing.
-  - reap only reports in 0.1.0. It never stops a process, never deletes and
-    never removes a record. A record whose simulator no longer exists is not
+  - reap only reports. It never stops a process, never deletes and never
+    removes a record. A record whose simulator no longer exists is not
     a leftover: reap says that it is already gone, names the processes of
     its job that still run, and prints the command that removes the record.
     When simctl cannot list the simulators, the state is unknown: reap never
@@ -546,7 +546,7 @@ def main(argv):
         return delete(rest[0], apply="--apply" in rest)
     if cmd == "reap":
         if rest == ["--apply"]:
-            say("reap only reports in 0.1.0; it never stops or deletes. Delete one leftover by hand: "
+            say("reap only reports; it never stops or deletes. Delete one leftover by hand: "
                 "job-sim delete <UDID> --apply")
             return 64
         return reap() if rest in ([], ["--dry-run"]) else usage("reap takes no options")

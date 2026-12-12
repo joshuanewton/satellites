@@ -67,9 +67,8 @@ host UI.
 
 ## Example numbers
 
-The guard in these examples was an earlier one that also stopped build tools
-by name, which the published guard does not
-([how to read these numbers](../README.md#example-numbers)).
+The guard in these examples also stopped build tools by name, which memguard
+does not ([how to read these numbers](../README.md#example-numbers)).
 
 - A mutation test ran 6 broken copies of the code in parallel, with no limits.
   The processes grew to 32-84 GB each, about 10 GB every 7 s.
@@ -144,9 +143,7 @@ nothing. `satellites undo --apply` removes it.
 - **It fails closed.** A group with a process whose arguments cannot be read
   is left alone (the arguments might name a protected simulator). So is every
   group while the protected list cannot be read.
-- **A signal can reach a reused process id.** The wrappers check a process
-  group again right before each signal, which leaves only the microseconds
-  between that check and the signal. memguard proves a group when it reads
-  the process list and does not prove it again before SIGKILL, later in the
-  same check. If the group ends and its id is reused in between, the signal
-  reaches the new process.
+- **A signal can reach a reused process id.** The wrappers and memguard
+  check a process group again right before each signal. If the group ends
+  and its id is reused in the microseconds between that check and the
+  signal, the signal reaches the new process.

@@ -67,15 +67,15 @@ The checks behind every `would-delete` line:
   (`ModuleCache.noindex` and the like) gets a `report` line: a name proves
   nothing.
 - **Only what holds nothing of yours.** An item that holds a git repository
-  (`.git`) anywhere inside, Swift package checkouts
-  (`SourcePackages/checkouts`, which can hold local edits), or a symlink that
-  resolves outside the item, gets a `report` line instead, and you decide.
-  Many build folders of apps with Swift packages hold checkouts, so expect
-  `report` lines for them. The check reads every folder inside, but it knows
-  a repository only by its `.git` entry, so a bare repository inside build
-  output can still get a `would-delete` line (see the known limits in the
-  [CHANGELOG](../CHANGELOG.md#known-limits)). That is one reason a delete
-  goes to the Trash.
+  (`.git`) anywhere inside, or a symlink that resolves outside the item, gets
+  a `report` line instead, and you decide. Swift package checkouts
+  (`SourcePackages/checkouts`, which most apps have) are the exception: the
+  item keeps its `would-delete` line while `git status` shows every checkout
+  clean, with no changed and no new file. The check reads every folder
+  inside, but it knows your work only by these signs: a bare repository, a
+  commit or an ignored file that exists only in a package checkout, or a file
+  that you put into build output by hand can still get a `would-delete` line.
+  That is one reason a delete goes to the Trash.
 - **Never an Xcode archive.** Not a folder named `*.xcarchive` or `Archives`,
   and not a folder that holds an `.xcarchive` anywhere inside.
 - **Idle means nothing inside changed**, not only the folder's own date.
@@ -217,17 +217,14 @@ this report leaves to you.
    clean Xcode's own DerivedData in Xcode, or list it in
    `CLEANUP_DERIVED_ROOTS`.
 4. Empty the Trash when you are sure. Only then is the space free.
-5. To watch for low free space, use `satellites health`: it says LOW-DISK
-   below 15% free (at most 50 GB), a line that follows the disk size (see
-   [Health check](09-health-check-and-logging.md)). Run the report more often
-   when free space is low.
+5. To watch for low free space, use `satellites health`
+   ([Health check](09-health-check-and-logging.md)), and run the report more
+   often when it says LOW-DISK.
 
 ## Pitfalls
 
 - **Never use `rm -rf` on simulator folders.** Use `simctl delete`, so that
   CoreSimulator knows.
-- **Never `xcrun simctl delete unavailable`.** It can delete your own
-  simulator after an Xcode update.
 - **Never delete Xcode archives or `iOS DeviceSupport` automatically.** Report
   them. They are expensive to get back. Old simulator runtimes
   (`xcrun simctl runtime list`) are large too; remove the ones you do not need
@@ -237,6 +234,3 @@ this report leaves to you.
   rests. Use the per-item checks of the report instead.
 - **Check the effect with free space**, not with the sizes of what you
   deleted.
-- **A leftover of a killed job cannot be deleted at once.** `job-sim delete`
-  refuses a simulator that changed in the last `CLEANUP_SIM_IDLE_DAYS` (2)
-  days, as the report does.

@@ -65,7 +65,7 @@ ROOM="not read"
 room() { # -> 0 when the Mac has room for one more heavy job. Sets ROOM to the readings, in words.
   local out ncpu ram comp load
   ROOM="the readings could not be read"
-  out=$(LC_ALL=C /usr/sbin/sysctl -n hw.ncpu hw.memsize vm.compressor_bytes_used vm.loadavg 2>/dev/null) || return 1
+  out=$(LC_ALL=C "$SAT_SYSCTL" -n hw.ncpu hw.memsize vm.compressor_bytes_used vm.loadavg 2>/dev/null) || return 1
   ncpu=$(echo "$out" | sed -n 1p) ram=$(echo "$out" | sed -n 2p) comp=$(echo "$out" | sed -n 3p)
   load=$(echo "$out" | sed -n 4p | awk '{print $2}' | tr ',' '.')
   sat_isnum "$ncpu" && sat_isnum "$ram" && sat_isnum "$comp" || return 1
@@ -109,7 +109,7 @@ start() { # n command... -> record the start, free the start lock, run the comma
   date +%s >"$DIR/last-start.$$" && mv -f "$DIR/last-start.$$" "$DIR/last-start"
   exec 18>&-
   [ "$said" -eq 0 ] || echo "heavy-slot: got slot $n" >&2
-  export HEAVY_SLOT_HELD=$n HEAVY_SLOT_FD=19
+  export HEAVY_SLOT_HELD=$n
   exec "$@" # the command keeps fd 19, and with it the slot
 }
 
@@ -158,7 +158,7 @@ fi
 # while the slot's descriptor (fd 19) is open: a stale HEAVY_SLOT_HELD alone does not count.
 if [ -n "${HEAVY_SLOT_HELD:-}" ]; then
   if { true >&19; } 2>/dev/null; then exec "$@"; fi
-  unset HEAVY_SLOT_HELD HEAVY_SLOT_FD
+  unset HEAVY_SLOT_HELD
 fi
 
 begin=$(date +%s) said=0 last_said=0

@@ -54,32 +54,3 @@ them; they keep their modes.
 
 The release workflow needs `contents: write` only to attach the tarball to the
 release. CI keeps a read-only token.
-
-## Checks on a real Mac
-
-The tests use stubs, so a release also needs one run on a Mac with real work
-on it, by a person who reads every line:
-
-- `satellites setup` (memguard in observe mode), and `satellites setup` again
-  right after it. The LaunchAgents must reload.
-- `satellites job-sim run check --slim -- true`.
-- A locked `xcodebuild test` of a real app. Afterwards, `lsof` on the build
-  lock's `slot1` file must show nothing.
-- `satellites test-change`.
-- `satellites cleanup`, then one `satellites cleanup delete <path> --apply`.
-  The folder must arrive in the Trash, and the printed command must put it
-  back.
-- `satellites job-sim reap`, and `satellites undo --apply` in a test account.
-- `satellites memguard --apply --once`, with a separate, empty state folder,
-  so that the only registered job is a harmless one:
-
-  ```sh
-  export SATELLITES_STATE_DIR=$(mktemp -d)
-  satellites capped-run -- python3 -c "import time; b = b'x' * (2 << 30); time.sleep(600)" &
-  MEMGUARD_LIMIT_MB=1024 satellites memguard --apply --once
-  ```
-
-- simslim's tap name, commands and options, against its own README.
-
-The [changelog](../../CHANGELOG.md#known-limits) says which of these checks
-the current version has not had.

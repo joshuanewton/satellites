@@ -1,10 +1,10 @@
 # Set up Satellites on this Mac
 
 This file is for an AI coding agent that a person has asked to set up
-Satellites on this Mac. Satellites is a set of small scripts and guides that
-let many Xcode builds and iOS simulators run at once without running out of
-memory or disk space. Follow the steps in order, and talk to the person in
-plain, short sentences.
+Satellites on this Mac. Satellites is a set of small scripts and guides for a
+Mac that runs many Xcode builds and iOS simulators at once: they queue heavy
+jobs, limit test runs and report what fills the disk. Follow the steps in
+order, and talk to the person in plain, short sentences.
 
 ## Rules for you
 
@@ -52,12 +52,16 @@ required at this point:
 - `satellites` is not found until step 3, unless Satellites is installed already;
 - `simslim` is optional (step 3 asks about it).
 
-What is required is macOS, Xcode with an iOS simulator runtime, and `python3`.
-Stop and tell the person what is missing if:
+What is required is Xcode with an iOS simulator runtime, and `python3`. Stop
+and tell the person what is missing if:
 
-- macOS is older than 14.5, or there is no Xcode, or Xcode is older than 16;
+- there is no Xcode, or Xcode is older than 16;
 - there is no iOS simulator runtime (to add one: Xcode, Settings, Components);
 - `python3` is missing or older than 3.9 (`xcode-select --install` gives one).
+
+CI tests Satellites on macOS 15 and on GitHub's newest macOS runner. On an
+older macOS, say that it is untested there, and go on only if the person
+agrees.
 
 If `satellites` is already installed, also run `satellites status`, and then
 offer only the steps that are still missing.
