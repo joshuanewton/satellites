@@ -1,13 +1,12 @@
 #!/bin/bash
-# setup: install, check and undo the user-level parts of Satellites.
-# Run it through the dispatcher: `satellites setup`, `satellites status`,
-# `satellites undo`.
+# setup: install, check and undo what Satellites keeps in your home folder.
+# The `satellites` command runs it, as setup, status and undo:
 #
-#   setup [--dry-run] [--protect UDID[,UDID...]] [--agents LIST | --no-agents]
-#         [--apply-memguard | --observe-memguard] [--build-lock] [--time-machine]
-#   setup --protect-existing [--apply]
-#   setup --status
-#   setup --undo [--apply]
+#   satellites setup [--dry-run] [--protect UDID[,UDID...]] [--agents LIST | --no-agents]
+#                    [--apply-memguard | --observe-memguard] [--build-lock] [--time-machine]
+#   satellites setup --protect-existing [--dry-run | --apply]   (in any order)
+#   satellites status
+#   satellites undo [--dry-run | --apply]
 #
 # setup (every step can run again; it never overwrites a file that it did not
 # make, and it records what it made in the setup-manifest next to the config):
@@ -15,59 +14,93 @@
 #     and the shared build folder (DERIVED_DATA_ROOT, default ~/.derived) with
 #     a .satellites-root file in it when it makes that folder. It records each
 #     folder that it makes, and changes the mode only of those (700 for the
-#     config, cache and log folders). dev-cleanup suggests deletes of build
-#     output only in such folders and in CLEANUP_DERIVED_ROOTS;
+#     config, cache and log folders). `satellites cleanup` suggests deletes of
+#     build output only in such folders and in CLEANUP_DERIVED_ROOTS. Xcode's
+#     own DerivedData gets no such file, also as DERIVED_DATA_ROOT: only
+#     CLEANUP_DERIVED_ROOTS opts it in;
 #   - copies config.example to ~/.config/satellites/config if there is none;
 #   - --protect: adds whole UDIDs to PROTECTED_SIMS in the config (it only adds;
-#     each UDID must be a simulator that exists). If that fails, setup stops.
+#     each UDID must be a simulator that simctl lists, with a runtime that is
+#     available: the active-work gate could never find another one, and would
+#     stay UNCERTAIN). If that fails, setup stops.
 #     A config file that is a symlink stays one: setup edits the file it points to.
 #     It keeps a copy of the old file under a new name (config.bak, or
-#     config.bak.2 and so on: it never overwrites an earlier copy);
+#     config.bak.2 and so on: it never overwrites an earlier copy). Two setups
+#     that add simulators at the same moment take turns (a lock on the
+#     config's folder), so neither loses the other's;
 #   - installs and loads LaunchAgents in ~/Library/LaunchAgents, with the path
 #     of the config file. Which ones: LIST; none with --no-agents; else the ones
 #     that setup installed before, or memguard,load-logger the first time. An
 #     installed agent keeps its mode. setup stops (bootout) only a LaunchAgent
 #     that its manifest says it installed; if a LaunchAgent with the same label
 #     is loaded and setup did not install it, setup leaves it alone and fails
-#     that step. memguard starts in observe mode;
+#     that step. If nobody is logged in at the screen of the Mac (an SSH
+#     session on a headless Mac), macOS cannot load a LaunchAgent: setup puts
+#     the files in place, says so in one line, and macOS loads them at the
+#     next login. memguard starts in observe mode;
 #     --apply-memguard / --observe-memguard change the mode, and setup prints
 #     every mode change. It refuses the acting mode unless the config file can
 #     be read and holds every protected simulator (the agents do not see your
-#     shell's variables). There is no cleanup LaunchAgent in 0.1.0: dev-cleanup
-#     only reports, when you run it (setup removes the one that an earlier
-#     version installed);
+#     shell's variables). There is no cleanup LaunchAgent: `satellites cleanup`
+#     only reports, when you run it;
 #   - --build-lock: a small "xcodebuild" in ~/.local/share/satellites/bin (it
 #     runs the build lock, or /usr/bin/xcodebuild if Satellites is gone). If
 #     your shell is zsh, a marked block puts that folder first in PATH in
 #     ~/.zshenv (every zsh, also the ones that agents start), ~/.zprofile (zsh
 #     -l: macOS's /etc/zprofile moves PATH entries of ~/.zshenv behind
-#     /usr/bin) and ~/.zshrc. For bash login shells and other shells, setup
-#     prints the line to add;
+#     /usr/bin) and ~/.zshrc. With ZDOTDIR set, zsh reads these three files
+#     from that folder: the blocks go there, and into ~/.zshenv too, for a zsh
+#     that starts without ZDOTDIR. For bash login shells and other shells,
+#     setup prints the line to add;
 #   - --time-machine: excludes Xcode build output from Time Machine
 #     (DerivedData, DERIVED_DATA_ROOT, XCTestDevices) with `tmutil addexclusion`.
-#     It refuses a folder that cleanup refuses as a root: your home folder, a
-#     folder above it, a broad folder (Documents, Developer, Library, ...), a
-#     git checkout, or a folder whose direct children are git checkouts.
+#     It adds, and records for undo, an exclusion only when tmutil says that
+#     the folder is included now. An exclusion that is there already is yours:
+#     setup keeps it and undo never removes it. If tmutil cannot say, setup
+#     leaves the folder as it is and fails that step.
+#     It excludes a folder only when its safety check says "safe". The check
+#     refuses your home folder, a folder above it, a broad folder (Documents,
+#     Developer, Library, ...), a git checkout, a folder inside a git checkout
+#     (it looks for a .git in the folders above, as far as your home folder),
+#     and a folder that holds a git repository at any depth (the checkouts
+#     that Xcode fetches for Swift packages do not count, while the .git at
+#     their top is a folder). It reads every folder inside, which can take
+#     minutes. If the check itself fails for one folder (one that it cannot
+#     read, or not in time), setup excludes nothing at all, says why, and fails.
 #   --dry-run shows every step and changes nothing.
 # --protect-existing lists every simulator in the default set (except the ones
 #   that job-sim created, and the ones whose runtime is not available: the
 #   active-work gate could never find those) and, only with --apply, adds all
 #   of their UDIDs to PROTECTED_SIMS in the config. Without --apply it changes
-#   nothing.
-# --status is read-only: prerequisites, simulators, config, LaunchAgents, locks,
-#   simulators that job-sim left behind.
-# --undo shows what it would remove; --undo --apply removes only what the
+#   nothing. It does nothing else (no build folder, no LaunchAgents): run
+#   `satellites setup` after it. A simulator is one that job-sim created only
+#   when job-sim's record of it is there, with the name that the simulator
+#   has now.
+# status is read-only: prerequisites, simulators, config, LaunchAgents, locks,
+#   simulators that job-sim left behind. For memguard it shows the mode of
+#   the job that is loaded (the arguments that launchctl shows for it), and
+#   says when the file on disk holds another mode.
+# undo shows what it would remove; undo --apply removes only what the
 #   manifest lists, one file at a time, and only if it is unchanged: the
-#   LaunchAgents, the build lock, the PATH blocks (edited in place; a copy of
-#   the old file is kept under a new name), the Time Machine exclusions and the
-#   .satellites-root files (only while they hold the text that Satellites wrote).
+#   LaunchAgents (it stops each job first, even when its file is gone, and
+#   removes the file and the manifest line only when launchctl says that the
+#   job is gone: while launchctl still lists it, or cannot say, both stay and
+#   undo fails), the build lock, the PATH blocks (edited in place; a copy of
+#   the old file is kept under a new name; a start file that setup made, and
+#   that holds nothing else, is removed instead: without a copy while it is
+#   exactly what setup wrote, with one if you added a line inside the block),
+#   the Time Machine exclusions and the .satellites-root files (only while
+#   they hold exactly the text that setup wrote).
 #   Then it removes, with rmdir, the folders that setup made, only when they
 #   are empty, and never your home folder, a folder above it, or the config
 #   file's folder or one above it (the dry run does not offer those either). It
-#   never deletes a folder with what is in it. It keeps your config, logs and
-#   build folders.
+#   never deletes a folder that still holds something. It keeps your config,
+#   logs and build folders.
 #
-# Exit codes: 0 done; 1 a step failed; 64 bad options or an unsafe path.
+# Exit codes: 0 done; 1 a step failed; 64 bad options (also options that
+# exclude each other: --no-agents with --agents, --apply-memguard or
+# --observe-memguard; --apply-memguard with --observe-memguard; an empty
+# list for --protect or --agents) or an unsafe path.
 
 sat_here=$0
 while [ -L "$sat_here" ]; do
@@ -76,6 +109,13 @@ while [ -L "$sat_here" ]; do
 done
 # shellcheck source=scripts/lib/config.sh
 . "${sat_here%/*}/lib/config.sh" || exit 70
+if sat_wants_help "$@"; then sat_help "$sat_here"; exit 0; fi
+# The command that the person ran: its name starts every message.
+case ${1:-} in
+  --status) SAT_ME="satellites status" ;;
+  --undo) SAT_ME="satellites undo" ;;
+  *) SAT_ME="satellites setup" ;;
+esac
 
 SCRIPTS=$(cd "${sat_here%/*}" && pwd -P)
 ROOT=${SATELLITES_ROOT:-${SCRIPTS%/scripts}}
@@ -87,6 +127,7 @@ CONFIG_DIR=${SAT_CONFIG%/*}
 MANIFEST=$CONFIG_DIR/setup-manifest
 LOG_DIR=$HOME/Library/Logs/satellites
 LA_DIR=$HOME/Library/LaunchAgents
+XCODE_DD=$HOME/Library/Developer/Xcode/DerivedData
 SHIM_DIR=$HOME/.local/share/satellites/bin
 SHIM=$SHIM_DIR/xcodebuild
 MARK_BEGIN="# >>> satellites build lock >>>"
@@ -101,23 +142,32 @@ TAB=$(printf '\t')
 
 say() { echo "$*"; }
 fail=0
-die() { echo "satellites setup: $*" >&2; exit 64; }
+die() { echo "$SAT_ME: $*" >&2; exit 64; }
 step() { # status text: "done", "kept", "would", "skip", "change", "FAILED"
   printf '%-7s %s\n' "$1" "$2"
   [ "$1" != FAILED ] || fail=1
 }
 
 [ "$UID_NOW" -ne 0 ] || die "never run this as root"
-case "$HOME$SCRIPTS$SAT_CONFIG$SAT_STATE" in
-  *[\#\&\\\|\<\>\"\']* | *"$TAB"*) die "your home folder, the install path or a Satellites path holds a character that setup does not accept (# & \\ | < > \" ' or a tab)" ;;
-esac
+# setup writes these paths into a plist, a small script, the manifest and sed commands. A
+# character that one of those would read as code, or as the end of a field, is refused.
+unsafe_path() { # path -> 0 when it holds such a character
+  case $1 in
+    *[\#\&\\\|\<\>\"\'\$\`]* | *"$TAB"* | *"
+"*) return 0 ;;
+  esac
+  return 1
+}
+! unsafe_path "$HOME$SCRIPTS$SAT_CONFIG$SAT_STATE${ZDOTDIR:-}" ||
+  die "your home folder, the install path, ZDOTDIR or a Satellites path holds a character that setup does not accept (# & \\ | < > \" ' \$ \`, a tab or a line break)"
 case $SAT_CONFIG in /*) ;; *) die "SATELLITES_CONFIG must be an absolute path" ;; esac
 case $SAT_STATE in /*) ;; *) die "SATELLITES_STATE_DIR must be an absolute path" ;; esac
 
 # ---------------------------------------------------------------- the manifest
-# One line per thing that setup made: kind<TAB>value<TAB>path. Kinds: agent and
-# shim (value: the file's sha256), block (an rc file with the PATH block), tm
-# (a Time Machine exclusion), root (a .satellites-root file).
+# One line per thing that setup made: kind<TAB>value<TAB>path. Kinds: agent,
+# shim and root (a .satellites-root file; value: the file's sha256), block (an
+# rc file with the PATH block; value: "made" when setup made the file), tm (a
+# Time Machine exclusion), dir (a folder).
 
 hash_of() { shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1; }
 manifest_get() { # kind path -> prints the value; 1 when there is no such line
@@ -152,19 +202,29 @@ ours() { # kind file -> 0 when setup made the file and it is unchanged; else a r
 python_ok() { python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' 2>/dev/null; }
 
 prereqs() {
-  local v x
+  local v x real
   v=$(sw_vers -productVersion 2>/dev/null)
   say "macOS:        ${v:-unknown}"
+  # The real xcodebuild, never the build lock's: a path that names the command line tools alone
+  # is not an Xcode, and xcodebuild then prints no version.
   x=$(xcode-select -p 2>/dev/null)
-  if [ -n "$x" ]; then
-    say "Xcode:        $x ($(sat_timeout 60 /usr/bin/xcodebuild -version 2>/dev/null | head -1))"
-  else
+  real=$(sat_path XCODEBUILD_REAL /usr/bin/xcodebuild 2>/dev/null) || real=/usr/bin/xcodebuild
+  v=$(sat_timeout 60 "$real" -version 2>/dev/null | head -1)
+  if [ -z "$x" ]; then
     say "Xcode:        NOT FOUND (install Xcode, then: sudo xcode-select -s /Applications/Xcode.app)"
+  elif [ -z "$v" ]; then
+    say "Xcode:        NOT SELECTED ($x is selected, and xcodebuild cannot use it: install Xcode, then: sudo xcode-select -s /Applications/Xcode.app)"
+  else
+    say "Xcode:        $x ($v)"
   fi
   if python_ok; then say "python3:      $(python3 --version 2>&1)"; else say "python3:      NOT FOUND or older than 3.9 (xcode-select --install)"; fi
   if sat_flock_ok; then say "locks:        yes (heavy-slot and the build lock can work)"; else say "locks:        NO (python3 with fcntl is needed for heavy-slot and the build lock)"; fi
-  x=${SIMSLIM_BIN:-$(command -v simslim)}
-  if [ -n "$x" ] && [ -x "$x" ]; then say "simslim:      $x"; else say "simslim:      not installed (optional, for slim simulators: brew install mobai-app/tap/simslim)"; fi
+  if [ -n "${SIMSLIM_BIN:-}" ] && ! x=$(sat_path SIMSLIM_BIN "" 2>/dev/null); then
+    say "simslim:      SIMSLIM_BIN is not an absolute path; simslim-guard refuses it (fix it in the config)"
+  else
+    [ -n "${SIMSLIM_BIN:-}" ] || x=$(command -v simslim)
+    if [ -n "$x" ] && [ -x "$x" ]; then say "simslim:      $x"; else say "simslim:      not installed (optional, for slim simulators: brew install mobai-app/tap/simslim)"; fi
+  fi
 }
 
 simulators() {
@@ -187,6 +247,42 @@ simulators() {
   done
 }
 
+# Every simulator of the default set, one line each: UDID, kind, name, runtime, state, with tabs
+# between them. kind: "job" for a simulator that job-sim created (its record is there, for this
+# UDID and with the name that the simulator has now: any other file in the folder of the
+# records proves nothing), "unavailable" for one whose runtime is gone, else "keep".
+# -> 1 when simctl cannot list them.
+sim_kinds() {
+  sat_timeout 60 xcrun simctl list devices --json 2>/dev/null | python3 -c '
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import satlib
+try:
+    data = json.load(sys.stdin)["devices"]
+except (ValueError, KeyError):
+    sys.exit(1)
+for runtime, devs in sorted(data.items()):
+    for d in devs:
+        u, name = d["udid"].upper(), d.get("name", "?")
+        rec = satlib.read_sim_record(u)
+        mine = rec is not None and rec["name"] == name
+        kind = "job" if mine else "keep" if d.get("isAvailable", True) is not False else "unavailable"
+        print("\t".join([u, kind, name, runtime.rsplit(".", 1)[-1], d.get("state", "?")]))
+' "$SCRIPTS/lib"
+}
+
+# 1 when launchctl says that this user has no gui domain: nobody is logged in at the screen of
+# the Mac (an SSH session on a headless Mac), so macOS cannot load a LaunchAgent now. A
+# launchctl that fails in another way is not that answer: the load then says what is wrong.
+gui_session() {
+  local out rc
+  out=$("$LAUNCHCTL" print "gui/$UID_NOW" 2>&1 >/dev/null)
+  rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  case $rc:$out in 112:* | *"Could not find domain"*) return 1 ;; esac
+  return 0
+}
+
 agent_file() { echo "$LA_DIR/local.satellites.$1.plist"; }
 mode_of() { # plist -> apply or dry-run
   if grep -q '<string>--apply</string>' "$1" 2>/dev/null; then echo apply; else echo dry-run; fi
@@ -197,6 +293,15 @@ installed_mode() { # agent -> apply / dry-run, or nothing when setup did not ins
   [ -f "$f" ] && manifest_get agent "$f" >/dev/null || return 0
   mode_of "$f"
 }
+# The mode that a loaded job runs in, from the arguments that `launchctl print` shows for it
+# (launchd keeps the arguments from the time it loaded the job; the file on disk may be newer).
+loaded_mode() { # the output of launchctl print -> apply or dry-run; nothing when it shows no such argument
+  printf '%s\n' "$1" | awk '
+    /^[[:space:]]*arguments = \{/ { on = 1; next }
+    on && /^[[:space:]]*\}/ { exit }
+    on { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); if ($0 == "--apply") a = 1; if ($0 == "--dry-run") d = 1 }
+    END { if (a) print "apply"; else if (d) print "dry-run" }'
+}
 mode_words() { # agent mode
   case $1:$2 in
     memguard:apply) echo "acts: stops runaway job work" ;;
@@ -206,7 +311,8 @@ mode_words() { # agent mode
 }
 
 status() {
-  local a f loaded code
+  local a f loaded code out mode runs
+  [ $# -eq 0 ] || die "unknown option $1 (status takes none; see --help)"
   sat_load_config
   say "Satellites $VERSION in $ROOT"
   prereqs
@@ -223,14 +329,25 @@ status() {
   for a in $ALL_AGENTS; do
     f=$(agent_file "$a")
     if [ -f "$f" ]; then
-      loaded="NOT loaded"
+      loaded="NOT loaded" runs=""
+      gui_session || loaded="NOT loaded (nobody is logged in at the screen: it loads at the next login)"
       if out=$("$LAUNCHCTL" print "gui/$UID_NOW/local.satellites.$a" 2>/dev/null); then
         loaded=loaded
         code=$(printf '%s\n' "$out" | sed -n 's/.*last exit code = \([0-9-]*\).*/\1/p' | head -1)
         [ -z "$code" ] || [ "$code" = 0 ] || loaded="loaded, but its last run ended with exit $code (see $LOG_DIR/$a.err)"
+        runs=$(loaded_mode "$out")
       fi
       manifest_get agent "$f" >/dev/null || loaded="$loaded; NOT made by setup"
-      say "agent $a: installed, $loaded, $(mode_words "$a" "$(mode_of "$f")")"
+      mode=$(mode_of "$f")
+      # memguard has two modes. What counts is the mode of the job that is loaded: after a
+      # reload that failed, it is not the mode of the file.
+      if [ "$a" != memguard ] || [ "${loaded#NOT loaded}" != "$loaded" ] || [ "$runs" = "$mode" ]; then
+        say "agent $a: installed, $loaded, $(mode_words "$a" "$mode")"
+      elif [ -z "$runs" ]; then
+        say "agent $a: installed, $loaded (its mode cannot be read from launchctl); its file says: $(mode_words "$a" "$mode")"
+      else
+        say "agent $a: installed, $loaded, $(mode_words "$a" "$runs") (the loaded job; its file says: $(mode_words "$a" "$mode"). They differ: run satellites setup again to load the file)"
+      fi
     else
       say "agent $a: not installed"
     fi
@@ -255,6 +372,7 @@ status() {
 # ---------------------------------------------------------------- setup steps
 
 DRY=0
+GUI=1 # 0: nobody is logged in at the screen, so no LaunchAgent can be loaded now (gui_session)
 run_step() { # description command... -> runs the command unless --dry-run
   local what=$1
   shift
@@ -300,22 +418,45 @@ backup_of() { # file suffix -> prints the name of the copy
   cp -p "$1" "$copy" && printf '%s' "$copy"
 }
 
+ROOT_TEXT="made by satellites setup; satellites cleanup may suggest deleting idle build folders in here"
 make_root() { # folder -> makes it, with the ownership file that dev-cleanup looks for
-  make_dir "$1" && echo "made by satellites setup; dev-cleanup may suggest deleting idle build folders in here" >"$1/$ROOT_MARK" &&
-    manifest_set root - "$1/$ROOT_MARK"
+  make_dir "$1" && echo "$ROOT_TEXT" >"$1/$ROOT_MARK" && manifest_set root "$(hash_of "$1/$ROOT_MARK")" "$1/$ROOT_MARK"
 }
 
 copy_config() { make_dir "$CONFIG_DIR" 700 && cp "$SCRIPTS/config.example" "$SAT_CONFIG" && chmod 600 "$SAT_CONFIG"; }
 
-protect() { # UDIDs, separated by commas or spaces -> adds them to PROTECTED_SIMS in the config file
-  local have new real tmp copy
-  have=$(file_protections) || { echo "  the config file does not load: $have" >&2; return 1; }
-  new=$(printf '%s %s' "$have" "$1" | tr ',' ' ' | tr '[:lower:]' '[:upper:]' | tr -s ' ' '\n' | sed '/^$/d' | sort -u | paste -sd, -)
+# Adds UDIDs to PROTECTED_SIMS in the config file: reads the list, adds to it, writes the file.
+# One setup at a time does that (a lock on the config's folder, held to the end of the
+# change): two that add simulators at the same moment would each write a list without the
+# other's.
+protect() { # UDIDs, separated by commas or spaces
+  local real n=0 rc
   # A symlinked config stays a symlink: edit the file that it points to, and keep its mode.
   real=$(real_path "$SAT_CONFIG") && [ -f "$real" ] || return 1
+  exec 14<"${real%/*}" || return 1
+  until sat_flock 14; do
+    rc=$?
+    if [ "$rc" -ne 75 ] || [ "$n" -ge 300 ]; then
+      exec 14<&-
+      echo "  cannot lock ${real%/*} for the change (another setup holds it, or python3 with fcntl is missing)" >&2
+      return 1
+    fi
+    n=$((n + 1))
+    sleep 0.2
+  done
+  protect_locked "$1" "$real"
+  rc=$?
+  exec 14<&-
+  return "$rc"
+}
+
+protect_locked() { # UDIDs, the real path of the config
+  local have new real=$2 tmp copy
+  have=$(file_protections) || { echo "  the config file does not load: $have" >&2; return 1; }
+  new=$(printf '%s %s' "$have" "$1" | tr ',' ' ' | tr '[:lower:]' '[:upper:]' | tr -s ' ' '\n' | sed '/^$/d' | sort -u | paste -sd, -)
   tmp=$real.tmp.$$
   copy=$(backup_of "$real" bak) || return 1
-  echo "  a copy of the old config: $copy"
+  echo "  a copy of the config as it was before this change: $copy"
   { grep -vE '^[[:space:]]*(export[[:space:]]+)?PROTECTED_SIMS[[:space:]]*=' "$real"; echo "PROTECTED_SIMS=$new"; } >"$tmp" &&
     chmod "$(stat -f %Lp "$real")" "$tmp" && mv -f "$tmp" "$real"
 }
@@ -363,24 +504,34 @@ install_agent() { # name mode
   tmp=$(mktemp "$LA_DIR/.$label.XXXXXX") || return 1
   render_agent "$1" "$2" >"$tmp" && /usr/bin/plutil -lint -s "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$dest" || { rm -f "$tmp"; return 1; }
   manifest_set agent "$(hash_of "$dest")" "$dest" || return 1
+  # Nobody is logged in at the screen: macOS loads the file at the next login (setup says so).
+  [ "$GUI" -eq 1 ] || return 0
   # Stop the old job only when setup installed it (the manifest says so).
   [ "$ours" -eq 0 ] || "$LAUNCHCTL" bootout "gui/$UID_NOW/$label" >/dev/null 2>&1
   # Right after a bootout, launchd may still be stopping the old job: try again for a few seconds.
   until "$LAUNCHCTL" bootstrap "gui/$UID_NOW" "$dest" 2>/dev/null; do
+    # Exit 125 ("Domain does not support specified action"): this user has no gui domain after
+    # all. The file is in place; setup says when macOS loads it.
+    if [ "$?" -eq 125 ]; then GUI=0; return 0; fi
     [ "$n" -lt 5 ] || { "$LAUNCHCTL" bootstrap "gui/$UID_NOW" "$dest"; return; }
     n=$((n + 1))
     sleep 1
   done
 }
 
+# The "xcodebuild" that comes first in PATH. Its two paths stand in single quotes, and no path
+# with a quote in it gets here (unsafe_path): the shell never reads a path as code.
+# SATELLITES_XCODEBUILD_SHIM tells the build lock that it was called as xcodebuild.
 install_shim() {
   make_dir "$SHIM_DIR" || return 1
+  # shellcheck disable=SC2016 # the variables are for the script that this writes
   {
     echo '#!/bin/bash'
     echo "$SHIM_MARK (installed by satellites setup; remove with satellites undo)"
     echo "lock='$SCRIPTS/xcodebuild-lock'"
-    echo '[ -x "$lock" ] && exec "$lock" "$@"'
-    echo "echo \"xcodebuild: the Satellites build lock is missing (\$lock); running /usr/bin/xcodebuild without it. Remove $SHIM, or run satellites undo.\" >&2"
+    echo "self='$SHIM'"
+    echo '[ -x "$lock" ] && SATELLITES_XCODEBUILD_SHIM=1 exec "$lock" "$@"'
+    echo 'echo "xcodebuild: the Satellites build lock is missing ($lock); running /usr/bin/xcodebuild without it. Remove $self, or run satellites undo." >&2'
     echo 'exec /usr/bin/xcodebuild "$@"'
   } >"$SHIM.tmp.$$" && chmod 755 "$SHIM.tmp.$$" && mv -f "$SHIM.tmp.$$" "$SHIM" &&
     manifest_set shim "$(hash_of "$SHIM")" "$SHIM"
@@ -394,67 +545,110 @@ block_state() { # file -> none, ok (both markers, once each, in order) or broken
     END { if (!nb && !ne) print "none"; else if (nb == 1 && ne == 1 && lb < le) print "ok"; else print "broken" }' "$1"
 }
 
-add_block() { # rc file (a symlink is followed; the file keeps its mode)
-  local real
-  real=$(real_path "$1") || return 1
+block_text() { # the PATH block, exactly as add_block writes it
   # shellcheck disable=SC2016 # $HOME and $path are for zsh, not for this script
-  printf '\n%s\n%s\n%s\n' "$MARK_BEGIN" 'path=("$HOME/.local/share/satellites/bin" ${path:#$HOME/.local/share/satellites/bin}); export PATH' \
-    "$MARK_END" >>"$real" && manifest_set block - "$real"
+  # The old entries stand in quotes, with (@): each stays one word, also in a zsh that splits
+  # words like sh (setopt sh_word_split) and for an entry with a space in it.
+  printf '\n%s\n%s\n%s\n' "$MARK_BEGIN" 'path=("$HOME/.local/share/satellites/bin" "${(@)path:#$HOME/.local/share/satellites/bin}"); export PATH' \
+    "$MARK_END"
 }
 
-remove_block() { # rc file -> removes the marked block in place (same file, mode, owner; a symlink stays one)
-  local real tmp rc copy
+add_block() { # rc file (a symlink is followed; the file keeps its mode)
+  local real made=-
   real=$(real_path "$1") || return 1
+  # A file that is not there yet is made here: the manifest says so, and undo removes it again
+  # when it holds nothing else.
+  { [ -e "$real" ] && [ "$(manifest_get block "$real")" != made ]; } || made=made
+  block_text >>"$real" && manifest_set block "$made" "$real"
+}
+
+# Removes the marked block in place (same file, mode, owner; a symlink stays one), and keeps a
+# copy of the old file. A file that setup made, and that holds nothing but the block, is removed
+# instead: no empty file is left. No copy is kept of a file that still holds exactly what setup
+# wrote; with a line of yours inside the block, the copy is made first.
+remove_block() { # rc file
+  local real tmp rc copy made=""
+  real=$(real_path "$1") || return 1
+  # The manifest names the file as setup recorded it ($1). A file that became a symlink since
+  # then is not the file that setup made: it is edited in place, never removed.
+  [ "$real" != "$1" ] || made=$(manifest_get block "$1")
   case $(block_state "$real") in
-    none) manifest_del block "$real"; return 0 ;;
+    none) manifest_del block "$1"; return 0 ;;
     broken) echo "  $real: the begin and end lines of the Satellites block are not both there, once each; fix it by hand" >&2; return 1 ;;
   esac
   tmp=$(mktemp "${TMPDIR:-/tmp}/satellites-rc.XXXXXX") || return 1
-  copy=$(backup_of "$real" satellites-bak) && echo "  a copy of the old file: $copy" &&
-    awk -v b="$MARK_BEGIN" -v e="$MARK_END" '
-      skip { if ($0 == e) skip = 0; next }
-      $0 == b { pend = 0; skip = 1; next }
-      { if (pend) print ""; pend = 0 }
-      $0 == "" { pend = 1; next }
-      { print }
-      END { if (pend) print "" }' "$real" >"$tmp" &&
-    cat "$tmp" >"$real"
+  awk -v b="$MARK_BEGIN" -v e="$MARK_END" '
+    skip { if ($0 == e) skip = 0; next }
+    $0 == b { pend = 0; skip = 1; next }
+    { if (pend) print ""; pend = 0 }
+    $0 == "" { pend = 1; next }
+    { print }
+    END { if (pend) print "" }' "$real" >"$tmp" || { rm -f "$tmp"; return 1; }
+  if [ "$made" = made ] && [ ! -s "$tmp" ]; then
+    rm -f "$tmp"
+    if block_text | cmp -s - "$real"; then
+      rm -f "$real" && echo "  removed $real: setup made it, and it held only the Satellites block" && manifest_del block "$1"
+    else
+      copy=$(backup_of "$real" satellites-bak) && echo "  a copy of the old file: $copy" && rm -f "$real" &&
+        echo "  removed $real: setup made it, and nothing is left in it without the Satellites block" && manifest_del block "$1"
+    fi
+    return
+  fi
+  copy=$(backup_of "$real" satellites-bak) && echo "  a copy of the old file: $copy" && cat "$tmp" >"$real"
   rc=$?
   rm -f "$tmp"
-  [ "$rc" -eq 0 ] && manifest_del block "$real"
+  [ "$rc" -eq 0 ] && manifest_del block "$1"
 }
 
 tm_exclude() { # path
   "$TMUTIL" addexclusion "$1" && manifest_set tm - "$1"
 }
 
-# Why Time Machine must keep backing up this folder (the roots that cleanup refuses), or 1.
-tm_refusal() { # folder
+# May Time Machine stop backing up this folder? Only a positive answer counts: exit 0 and the
+# one word "safe". Exit 3 and a reason: the folder must stay in the backup (satlib.broad_reason).
+# Anything else (another exit code, other text): the check itself failed, and proves nothing.
+# Exit 4 is such a failure: a folder that the check could not read, or not in time.
+tm_check() { # folder -> prints "safe", a reason, or what the failed check printed
   python3 -c 'import sys
 sys.path.insert(0, sys.argv[1])
 import satlib
-why = satlib.broad_reason(sys.argv[2])
-print(why or "")
-sys.exit(0 if why else 1)' "$SCRIPTS/lib" "$1"
+why = satlib.broad_reason(sys.argv[2], seconds=300)
+print(why or "safe")
+sys.exit(0 if not why else 4 if isinstance(why, satlib.Unproven) else 3)' "$SCRIPTS/lib" "$1" 2>&1
 }
 
 setup() {
-  local protect_list="" agents="" agents_given=0 mg_flag="" build_lock=0 tm=0 a mode cur u name why derived f
+  local protect_list="" agents="" agents_given=0 mg_flag="" build_lock=0 tm=0 a mode cur u name why derived f zdot state
+  local no_agents=0 agents_listed=0 protect_given=0 kinds line
+  local tm_broken="" verdict rc n
+  local -a tm_paths=() tm_verdicts=()
   while [ $# -gt 0 ]; do
     case $1 in
       --dry-run) DRY=1; shift ;;
-      --protect) [ $# -ge 2 ] || die "--protect needs UDIDs"; protect_list="$protect_list,$2"; shift 2 ;;
-      --agents) [ $# -ge 2 ] || die "--agents needs a list"; agents=$(printf '%s' "$2" | tr ',' ' '); agents_given=1; shift 2 ;;
-      --no-agents) agents=""; agents_given=1; shift ;;
-      --apply-memguard) mg_flag=apply; shift ;;
-      --observe-memguard) mg_flag=dry-run; shift ;;
-      --apply-cleanup | --dry-run-cleanup)
-        die "$1 is gone: in 0.1.0 dev-cleanup only reports, when you run it (satellites cleanup), and has no LaunchAgent. Automatic cleanup comes in a later version" ;;
+      --protect)
+        # An empty list is a mistake (a variable that was not set), never "protect nothing".
+        [ $# -ge 2 ] && [ -n "$(printf '%s' "$2" | tr -d ', \t')" ] || die "--protect needs UDIDs (it got none)"
+        protect_list="$protect_list,$2"; protect_given=1; shift 2 ;;
+      --agents)
+        [ $# -ge 2 ] && [ -n "$(printf '%s' "$2" | tr -d ', \t')" ] || die "--agents needs a list (for none: --no-agents)"
+        agents="$agents $(printf '%s' "$2" | tr ',' ' ')"; agents_given=1 agents_listed=1; shift 2 ;;
+      --no-agents) agents_given=1 no_agents=1; shift ;;
+      --apply-memguard | --observe-memguard)
+        a=apply
+        [ "$1" = --apply-memguard ] || a=dry-run
+        [ -z "$mg_flag" ] || [ "$mg_flag" = "$a" ] || die "--apply-memguard and --observe-memguard exclude each other"
+        mg_flag=$a; shift ;;
       --build-lock) build_lock=1; shift ;;
       --time-machine) tm=1; shift ;;
       *) die "unknown option $1 (see: satellites setup --help)" ;;
     esac
   done
+  # Options that exclude each other: setup does nothing rather than choose one of them.
+  [ "$no_agents" -eq 0 ] || [ "$agents_listed" -eq 0 ] || die "--no-agents and --agents exclude each other"
+  if [ "$no_agents" -eq 1 ] && [ -n "$mg_flag" ]; then
+    die "--no-agents and $([ "$mg_flag" = apply ] && echo --apply-memguard || echo --observe-memguard) exclude each other: memguard is a LaunchAgent"
+  fi
+  [ "$no_agents" -eq 0 ] || agents=""
   for a in $agents; do
     case " $ALL_AGENTS " in *" $a "*) ;; *) die "unknown LaunchAgent '$a' (choose from: $ALL_AGENTS)" ;; esac
   done
@@ -471,18 +665,31 @@ setup() {
   # shellcheck disable=SC2046 # split on commas and spaces on purpose; globbing is off
   set -- $(printf '%s' "$protect_list" | tr ',' ' ')
   set +f
-  protect_list=""
+  protect_list="" kinds=""
+  if [ "$protect_given" -eq 1 ]; then
+    [ $# -gt 0 ] || die "--protect needs UDIDs (it got none)"
+    kinds=$(sim_kinds) || die "simctl could not list the simulators, so --protect cannot check the UDIDs (is Xcode installed and set up?)"
+  fi
   for u in "$@"; do
     u=$(printf '%s' "$u" | tr '[:lower:]' '[:upper:]')
     [[ $u =~ $SAT_UUID_RE ]] || die "'$u' is not one whole simulator UDID"
     name=$(sat_sim_name "$u")
-    [ -n "$name" ] || die "no simulator $u in the default set (xcrun simctl list devices)"
+    line=$(printf '%s\n' "$kinds" | grep "^$u$TAB" | head -1)
+    [ -n "$name" ] && [ -n "$line" ] || die "no simulator $u in the default set (xcrun simctl list devices)"
+    case $line in
+      "$u${TAB}unavailable$TAB"*)
+        die "the runtime of simulator $u ($name) is not available, so it is not protected: the active-work gate could never find it, and would stay UNCERTAIN. Nothing in Satellites deletes it" ;;
+    esac
     protect_list="$protect_list,$u"
   done
   protect_list=${protect_list#,}
   sat_load_config
   sat_protected_sims || die "fix PROTECTED_SIMS in $SAT_CONFIG first"
   derived=$(sat_path DERIVED_DATA_ROOT "$HOME/.derived") || exit 64
+  ! unsafe_path "$derived" || die "DERIVED_DATA_ROOT holds a character that setup does not accept (# & \\ | < > \" ' \$ \`, a tab or a line break)"
+  if [ "$build_lock" -eq 1 ]; then
+    case ${ZDOTDIR:-/} in /*) ;; *) die "ZDOTDIR must be an absolute path, not '$ZDOTDIR'" ;; esac
+  fi
   # A symlink there, also one to nothing, is not setup's: it is never replaced.
   if [ "$build_lock" -eq 1 ] && { [ -e "$SHIM" ] || [ -L "$SHIM" ]; } && ! why=$(ours shim "$SHIM"); then
     die "$SHIM exists and $why; move it away first"
@@ -493,6 +700,7 @@ setup() {
   python_ok || die "python3 3.9 or later is needed (xcode-select --install)"
 
   say "Satellites $VERSION setup$([ "$DRY" -eq 1 ] && echo ' (dry run: nothing changes)')"
+  [ -z "$agents" ] || gui_session || GUI=0
   if [ -n "$agents" ]; then
     case $ROOT/ in
       "$HOME"/Documents/* | "$HOME"/Desktop/* | "$HOME"/Downloads/* | "$HOME"/Library/Mobile\ Documents/* | "$HOME"/Library/CloudStorage/*)
@@ -500,20 +708,19 @@ setup() {
     esac
   fi
   run_step "make $CONFIG_DIR, $SAT_STATE, $LOG_DIR" make_dirs
-  if [ -d "$derived" ]; then
-    if [ -f "$derived/$ROOT_MARK" ]; then step kept "shared build folder $derived"; else step skip "shared build folder $derived exists and setup did not make it: dev-cleanup only reports it (list it in CLEANUP_DERIVED_ROOTS to clean it)"; fi
+  if [ "$derived" = "$XCODE_DD" ] || [ "$derived" -ef "$XCODE_DD" ]; then
+    # Xcode's own folder is never opted in by a setup file: only by CLEANUP_DERIVED_ROOTS.
+    xcode_note="Xcode's own DerivedData: satellites cleanup only reports it, unless you list it in CLEANUP_DERIVED_ROOTS"
+    if [ -d "$derived" ]; then step kept "shared build folder $derived ($xcode_note)"; else run_step "shared build folder $derived ($xcode_note)" make_dir "$derived"; fi
+  elif [ -d "$derived" ]; then
+    if [ -f "$derived/$ROOT_MARK" ]; then step kept "shared build folder $derived"; else step skip "shared build folder $derived exists and setup did not make it: satellites cleanup only reports it (list it in CLEANUP_DERIVED_ROOTS to get delete commands for its build folders)"; fi
   else
-    run_step "shared build folder $derived (dev-cleanup may clean it)" make_root "$derived"
+    run_step "shared build folder $derived (satellites cleanup may suggest deletes in it)" make_root "$derived"
   fi
   if [ -f "$SAT_CONFIG" ]; then step kept "config $SAT_CONFIG"; else run_step "config $SAT_CONFIG (from config.example)" copy_config; fi
   if [ -n "$protect_list" ]; then
     run_step "protect $protect_list in $SAT_CONFIG (a copy of the old file stays next to it)" protect "$protect_list" ||
       { echo "satellites setup: the protected simulators were not saved; stopping before the LaunchAgents" >&2; exit 1; }
-  fi
-  # 0.1.0 has no cleanup LaunchAgent: remove the one that an earlier setup installed (only if unchanged).
-  f=$(agent_file dev-cleanup)
-  if manifest_get agent "$f" >/dev/null; then
-    run_step "remove the dev-cleanup LaunchAgent of an earlier version (dev-cleanup only reports now)" undo_file agent "$f" local.satellites.dev-cleanup
   fi
   for a in $agents; do
     f=$(agent_file "$a")
@@ -543,10 +750,18 @@ setup() {
     fi
     run_step "LaunchAgent local.satellites.$a ($(mode_words "$a" "$mode")${cur:+; was installed})" install_agent "$a" "$mode"
   done
+  if [ -n "$agents" ] && [ "$GUI" -eq 0 ]; then
+    step note "nobody is logged in at the screen of this Mac, so macOS cannot load the LaunchAgents now: their files $([ "$DRY" -eq 1 ] && echo 'would be' || echo are) in place, and macOS loads them at the next login at the screen"
+  fi
   if [ "$build_lock" -eq 1 ]; then
     run_step "build lock $SHIM" install_shim
     if [ "${SHELL##*/}" = zsh ]; then
-      for f in "$HOME/.zshenv" "${ZDOTDIR:-$HOME}/.zprofile" "${ZDOTDIR:-$HOME}/.zshrc"; do
+      # zsh reads .zshenv, .zprofile and .zshrc from ZDOTDIR when that is set, else from the home
+      # folder. A zsh that starts without ZDOTDIR (many set it in ~/.zshenv) still reads ~/.zshenv.
+      zdot=${ZDOTDIR:-$HOME}
+      set -- "$zdot/.zshenv" "$zdot/.zprofile" "$zdot/.zshrc"
+      [ "$zdot" -ef "$HOME" ] || set -- "$HOME/.zshenv" "$@"
+      for f in "$@"; do
         case $(block_state "$f") in
           ok) step kept "PATH block in $f" ;;
           broken) step FAILED "PATH block in $f: only one of its marker lines is there; fix it by hand" ;;
@@ -559,13 +774,52 @@ setup() {
     fi
   fi
   if [ "$tm" -eq 1 ]; then
-    for p in "$HOME/Library/Developer/Xcode/DerivedData" "$derived" "$HOME/Library/Developer/XCTestDevices"; do
+    # First the safety check of every folder. Only its "safe" lets a folder out of the backup.
+    # If the check itself fails for one folder, it proves nothing for any: nothing is excluded.
+    tm_paths=("$XCODE_DD" "$derived" "$HOME/Library/Developer/XCTestDevices")
+    for p in "${tm_paths[@]}"; do
+      verdict=""
+      if [ -d "$p" ]; then
+        # Never the home folder or a folder above it: this does not depend on the check.
+        if [ "$p" = / ] || [ "$p" -ef "$HOME" ]; then
+          verdict="your home folder or a folder above it"
+        else
+          case "$HOME/" in "$p"/*) verdict="your home folder or a folder above it" ;; esac
+        fi
+        if [ -z "$verdict" ]; then
+          verdict=$(tm_check "$p")
+          rc=$?
+          case $rc:$verdict in
+            0:safe) ;;
+            3:?*) ;;
+            *) tm_broken="the safety check of $p failed (exit $rc: $(printf '%s' "${verdict:-no answer}" | tail -1))"; break ;;
+          esac
+        fi
+      fi
+      tm_verdicts+=("$verdict")
+    done
+    [ -z "$tm_broken" ] || step FAILED "Time Machine: $tm_broken. Without its answer no folder is proven safe to leave out of the backup: nothing was excluded"
+    n=0
+    for p in "${tm_paths[@]}"; do
+      [ -z "$tm_broken" ] || break
+      verdict=${tm_verdicts[$n]}
+      n=$((n + 1))
       if [ ! -d "$p" ] && { [ "$DRY" -eq 0 ] || [ "$p" != "$derived" ]; }; then step skip "Time Machine: $p does not exist"; continue; fi
-      if [ -d "$p" ] && why=$(tm_refusal "$p"); then
-        step FAILED "Time Machine: $p is not excluded: $why (set DERIVED_DATA_ROOT to a folder for build output only)"
+      if [ ! -d "$p" ]; then step would "Time Machine skips $p, once setup has made it"; continue; fi # a dry run only
+      if [ "$verdict" != safe ]; then
+        # The advice fits only the folder that a setting names.
+        [ "$p" != "$derived" ] || verdict="$verdict (set DERIVED_DATA_ROOT to a folder for build output only)"
+        step FAILED "Time Machine: $p is not excluded: $verdict"
         continue
       fi
-      if "$TMUTIL" isexcluded "$p" 2>/dev/null | grep -q '\[Excluded\]'; then step kept "Time Machine already skips $p"; continue; fi
+      # Only a plain "[Included]" makes the exclusion setup's own. An unknown state stays as it is:
+      # undo must never remove an exclusion that was there before.
+      state=$("$TMUTIL" isexcluded "$p" 2>/dev/null) || state=""
+      case $state in
+        *'[Excluded]'*) step kept "Time Machine already skips $p"; continue ;;
+        *'[Included]'*) ;;
+        *) step FAILED "Time Machine: cannot tell whether $p is excluded (tmutil isexcluded gave no answer); it is left as it is"; continue ;;
+      esac
       run_step "Time Machine skips $p" tm_exclude "$p"
     done
   fi
@@ -577,17 +831,63 @@ setup() {
 
 # ---------------------------------------------------------------- undo
 
+# What launchctl says about the job with this label: "loaded"; "gone" when launchctl says that
+# there is no such job (exit 113, "Could not find service"), or no gui domain at all (exit 112,
+# "Could not find domain": nobody is logged in at the screen, so no LaunchAgent of this user is
+# loaded); else "unknown: <what launchctl said>". Only "gone" proves that the job is not loaded:
+# a launchctl that fails for another reason proves nothing.
+agent_state() { # label
+  local out rc
+  out=$("$LAUNCHCTL" print "gui/$UID_NOW/$1" 2>&1)
+  rc=$?
+  if [ "$rc" -eq 0 ]; then echo loaded; return; fi
+  case $rc:$out in
+    113:* | 112:* | *"Could not find service"* | *"Could not find domain"*) echo gone ;;
+    *) echo "unknown: launchctl print failed with exit $rc${out:+: $(printf '%s' "$out" | tail -1)}" ;;
+  esac
+}
+
+# Stops the job that setup loaded under this label, and looks until launchctl says that it is
+# gone (launchd may need a moment after a bootout). -> 0 gone; 1 still loaded, or launchctl could
+# not say: then it prints which.
+agent_unloaded() { # label
+  local n=1 state
+  "$LAUNCHCTL" bootout "gui/$UID_NOW/$1" >/dev/null 2>&1
+  while :; do
+    state=$(agent_state "$1")
+    [ "$state" != gone ] || return 0
+    [ "$n" -lt 7 ] || break
+    n=$((n + 1))
+    sleep 0.5
+  done
+  if [ "$state" = loaded ]; then echo "launchctl still lists $1"; else echo "launchctl could not say whether $1 is still loaded (${state#unknown: })"; fi
+  return 1
+}
+
 undo_file() { # kind file label -> stops (agents) and removes a file that setup made and that is unchanged
   local why
-  if [ ! -e "$2" ]; then manifest_del "$1" "$2"; return 0; fi
-  why=$(ours "$1" "$2") || { echo "  kept $2: $why" >&2; return 1; }
-  [ -z "$3" ] || "$LAUNCHCTL" bootout "gui/$UID_NOW/$3" >/dev/null 2>&1
-  rm -f "$2" && manifest_del "$1" "$2"
+  if [ -e "$2" ]; then
+    why=$(ours "$1" "$2") || { echo "  kept $2: $why" >&2; return 1; }
+  fi
+  # The manifest says that setup loaded a job under this label; it can run even when its file is
+  # gone. The file and the manifest line go only when launchctl proves that the job is gone.
+  if [ -n "$3" ] && ! why=$(agent_unloaded "$3"); then
+    echo "  kept $2 and its line in the manifest: $why. Run undo again, or stop the job first: launchctl bootout gui/$UID_NOW/$3" >&2
+    return 1
+  fi
+  [ ! -e "$2" ] || rm -f "$2" || return 1
+  manifest_del "$1" "$2"
 }
 
 undo_tm() { "$TMUTIL" removeexclusion "$1" && manifest_del tm "$1"; }
-undo_root() { # .satellites-root file -> removes it only while it holds the text that Satellites wrote
-  if [ -L "$1" ] || { [ -e "$1" ] && ! head -1 "$1" | grep -q '^made by satellites '; }; then
+# Removes a .satellites-root file only while it is the file that setup wrote: a real file with
+# the recorded checksum (a manifest of an earlier version has none: then the text that setup
+# writes). A file with one more line of yours is yours: it is kept.
+undo_root() { # .satellites-root file
+  local want
+  want=$(manifest_get root "$1")
+  [ -n "$want" ] && [ "$want" != - ] || want=$(printf '%s\n' "$ROOT_TEXT" | shasum -a 256 | cut -d' ' -f1)
+  if [ -L "$1" ] || { [ -e "$1" ] && [ "$(hash_of "$1")" != "$want" ]; }; then
     echo "  kept $1: it no longer holds the text that Satellites wrote" >&2
     manifest_del root "$1"
     return 1
@@ -604,7 +904,7 @@ dir_refusal() { # folder
   return 1
 }
 
-# rmdir of one folder that setup made: never with what is in it, never a folder
+# rmdir of one folder that setup made: never one that still holds something, never a folder
 # that dir_refusal names.
 undo_dir() { # folder
   local d=$1 why
@@ -617,13 +917,15 @@ undo_dir() { # folder
 }
 
 undo() {
-  local apply=0 f label why
-  case ${1:-} in
-    '') ;;
-    --apply) apply=1 ;;
-    --dry-run) ;;
-    *) die "unknown option $1" ;;
-  esac
+  local apply=0 asked_dry_run=0 f label why a
+  for a in "$@"; do
+    case $a in
+      --apply) apply=1 ;;
+      --dry-run) asked_dry_run=1 ;;
+      *) die "unknown option $a (undo takes --apply or --dry-run; see --help)" ;;
+    esac
+  done
+  [ "$apply" -eq 0 ] || [ "$asked_dry_run" -eq 0 ] || die "--apply and --dry-run exclude each other"
   [ "$apply" -eq 1 ] || DRY=1
   say "Satellites undo$([ "$apply" -eq 1 ] || echo ' (dry run: nothing changes; run satellites undo --apply)')"
   [ -f "$MANIFEST" ] || say "Nothing recorded in $MANIFEST: setup made nothing here, or undo already ran."
@@ -633,9 +935,15 @@ undo() {
     run_step "stop and remove LaunchAgent $label" undo_file agent "$f" "$label"
   done < <(manifest_paths agent)
   while IFS= read -r f; do run_step "remove build lock $f" undo_file shim "$f" ""; done < <(manifest_paths shim)
-  while IFS= read -r f; do run_step "remove the PATH block from $f, in place (a copy of the old file stays next to it)" remove_block "$f"; done < <(manifest_paths block)
+  while IFS= read -r f; do
+    if [ "$(manifest_get block "$f")" = made ]; then
+      run_step "remove the PATH block from $f (setup made this file: it goes too when nothing else is in it)" remove_block "$f"
+    else
+      run_step "remove the PATH block from $f, in place (a copy of the old file stays next to it)" remove_block "$f"
+    fi
+  done < <(manifest_paths block)
   while IFS= read -r f; do run_step "Time Machine backs up $f again" undo_tm "$f"; done < <(manifest_paths tm)
-  while IFS= read -r f; do run_step "dev-cleanup stops suggesting deletes in ${f%/*} (removes $f)" undo_root "$f"; done < <(manifest_paths root)
+  while IFS= read -r f; do run_step "satellites cleanup stops suggesting deletes in ${f%/*} (removes $f)" undo_root "$f"; done < <(manifest_paths root)
   # Deepest folders first; rmdir removes only empty ones. A folder that undo never removes is not even offered.
   while IFS= read -r f; do
     if why=$(dir_refusal "$f"); then
@@ -647,7 +955,7 @@ undo() {
   done < <(manifest_paths dir | sort -r)
   say ""
   say "Kept: $SAT_CONFIG (your protected simulators), the logs in $LOG_DIR, the state in $SAT_STATE, your build"
-  say "folders, and every folder that is not empty. Undo never deletes a folder with what is in it; delete what you"
+  say "folders, and every folder that is not empty. Undo never deletes a folder that still holds something; delete what you"
   say "no longer want in Finder or by hand, after a look at it."
   say "Spotlight settings that you changed by hand: change them back in System Settings."
   say "Homebrew: brew uninstall satellites (and simslim, if you installed it)"
@@ -656,25 +964,19 @@ undo() {
 
 # --protect-existing: protect every simulator that exists now (job-sim's own excepted). A dry run unless --apply.
 protect_existing() {
-  local apply=0 list udids n
-  case "$*" in '' | --dry-run) ;; --apply) apply=1 ;; *) die "--protect-existing takes only --apply or --dry-run" ;; esac
+  local apply=0 asked_dry_run=0 list udids n a
+  for a in "$@"; do
+    case $a in
+      --apply) apply=1 ;;
+      --dry-run) asked_dry_run=1 ;;
+      *) die "--protect-existing takes only --apply or --dry-run, not $a" ;;
+    esac
+  done
+  [ "$apply" -eq 0 ] || [ "$asked_dry_run" -eq 0 ] || die "--apply and --dry-run exclude each other"
   [ "$apply" -eq 1 ] || DRY=1
   sat_load_config
   sat_protected_sims || die "fix PROTECTED_SIMS in $SAT_CONFIG first"
-  list=$(sat_timeout 60 xcrun simctl list devices --json 2>/dev/null | python3 -c '
-import json, os, sys
-state = sys.argv[1]
-try:
-    data = json.load(sys.stdin)["devices"]
-except (ValueError, KeyError):
-    sys.exit(1)
-for runtime, devs in sorted(data.items()):
-    for d in devs:
-        u = d["udid"].upper()
-        mine = os.path.isfile(os.path.join(state, "sims", u))
-        kind = "job" if mine else "keep" if d.get("isAvailable", True) is not False else "unavailable"
-        print("\t".join([u, kind, d.get("name", "?"), runtime.rsplit(".", 1)[-1], d.get("state", "?")]))
-' "$SAT_STATE") || die "simctl list failed (is Xcode installed and set up?)"
+  list=$(sim_kinds) || die "simctl list failed (is Xcode installed and set up?)"
   say "Satellites setup --protect-existing$([ "$apply" -eq 1 ] || echo ' (dry run: nothing changes; add --apply to save)')"
   udids="" n=0
   while IFS="$TAB" read -r u kind name runtime state; do
@@ -692,7 +994,7 @@ for runtime, devs in sorted(data.items()):
     udids="$udids,$u" n=$((n + 1))
   done <<<"$list"
   udids=${udids#,}
-  say "P = protected already, + = would be added. $n simulator(s) in PROTECTED_SIMS of $SAT_CONFIG."
+  say "P = protected already, + = not protected yet. $n simulator(s) in this list, for PROTECTED_SIMS in $SAT_CONFIG."
   [ "$n" -gt 0 ] || exit 0
   if [ "$apply" -eq 0 ]; then
     say "Nothing changed. To save this list: satellites setup --protect-existing --apply"
@@ -704,9 +1006,13 @@ for runtime, devs in sorted(data.items()):
 }
 
 case ${1:-} in
-  --status) status ;;
-  --protect-existing) shift; protect_existing "$@" ;;
+  --status) shift; status "$@" ;;
   --undo) shift; undo "$@" ;;
-  -h | --help) sat_help "$sat_here"; exit 0 ;;
-  *) setup "$@" ;;
+  *)
+    # --protect-existing is a command of its own, wherever it stands among its options.
+    existing=0 rest=()
+    for a in "$@"; do
+      if [ "$a" = --protect-existing ]; then existing=1; else rest+=("$a"); fi
+    done
+    if [ "$existing" -eq 1 ]; then protect_existing ${rest[@]+"${rest[@]}"}; else setup "$@"; fi ;;
 esac

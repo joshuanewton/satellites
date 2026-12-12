@@ -6,175 +6,179 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
-### Changed
+## [0.1.1] - 2026-12-12
 
-- README rewritten: features, example numbers, install, quick start, commands,
-  safety and docs, in under 200 lines. The details that left the README
-  (install by hand, setup options, wrapping heavy work, the scripts, settings
-  and undo) are on a new page, `docs/14-install-and-commands.md`.
-- Pages, SETUP.md and CONTRIBUTING.md describe defaults as rules that follow
-  the Mac, and label measurements as examples.
+Still an **alpha**: read the [known limits](https://github.com/joshuanewton/satellites/blob/main/docs/15-known-limits.md)
+first. After you update:
 
-## [0.1.0] - 2026-12-11
-
-First public version: an **alpha**. The scripts are small rewrites of
-earlier, unpublished scripts. They pass hermetic tests (a fake home folder,
-stub commands, harmless processes) and one smoke check on a real Mac (macOS
-27.2, Xcode 27.2: 21 protected simulators untouched, one slim job simulator,
-capped-run's memory and time limits fired). The measured numbers in the pages
-come from the earlier scripts.
+1. Run `satellites status`. It now stops on a config line that 0.1.0
+   ignored, and names the line.
+2. Delete `memguard.err` and `load-logger.err` in `~/Library/Logs/satellites`
+   if 0.1.0 started them: only an error log that 0.1.1 starts is kept under
+   1 MB.
+3. Run `satellites setup` again, which reloads the LaunchAgents.
 
 ### Added
 
-- `satellites` command (zsh) that runs the scripts: `setup`, `status`,
-  `health`, `cleanup`, `undo`, and each script by name. It puts its own folder
-  first in `PATH` for the scripts, so a clone works without a `PATH` change.
-- `SETUP.md` and `AGENTS.md`: an agent sets up Satellites from one sentence,
-  asks before each change, and ends with a report and undo commands.
-- `setup` script: config, LaunchAgents (memguard in observe mode, the load
-  logger), optional build lock (`PATH` blocks in `~/.zshenv`, `~/.zprofile`
-  and `~/.zshrc`) and Time Machine exclusions; `--protect-existing` (lists
-  every simulator; `--apply` protects the listed ones, not the simulators that
-  job-sim made nor the ones whose runtime is not available); `status`
-  (read-only) and `undo` (a dry run unless `--apply`).
-- Scripts: simslim-guard, job-sim, heavy-slot, xcodebuild-lock, memguard,
-  capped-run, health-check, load-logger, active-work-gate, dev-cleanup,
-  fast-test-plan, test-change.
-- `satellites cleanup --json` (dev-cleanup): one JSON object for agents, with
-  one item per report line: `kind`, `path_or_udid`, `name`, `size_bytes`,
-  `last_used`, `reason`, `safe_to_delete`, `why_not` and `delete_command`.
-  Only the would-delete items (and the records of simulators that are gone)
-  are safe to delete and get a command. Each command starts with the full
-  path of the `satellites` command, so it also works from a clone that is not
-  in `PATH`.
-- `satellites cleanup delete <path> [--apply]`: moves one folder that the
-  report lists with a would-delete line to the Trash, after it runs the same
-  checks again for that one path. It refuses every other path. Without
-  `--apply` it is a dry run.
-- A "For agents" section in the storage cleanup page and in `AGENTS.md`: read
-  `satellites cleanup --json`, choose items, run each item's `delete_command`,
-  never delete by other means.
-- Thirteen pages on running iOS agents on one Mac.
-- Homebrew formula for the tap `joshuanewton/homebrew-tap`: a template until
-  the first release; simslim is optional, not a dependency. A release
-  workflow runs the checks, builds the tarball and prints its sha256.
-- Tests with a fake home folder and stubs; CI with shellcheck, syntax checks
-  and the tests; Code of Conduct, security policy, issue and PR templates.
+- A reference page for install, commands and settings
+  ([docs/14](https://github.com/joshuanewton/satellites/blob/main/docs/14-install-and-commands.md)), and one page for the
+  known limits ([docs/15](https://github.com/joshuanewton/satellites/blob/main/docs/15-known-limits.md)).
+- An install check in CI. For every pull request and every push to `main`,
+  it installs Satellites from a clone on a clean GitHub Mac, and runs
+  `setup`, `undo --apply` and the build lock with the real `launchctl` and
+  `xcodebuild`.
 
-### Deletes go to the Trash
+### Changed
 
-Every folder that Satellites deletes is moved to your Trash instead: one
-rename into `~/.Trash`, on the same disk, under a new name (`<name> <date>
-<time>`). The command prints that name and the command that puts the
-folder back, so a wrong choice can always be undone. That command refuses,
-and moves nothing, while something is at the old path again (a build may make
-it anew): it never puts the folder inside the new one. If `~/.Trash` is
-missing, is not a folder of yours, or is on another disk than the folder, the
-command refuses and moves nothing. The disk space comes free when you empty
-the Trash. Simulators are the exception: `job-sim` deletes them with `simctl
-delete`, so that CoreSimulator knows.
+- **A typo in the config stops the command instead of switching a rule off.**
+  A line that names no setting (`PROTECTED_SIM`, say), a setting that stands
+  on two lines (in 0.1.0 the first line won without a word), or text after a
+  closing quote stops every command that reads the config, and the message
+  names the line. Two `PROTECTED_SIMS` lines still add up. `capped-run` and
+  `fast-test-plan` do not read the config. A relative `SIMSLIM_BIN` or
+  `MEMGUARD_ALERT_CMD` stops the command that uses it.
+- **A setting without a value keeps its default, and a yes/no setting takes
+  `true` and `yes`.** `JOB_SIM_RUNTIME=` no longer fails, and
+  `JOB_SIM_SLIM=true` slims. A yes/no setting takes `1` or `0`, `true` or
+  `false`, `yes` or `no`; any other value stops the command.
+- **`satellites health` and the heavy-job queue count the kernel's warning,
+  and show swap.** The memory pressure level "warning" is a reason to wait:
+  `satellites health` says `WAIT`, and the queue opens no slot above its
+  floor. Swap in use is shown, but does not count: macOS keeps it long after
+  the pressure has passed.
+- **A build lock whose folder or `python3` is missing no longer stops your
+  builds.** `xcodebuild` then runs without the lock and prints one warning.
+  A config error still stops every `xcodebuild` call (exit 64), even
+  `xcodebuild -version`, until you fix the line that the message names.
+- **The cap on parallel test workers follows RAM:** 1 below 32 GB, else 2.
+  `TEST_WORKERS_MAX` still overrides it, and `test-change` uses the same
+  number.
+- **`satellites cleanup` gives a delete command for a build folder with Swift
+  package checkouts**, which most apps have, when every checkout is exactly
+  as git made it: no changed, new or ignored file, no commit that is on no
+  remote branch and no tag, no stash, and no file that git was told not to
+  look at.
+- **The fast test plan is marked experimental.** It can wrongly skip a logic
+  test class, so run your full suite before you merge.
+- **Sizes are binary gigabytes everywhere**, so `satellites cleanup` and
+  `satellites health` show the same free space for one disk.
+- **For scripts that call Satellites:** a usage error exits 64 in every
+  command.
+- A conduct problem is reported through the repository's private "Report a
+  vulnerability" form, with "Conduct" at the start of the title.
 
-### Report-only in 0.1.0
+### Fixed
 
-To keep this version small enough to be safe by construction, these parts
-report and never delete or stop on their own:
+- **`--help` and the read-only commands change nothing.** As the first
+  argument, `--help` or `-h` prints the usage and exits 0 before the command
+  reads the config. In 0.1.0, `xcodebuild-lock --help` took a build slot and
+  ran `xcodebuild`, and `heavy-slot --status` and `satellites status` could
+  make a file.
+- **Protection is checked at the last moment.** memguard looks again right
+  before the first signal of a stop, `job-sim delete` looks at the simulator
+  again right before it deletes it, and `test-change` reads `PROTECTED_SIMS`
+  again before the build and before every test run, and again when one of
+  them gets its build slot after a wait. What changed since the first look
+  is left alone.
+- **memguard stops a runaway process with its whole process group**, so its
+  child processes no longer run on. It now protects Ghostty, WezTerm and
+  Alacritty, whose process names it had wrong, and reads protected names in
+  any letter case. Before it stops a whole job, it checks again that the Mac
+  is under pressure.
+- **`memguard --check` fails when the log or its folder cannot be written**,
+  so setup does not install a guard that would leave nothing to read. A
+  guard that runs says so once in its error output.
+- **Jobs that you start with `nohup` keep running when their terminal
+  closes.** `capped-run`, `job-sim` and `test-change` stopped them.
+- **`capped-run` keeps its limits when it cannot read its records of the
+  job:** it then counts and stops every process that its command started and
+  that still has a parent in the job.
+- **The time limits of `test-change` start when its build has a build
+  slot.** A wait for the slot no longer ends as "build failed". The limits
+  of `capped-run` and `job-sim` still count such a wait.
+- **heavy-slot ends at once when it cannot write its lock folder** (exit
+  73). It waited for 6 hours, and called the wait normal.
+- **`satellites health` says `UNKNOWN` when it cannot read the kernel's
+  memory pressure level.** It could say `OK`.
+- **Setup works over SSH.** With nobody logged in at the screen, it puts the
+  LaunchAgents in place, and they load at the next login; setup and
+  `satellites status` say so.
+- **Setup is stricter.** `--time-machine` keeps a folder in the backup when
+  it lies inside a git checkout or holds a git repository at any depth, and
+  excludes nothing at all when its check cannot read a folder. `--protect`
+  refuses a simulator whose runtime is not available, and two setups that
+  protect simulators at once no longer lose one list. `--no-agents` with
+  `--agents` or a memguard mode, or an empty list for `--protect` or
+  `--agents`, stops setup (exit 64). `satellites status` shows the mode that
+  memguard really runs in.
+- **Undo is stricter.** `satellites undo --apply --dry-run` is refused; in
+  0.1.0 it applied. Undo keeps a LaunchAgent's file while `launchctl` still
+  lists its job or cannot say, keeps a `.satellites-root` file that you
+  changed, and never removes a Time Machine exclusion of your own. A shell
+  start file that setup made, and that holds only the `PATH` block, is
+  removed; if you added a line inside the block, a copy is kept first.
+- **`satellites cleanup` works on a Mac that has never run parallel tests.**
+  It no longer offers a folder that has only the name of an Xcode cache
+  folder, and under Homebrew the commands that it prints still work after
+  `brew upgrade`. For a record whose simulator is gone, `job-sim reap` says
+  that the simulator is gone and prints the command that removes the
+  record, as the cleanup report does.
+- **Cleanup keeps more of your work.** It runs no command that a
+  repository's own git settings name. `cleanup delete` counts a folder as in
+  use when a process that started the command names it, as the report does.
+  Of two listed folders that lie inside each other, only the one at the top
+  gets a command. A test-change run folder is offered only in a build folder
+  that you opted into, and Xcode's own DerivedData only when you list it,
+  even when it is your `DERIVED_DATA_ROOT`. `cleanup delete --apply` works
+  in an account that has no Trash yet: it makes one, for you only.
+- **job-sim keeps its simulator, and says so, when `simctl` cannot list the
+  simulators at the end of a run.** `job-sim delete` checks idle and in use
+  once more right before it deletes. `job-sim run --slim` says once when
+  simslim is not installed, and a relative `SIMSLIM_BIN` stops it before it
+  makes a simulator.
+- **The error logs of the LaunchAgents no longer grow without end.**
+  `memguard.err` and `load-logger.err` move to `.1` at 1 MB, once a 0.1.1
+  LaunchAgent has started them.
+- **The build lock's cap on test workers holds for a worker count of `0` or
+  a word too**, and `setup --build-lock` writes its `PATH` lines where zsh
+  reads them when `ZDOTDIR` is set.
+- **`fast-test-plan` reads a file-level variable as a window helper**, and no
+  longer takes a local of the same name for one. A `private` or
+  `fileprivate` helper counts only in its own file.
+- **The install steps put the clone's `PATH` line in `~/.zshenv`**, so that
+  agent shells find `satellites`; if yours is in `~/.zshrc`, move it. The
+  first block of `SETUP.md` fails when Xcode, `simctl` or an iOS simulator
+  runtime is missing, and step 8 runs the cleanup report only after a
+  verdict of `satellites health` (exit code 0 to 4). The profiling recipe
+  boots the simulator before it installs the app.
+- **A contributor's own name and email address on a commit no longer fail
+  the tests.**
 
-- `satellites cleanup` (dev-cleanup) deletes nothing. It prints a
-  `would-delete` line, with the exact command to run by hand, for idle build
-  folders, finished test-change runs and job simulators that Satellites made,
-  and reports the rest. The report has no `--apply`, and there is no cleanup
-  LaunchAgent; you (or an agent) run the command of each item that you
-  choose. A folder that holds a git repository, Swift package checkouts
-  (`SourcePackages/checkouts`) or a symlink that resolves outside it is only
-  reported. Automatic cleanup comes in a later version.
-- `satellites job-sim delete <UDID> --apply` runs the report's checks again:
-  it refuses a simulator that is not Shutdown (it never shuts one down), that
-  changed in the last `CLEANUP_SIM_IDLE_DAYS` (2) days, or that is in use.
-- `job-sim reap` lists the leftovers of a killed job-sim run, the process
-  groups of their job that still run, and the command that deletes each
-  simulator by hand. `job-sim run` still deletes the simulator that it created,
-  at the end of the same run, after it reads `PROTECTED_SIMS` again, and only
-  when every process group of the job is proven gone.
-- `test-change` never deletes old results; it prints their size.
-- `satellites undo` removes only the files that setup recorded, one by one,
-  and only if unchanged, then `rmdir`s the empty folders that setup made. It
-  never deletes a folder with what is in it, and never touches the home
-  folder or the config file's folder.
-- memguard starts in observe mode. With `--apply` it stops only process groups
-  that a Satellites wrapper registered and that it can prove are the same
-  groups (same boot, and the leader alive with the recorded start time, or
-  ended but not yet reaped by the wrapper that still runs); other records are
-  report-only. A group whose process names a protected simulator's UDID in
-  its arguments, or whose arguments cannot be read, is never stopped. It
-  reads `PROTECTED_SIMS` again for every check. `MEMGUARD_PROTECT_NAMES` adds
-  names to the default list.
-- The wrappers (capped-run, job-sim, test-change's runs) signal a process
-  group only while it is proven to be the one they started: their own command
-  before they reap it, or a registration with the same record as before. A
-  wrapper reaps its command only after it has removed the command's
-  registration. test-change waits for every process of a registered build or
-  test run, not only for `xcodebuild`, before it removes the registration.
-- setup stops (`launchctl bootout`) only a LaunchAgent that its manifest says
-  it installed, never overwrites a backup (each copy gets a new name), never
-  lets a log rotation replace a file that Satellites did not make, and
-  `--time-machine` refuses the folders that cleanup refuses as roots.
-  `--protect-existing` leaves out simulators whose runtime is not available.
-- A config file (or a folder above it) that is a symlink to nothing stops
-  every script (exit 64): it may hold protections.
+### Removed
 
-### Known limits
+- `job-sim create`. Use `job-sim run`, which deletes its simulator when the
+  job ends.
 
-- No memory limit covers an app inside a simulator: the simulator's own
-  launchd (`launchd_sim`) starts it, outside every wrapper's process group.
-  Neither capped-run nor memguard limits its memory. Only the test run's time
-  limit ends it.
-- A process group is checked right before each signal. If the group ends in
-  the microseconds between that check and the signal, and a new process takes
-  its id in that time, the signal could reach the new group. That race is out
-  of scope.
-- A folder in the Trash still uses its disk space until you empty the Trash.
-- `job-sim delete` refuses a job simulator that changed in the last
-  `CLEANUP_SIM_IDLE_DAYS` days; `job-sim run` deletes its own simulator at
-  the end of the run.
-- A job is the process groups that the wrappers (capped-run, job-sim,
-  test-change) start and register. A tool that starts its own process group
-  without a wrapper, such as the tool shells of some agent CLIs, is not
-  counted or stopped.
-- `PROTECTED_SIMS` binds the Satellites scripts, not an agent's own `simctl`
-  or `xcodebuild`; use your agent CLI's deny rules for those.
-- The build lock covers only shells whose start files have its `PATH` line
-  (setup prints the line for `bash -lc` and other shells).
-- The cleanup report can offer a build folder that holds source code that it
-  does not recognize: a bare git repository (it has no `.git` entry),
-  handwritten files in a folder named like an Xcode cache
-  (`ModuleCache.noindex` and the others), or a `.git` deeper than the check
-  looks. Look at each folder before you run its command. If you move such a
-  folder, it goes to the Trash, so you can put it back.
-- `satellites undo --apply` checks the LaunchAgent file on disk, not the job
-  that runs. If something else loads its own job under the same label as a
-  Satellites agent after setup installed it, undo stops that job.
-- If `tmutil isexcluded` fails for a folder that Time Machine already skips,
-  setup counts the exclusion as its own, and `satellites undo --apply`
-  removes it. Check the exclusions after undo (`tmutil isexcluded <folder>`).
-- Undo removes the whole marked `PATH` block from your shell files, also lines
-  that you added inside it (a copy of the old file stays next to it). It
-  removes a `.satellites-root` file while its first line is the one that
-  Satellites wrote, also when you added lines below it, and it makes no copy.
-  A `.satellites-root` file that you rewrote is kept by undo, but the cleanup
-  report still takes its name as permission to suggest the folders next to it.
-- memguard checks that a group is registered and proven when it reads the
-  process list, not again right before it sends SIGKILL (rule 1 and rule 2).
-  If the group ends and its process id is reused in that time (about one
-  check), the signal can reach someone else's process. In the same way,
-  `job-sim delete` reads a simulator's state before the in-use scan and looks
-  for recent changes only 8 folder levels deep: a simulator that boots during
-  the scan, or that changed only deeper inside, can still be deleted.
-- `test-change` reads `PROTECTED_SIMS` once, when it starts. A protection
-  that you add while it runs does not stop its next test run on that
-  simulator.
-- Not yet done: a CI run on GitHub, and most of the release checklist in
-  `packaging/homebrew/README.md` (a real `test-change`, a setup re-run with
-  launchctl, the build lock's file descriptor after a real build).
+## [0.1.0] - 2026-12-11
 
-[Unreleased]: https://github.com/joshuanewton/satellites/compare/v0.1.0...HEAD
+First public version, an **alpha**. It passed its tests (a fake home folder,
+stub commands, harmless processes) and one smoke check on a real Mac.
+
+### Added
+
+- The `satellites` command, with `setup`, `status`, `health`, `cleanup` and
+  `undo` (a dry run unless `--apply`), and the scripts behind it:
+  simslim-guard, job-sim, heavy-slot, xcodebuild-lock, memguard, capped-run,
+  health-check, load-logger, active-work-gate, dev-cleanup, fast-test-plan
+  and test-change.
+- `satellites cleanup --json` for agents, and `satellites cleanup delete
+  <path> [--apply]`, which moves one listed folder to the Trash after it
+  runs the report's checks again.
+- `SETUP.md` and `AGENTS.md`, so that a coding agent can set up Satellites,
+  and thirteen pages on running iOS agents on one Mac.
+- A Homebrew formula, tests with a fake home folder and stubs, CI, a Code of
+  Conduct, a security policy, and issue and PR templates.
+
+[Unreleased]: https://github.com/joshuanewton/satellites/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/joshuanewton/satellites/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/joshuanewton/satellites/releases/tag/v0.1.0

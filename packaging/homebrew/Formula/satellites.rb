@@ -1,8 +1,9 @@
-# Homebrew formula for Satellites: a template until the first release.
-# It lives in the tap repository joshuanewton/homebrew-tap as Formula/satellites.rb.
-# The sha256 below is a placeholder: `brew install` fails until a release sets
-# the real url and sha256 (see packaging/homebrew/README.md in the satellites
-# repository). simslim is optional; it is not a dependency.
+# Homebrew formula for Satellites: the template of the formula in the tap.
+# The formula that Homebrew reads is Formula/satellites.rb in the tap repository
+# joshuanewton/homebrew-tap. This copy does not install: its url and sha256 are
+# placeholders, and each release fills them in there (see
+# packaging/homebrew/README.md in the satellites repository). simslim is
+# optional; it is not a dependency.
 class Satellites < Formula
   desc "Keep a Mac responsive while many Xcode builds and iOS simulators run"
   homepage "https://github.com/joshuanewton/satellites"
@@ -18,7 +19,14 @@ class Satellites < Formula
     # LaunchAgents and the config in the user's home folder, when the user runs it.
     libexec.install "bin", "scripts", "VERSION"
     (bin/"satellites").write_env_script libexec/"bin/satellites", SATELLITES_ROOT: opt_libexec
-    doc.install "README.md", "SETUP.md", "CHANGELOG.md", "docs"
+    # The pages link to each other, to the license and the policies, and to the
+    # scripts (../scripts/setup). Everything that they link to is installed with
+    # them, and "scripts" is a link to the installed scripts, so that every
+    # link also works in the installed pages.
+    doc.install "README.md", "SETUP.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md",
+                "CODE_OF_CONDUCT.md", "LICENSE", "docs"
+    (doc/"packaging/homebrew").install "packaging/homebrew/README.md"
+    doc.install_symlink libexec/"scripts"
   end
 
   def caveats
@@ -38,7 +46,7 @@ class Satellites < Formula
 
   test do
     assert_match "satellites #{version}", shell_output("#{bin}/satellites --version")
-    assert_match "satellites setup", shell_output("#{bin}/satellites help")
+    assert_match "Usage: satellites <command>", shell_output("#{bin}/satellites help")
     system bin/"satellites", "capped-run", "--time", "10", "--", "true"
   end
 end

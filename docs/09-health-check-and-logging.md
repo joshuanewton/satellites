@@ -1,4 +1,4 @@
-# Health check and load logger
+# See if your Mac can take more work
 
 ## The problem
 
@@ -7,38 +7,36 @@ Your Xcode build is slow, or the simulator hangs. You want to know why
 
 ## How it works
 
-1. **A health check before heavy work.**
-   [`health-check`](../scripts/health-check) (`satellites health`) is
-   read-only. It shows the load against the core count, RAM, compressed memory,
-   swap, the kernel's pressure level, free disk, booted simulators, your running
-   builds and test runs, who holds the build slots, and the top CPU users. It
-   ends with a verdict: `OK` (exit 0), `WAIT` (exit 1), `STOP` (exit 2),
-   `UNKNOWN` (exit 3: a reading could not be read; treat it like STOP) or
-   `LOW-DISK` (exit 4: heavy work may start, but free disk space soon, because
-   waiting does not free it). The disk lines scale with the disk: LOW-DISK
-   below 15% free (at most 50 GB), STOP below 5% (at most 15 GB). Agents and
-   people run it before heavy work, and wait on `WAIT`.
-2. **A load logger** ([`load-logger`](../scripts/load-logger)) runs every
-   minute. When the load is above the core count, or compressed memory is above
-   a quarter of RAM, it writes what runs: your top processes, your build and
-   test tools, process counts, booted simulators, swap. It writes executable
-   names only, never command lines or paths, and only your own processes. After
-   a spike, read this log first.
+`satellites health` ([`health-check`](../scripts/health-check)) is read-only.
+Run it before heavy work. It shows the load against the core count, RAM,
+compressed memory, swap, the kernel's pressure level, free disk, booted
+simulators, your running builds and test runs, who holds the build slots, and
+the top CPU users. It ends with a verdict:
+
+| Verdict | Exit code | What it means |
+|---|---|---|
+| `OK` | 0 | Start the work. |
+| `WAIT` | 1 | The Mac is busy: wait, or queue the work. The load is above the core count, compressed memory is above a quarter of RAM, or the kernel's memory pressure level is "warning". Swap in use is shown, but does not count: macOS keeps it long after the pressure has passed. |
+| `STOP` | 2 | The Mac is overloaded (the load is above three times the core count, compressed memory is above half of RAM, or the pressure level is "critical"), or less than 5% of the disk is free (a line of at most 15 GB): fix that first. |
+| `UNKNOWN` | 3 | A reading could not be read: treat it like `STOP`. |
+| `LOW-DISK` | 4 | Less than 15% of the disk is free (a line of at most 50 GB): start, but free space soon, because waiting does not free it. |
+
+### See what slowed your Mac down
+
+[`load-logger`](../scripts/load-logger) runs every minute. When the load is
+above the core count, or compressed memory is above a quarter of RAM, it
+writes what runs: your top processes, your build and test tools, process
+counts, booted simulators, swap. It writes executable names only, never
+command lines or paths, and only your own processes. After a spike, read this
+log first.
 
 ## Example numbers
 
-These examples come from two Macs. Your numbers will differ.
-
-Example: on a 10-core, 24 GB Mac:
-
-- Load above 20: the Mac was struggling. Load above 50: remote sessions
-  dropped.
-- The worst loads were 349 (two builds and 6-10 simulators) and 1,008 (one
-  uncapped test run with 4-5 clones). Swap reached 6-21 GB.
-
-Example: on an 18-core, 64 GB Mac, swap was 0 in the readings of the queue
-test, and memory became the limit (see
-[Heavy-job queue](03-heavy-job-queue.md)).
+One 10-core, 24 GB Mac
+([how to read this example](../README.md#example-numbers)) was struggling
+above load 20, and its remote sessions dropped above 50. Its worst loads were
+349 and 1,008 ([what caused them](04-build-lock.md#example-numbers)), and
+swap reached 6-21 GB.
 
 ## How to set it up
 
@@ -60,24 +58,25 @@ test, and memory became the limit (see
    done
    ```
 
-3. `satellites setup` installs the load logger as a LaunchAgent.
-4. After a slow hour: `less ~/Library/Logs/satellites/load.log`.
-5. Tell agents in their brief: "Before heavy work, run `satellites health`. On
-   WAIT, wait or queue. On LOW-DISK, go on, and say that the disk is low. Do not boot extra simulators. Shut down the simulators
-   that you booted."
+3. `satellites setup` installs the load logger as a LaunchAgent. After a slow
+   hour, read `~/Library/Logs/satellites/load.log`.
+4. Tell agents in their brief: "Before heavy work, run `satellites health`. On
+   WAIT, wait or queue. On LOW-DISK, go on, and say that the disk is low. Do
+   not boot extra simulators. Shut down the simulators that you booted."
 
 ## Pitfalls
 
 - **launchd's `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin`.** Tools in
-  `~/.local/bin` or Homebrew are not found, and shims (such as the `xcodebuild`
-  lock) are bypassed. The Satellites LaunchAgents use full paths.
+  `~/.local/bin` or Homebrew are not found there. The Satellites LaunchAgents
+  use full paths.
 - **In zsh, `log` is a built-in command.** Call `/usr/bin/log` for the system log.
-- **A permission or password dialog can hang simulators at low load.** Once,
-  `simctl bootstatus` and `simctl launch` hung on every simulator for two hours
-  while the load was low. The cause was two system dialogs on the screen that
-  waited for an answer. Look at the screen first. Only a person should answer
-  such a dialog. While one is open, macOS also holds back new permission checks.
+- **When simulators hang at low load, look at the screen first.** A password
+  or permission dialog may be waiting for an answer
+  ([Keep a headless Mac running](12-headless-mac.md)).
 - **The kernel's pressure level comes late.** Read compressed memory
-  (`sysctl vm.compressor_bytes_used`) yourself. health-check does.
-- **Logs that grow without end fill the disk too.** The Satellites logs move to
-  `.1` at 1-5 MB.
+  (`sysctl vm.compressor_bytes_used`) yourself. health-check does, and counts
+  the level too. Swap in use (`sysctl vm.swapusage`) stays high long after
+  the pressure has passed, so health-check shows it but does not count it.
+- **Logs that grow without end fill the disk too.** The logs that Satellites
+  writes itself (`memguard.log`, `load.log`, a cleanup log) move to `.1` at
+  1-5 MB.

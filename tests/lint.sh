@@ -6,7 +6,7 @@ fail=0
 bad() { echo "FAIL $*"; fail=1; }
 
 shell_scripts=() python_scripts=()
-for f in scripts/* scripts/lib/config.sh tests/*.sh tests/stubs/*; do
+for f in scripts/* scripts/lib/config.sh tests/*.sh tests/stubs/* tests/fixtures/*/*.py; do
   [ -f "$f" ] || continue
   case $(head -1 "$f") in
     '#!/bin/bash'* | '#!/usr/bin/env bash'*) shell_scripts+=("$f") ;;

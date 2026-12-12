@@ -1,4 +1,4 @@
-# Agents never block the chat
+# Keep your chat free while agents work
 
 ## The problem
 
@@ -9,32 +9,32 @@ checkout, their edits mix.
 
 ## What to do
 
-- **Every agent job runs in the background.** A small launcher starts the job
-  detached (`nohup ... &`) and returns in under a second. The chat keeps
-  working. To wait for a job, the orchestrator uses a background wait, or just
-  checks the job's status later.
-- **Every edit job gets its own git worktree**, made from the current commit,
-  with a unique name. Uncommitted work is copied in as a local base commit, so
-  the job's diff shows only the job's own edits.
-- **Every job gets a job folder**: the prompt, the output, a `status.json`
-  (state, start, end, exit code), and `diff.patch` for edit jobs.
-- **Jobs never commit, push or touch shared branches.** A person (or the
-  orchestrator) reviews `diff.patch`, applies it and commits.
-- **Jobs run under `caffeinate -ims`**, so the Mac does not sleep, and under a
-  time limit. A heavy job takes its slot first, then keeps the Mac awake.
-- **A job's worktree is saved before it is removed.** The cleanup commits the
-  final content to a private ref first. Ignored files are not in such a commit:
-  jobs keep nothing important in ignored files.
+- **Run every agent job in the background.** A small launcher starts the job
+  detached (`nohup ... &`) and returns as soon as it has started, so the chat
+  keeps working. The orchestrator reads the job's output file later.
+- **Give every job its own git worktree**, made from the current commit, with
+  a unique name. The worktree holds that commit and not your uncommitted
+  changes, so commit first what the job should see.
+- **Give every job a folder** for its prompt and its output.
+- **Let no job commit, push or touch shared branches.** A person (or the
+  orchestrator) reviews the diff in the job's worktree, applies it and
+  commits.
+- **Run jobs under `caffeinate -ims`**, so that the Mac does not sleep, and
+  under a time limit. A heavy job takes its slot first and only then keeps
+  the Mac awake.
+- **Save a job's worktree before you remove it.** Commit its final content to
+  a private ref first. Ignored files are not in such a commit, so jobs should
+  keep nothing important in them: see
+  [the checks](07-storage-cleanup.md#remove-old-worktrees-without-losing-work).
 
-### Deny rules for agent shells
+### Deny risky commands in agent shells
 
 Agent CLIs let you deny shell commands. Deny these for every job:
 
 - git commands that change history or remotes: `push`, `commit`, `reset`,
   `rebase`, `checkout`, `switch`, `branch`, `stash`, `worktree`, `clean`, ...
 - `xcrun simctl erase`, `delete`, `shutdown all`, `runtime`; `killall`, `pkill`
-  (`PROTECTED_SIMS` binds the Satellites scripts only, so these rules are what
-  keeps an agent's own `simctl` away from your simulators);
+  (only these rules keep an agent's own `simctl` away from your simulators);
   `simslim`, and the `satellites` commands that change the Mac (`setup`,
   `undo`, `cleanup`, `job-sim`, `simslim-guard`, `memguard`): the job runner
   uses those, not the agent. Agents keep `health`, `capped-run`, `test-change`
@@ -44,33 +44,30 @@ Agent CLIs let you deny shell commands. Deny these for every job:
 - network tools, unless the job needs them.
 
 A job that needs a simulator gets `xcodebuild` and `simctl` back, but only for
-its own disposable simulator (see
-[Disposable simulators](02-disposable-simulators.md)). Its brief names the UDID.
+its own disposable simulator. Its brief names the UDID.
 
-### Heavy and light
+### Queue only the jobs that build or test
 
 - **Light** (no queue): reviews, plans, research, text edits.
-- **Heavy** (queue, see [Heavy-job queue](03-heavy-job-queue.md)): jobs that
-  build, test, or boot a simulator.
+- **Heavy** ([the queue](03-heavy-job-queue.md)): jobs that build, test, or
+  boot a simulator.
 - **Reviewers get no simulator.** They read the whole repo and attach a failing
   test (code and exact test name) to each finding. Someone else runs the test.
   A finding that its test reproduces blocks the change.
 
 ## Example numbers
 
-Examples from one setup with many agents. Your numbers will differ.
+These examples come from one setup with many agents
+([how to read them](../README.md#example-numbers)).
 
 - A foreground agent run once froze the chat for 10 minutes.
 - In one week, heavy jobs waited 103 hours in the queue against 133 hours of
   work (median wait 74 minutes). Reviews were about 60% of the heavy jobs.
-- One feature took 9 review rounds and 9 fix jobs in about 33 hours. Each round
-  found one more small gap. The lesson: after 3 review rounds, stop and look
-  at the design again from the start.
 - Fix jobs took 1.5-3 hours, of which the tests took about 20 minutes. Each
   started a new agent session and read the code again.
 - A dead job's leftovers kept running: one `xctest` ran at 360% CPU fifteen
-  minutes after its job died. `capped-run` and `job-sim` now stop a job's whole
-  process group when it ends.
+  minutes after its job died. `capped-run` and `job-sim` prevent this by
+  stopping a job's process groups when it ends.
 
 ## How to set it up
 
@@ -97,36 +94,23 @@ Replace `your-agent-cli` and its options with the real command of your agent
 CLI (Claude Code, Codex or another). A heavy job gets a slot first, then its own
 simulator in `$SIM_UDID`, then `caffeinate` and the limits.
 
-`job-sim` and the `capped-run` inside it form one job (they pass a job id
-down). At the end of the job, at a limit, or on TERM, the outer wrapper stops
-every process group of the job, the inner one's too: TERM, then KILL after its
-grace. The inner wrapper gets a shorter grace, so it ends its own work first.
-Only then is the simulator deleted. If the launcher itself is killed with
-`kill -9`, the job and its simulator stay: `satellites status` shows them, and
-`satellites job-sim reap` lists them with the command that deletes each
-simulator by hand (it deletes nothing itself).
+`job-sim` and the `capped-run` inside it form one job, because they pass a
+job id down. At the end of the job, at a limit, or on TERM, the outer wrapper
+stops every process group of the job, the inner one's too, with TERM and then
+KILL after its grace. The inner wrapper gets a shorter grace, so it ends its
+own work first, and only then is the simulator deleted. If job-sim itself is
+killed with `kill -9`, the job and its simulator stay
+([what to do then](02-disposable-simulators.md#how-it-works)).
 
-**The limits cover the job's registered process groups, not every process
-that the agent starts.** In the launcher above, `capped-run` limits the agent
-CLI's own group. Some agent CLIs start each tool shell in a new process group;
-a build that such a shell starts is then outside the job: not counted, not
-stopped. Have the agent run its builds and tests through `satellites
-capped-run` or `satellites test-change` (the brief below says so), so that
-they join the job. No limit covers the apps inside a simulator.
+**The limits cover only what runs through a wrapper.** Some agent CLIs start
+each tool shell in a new process group, and a build that such a shell starts
+is outside the job ([known limits](15-known-limits.md#limits-of-the-tools)).
+Have the agent run its builds and tests through `satellites capped-run` or
+`satellites test-change`, as the brief below says, so that they join the job.
 
-The wrappers start the job in a new session, without a terminal. They fit
-jobs that run on their own, like these; not a program that waits for your
-keyboard.
+Keep 3-4 jobs per chat at most, so that you can review the diffs.
 
-Then:
-
-- Keep 3-4 jobs per chat at most, so that you can review the diffs.
-- Start all reviewers of a round together. Fix every reproduced finding in one
-  fix job.
-- Clean up a finished job: save its worktree to a ref (and copy any ignored
-  file that it needs), then remove the worktree.
-
-### A brief for iOS agent jobs
+### Give every agent job this brief
 
 Put this in your app repo's agent instructions (`AGENTS.md`, `CLAUDE.md` or
 your agent CLI's equivalent). Adjust the names.
@@ -140,6 +124,7 @@ your agent CLI's equivalent). Adjust the names.
 - Before heavy work, run `satellites health`. On WAIT, wait (at most an hour). On LOW-DISK, go on and say so. On STOP or UNKNOWN, stop and say so.
 - Use the shared build folder: `-derivedDataPath ~/.derived/<checkout>`. Never run `clean`.
 - Run tests through a limit: `satellites capped-run --time 3600 --mem 12G -- xcodebuild ...`.
+  The time limit counts a wait for a build slot: if builds queue for long on this Mac, raise `--time`.
 - For each change, run `satellites test-change --sim "$SIM_UDID" --scheme MyApp <hosted classes near the change>`.
   Do not run the full suite; it runs once, on the final commit.
 - If `xcodebuild` says "waiting for a build slot", that is normal. Do not retry, kill or bypass it.
@@ -150,7 +135,6 @@ your agent CLI's equivalent). Adjust the names.
 
 ## Pitfalls
 
-- **Never run the agent CLI in the foreground of the chat.**
 - **Deny rules and worktrees are not a sandbox.** Do not run agents on code from
   outside contributors (pull requests from forks) on this Mac, under your
   account. Use a disposable, unprivileged runner for that.

@@ -6,7 +6,10 @@ Supported: simctl [--set testing] list [--json] devices [available], simctl list
 runtimes available, simctl list --json devicetypes, simctl create/shutdown/delete.
 STUB_CREATE_FAIL=1 or STUB_DELETE_FAIL=1 makes create or delete fail.
 STUB_CREATE_HOOK=<command> runs that command with the new UDID right after a
-create (a test uses it to change things while job-sim runs). A device with
+create (a test uses it to change things while job-sim runs).
+STUB_AFTER_LIST=<command> runs that command after each list of the devices
+has been printed (a test uses it to change a simulator between two looks).
+STUB_LIST_FAIL=1 makes every `simctl list` fail. A device with
 "isAvailable": false is listed like simctl lists a device whose runtime is
 gone: "(unavailable, ...)" in the text list, and not at all with "available".
 `xcresulttool get test-results summary` prints a summary: STUB_RESULT=pass (the
@@ -61,6 +64,9 @@ if args[:2] == ["--set", "testing"]:
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-26-0"
 
 if args[:1] == ["list"]:
+    if os.environ.get("STUB_LIST_FAIL"):
+        print("stub: list failed", file=sys.stderr)
+        sys.exit(1)
     rest = args[1:]
     as_json = "--json" in rest
     rest = [a for a in rest if a != "--json"]
@@ -80,6 +86,10 @@ if args[:1] == ["list"]:
                     print(f"    {d['name']} ({d['udid']}) ({d['state']}) (unavailable, runtime profile not found)")
                 continue
             print(f"    {d['name']} ({d['udid']}) ({d['state']})")
+    if os.environ.get("STUB_AFTER_LIST") and rest[:1] == ["devices"]:
+        import subprocess
+        sys.stdout.flush()
+        subprocess.run([os.environ["STUB_AFTER_LIST"]], check=False, stdout=subprocess.DEVNULL)
     sys.exit(0)
 if args[:1] == ["create"] and len(args) == 4:
     if os.environ.get("STUB_CREATE_FAIL"):

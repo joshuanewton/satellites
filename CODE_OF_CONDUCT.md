@@ -59,10 +59,12 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement privately, by
-email to the contact address on the maintainer's GitHub profile
-(<https://github.com/joshuanewton>). Put "Satellites conduct" in the subject.
-Do not use the security form or a public issue for a conduct report.
+reported to the community leaders responsible for enforcement privately,
+through the repository's "Report a vulnerability" form: open
+<https://github.com/joshuanewton/satellites>, go to the **Security** tab and
+choose **Report a vulnerability**. Start the title with "Conduct". The form is
+private: only you and the maintainers see the report. Do not open a public
+issue for a conduct report.
 All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the

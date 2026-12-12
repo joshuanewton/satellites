@@ -16,13 +16,14 @@ Run the checks. Both must pass:
 
 ```sh
 tests/lint.sh     # bash -n, zsh -n, Python 3.9 syntax, plutil; shellcheck if installed
-tests/run.sh      # the script tests, about three minutes; each test has its own time limits
+tests/run.sh      # the script tests, about six minutes; each test has its own time limits
 ```
 
-On a macOS that has `timeout`, you can also bound the whole run:
-`timeout 600 tests/run.sh`. Run one `tests/run.sh` at a time: the in-use
-checks look at every process on the Mac. CI runs the same checks, plus
-shellcheck, on macOS.
+To bound the whole run, use `timeout 900 tests/run.sh`. Run one
+`tests/run.sh` at a time, because the in-use checks look at every process on
+the Mac. CI runs the same checks, plus shellcheck, on macOS. The tests also
+scan every tracked file and every commit for personal data; your own name and
+email address as a commit's author are fine.
 
 ## Rules for scripts
 
@@ -30,9 +31,11 @@ shellcheck, on macOS.
   command only picks a script; it holds no logic.
 - Shell scripts run on the stock `/bin/bash` (3.2). The `satellites` command is
   zsh. Python scripts run on Python 3.9 or later, standard library only.
-- Settings come from environment variables or `~/.config/satellites/config`,
-  through `scripts/lib/config.sh` or `scripts/lib/satlib.py`. A bad value of a
-  safety setting stops the script (exit 64). It never switches a rule off.
+- A script reads its settings from the environment or the config file, through
+  `scripts/lib/config.sh` or `scripts/lib/satlib.py`. A bad value of a safety
+  setting stops the script (exit 64). It never switches a rule off.
+- Every script answers `--help` or `-h` as its first argument: usage on stdout,
+  exit 0, before it reads the config or changes anything. Usage errors exit 64.
 - **Satellites stops or deletes only what Satellites itself started, created
   or recorded**, or what the user listed for it. Everything else is reported.
   If a feature cannot be made safe that simply, make it report-only.
@@ -42,10 +45,9 @@ shellcheck, on macOS.
   protected simulator. A folder is never removed: it is moved to the user's
   Trash (`satlib.move_to_trash`), so a wrong choice can be undone.
 - A process group is signalled only while it is proven to be the one that a
-  wrapper started (`satlib.end_groups` checks this right before each signal).
-  A wrapper reaps its command only after it has removed the registration.
-- Anything that stops processes must stop only process groups that a
-  Satellites wrapper registered. It must observe by default.
+  wrapper started and registered (`satlib.end_groups` checks this right before
+  each signal). A wrapper reaps its command only after it has removed the
+  registration. A script that stops processes must observe by default.
 - No network calls and no telemetry.
 - **Test with a fake `HOME`, stub commands and harmless processes only.** Never
   test a deleting or stopping change on a Mac with real work on it. The stubs
@@ -54,13 +56,17 @@ shellcheck, on macOS.
 ## Rules for pages
 
 - Start from an iOS developer's day: Xcode builds, simulators, test runs.
-- Plain, short sentences (in the style of ASD-STE100 Simplified Technical
-  English). One instruction per sentence. No hype.
-- Each page: the problem, how it works (or what to do), example numbers, how
-  to set it up, pitfalls.
+- Give each page and section a title that says the result for the reader. The
+  mechanism and the tool name go in the text under it.
+- Each page has the same five parts, under the same five titles, so that a
+  reader finds them: "The problem", "How it works" (or "What to do"),
+  "Example numbers", "How to set it up" and "Pitfalls". Only these titles
+  name a part instead of a result.
+- Write plain, natural English in full sentences: no hype, no filler, and no
+  history of the page. Shorter is better.
 - Give numbers with their unit, what was measured, and on what (one app, one
-  Mac). Label them as examples, not as values for everyone. Say when
-  something is an estimate.
+  Mac). Label them as examples, and say when something is an estimate.
+- State each caveat once, in [docs/15](docs/15-known-limits.md), and link to it.
 - Describe defaults as rules that follow the Mac (RAM, cores, disk), not as
   one person's choice. Write for any reader's Mac: no "we use" or "our Mac".
 - No personal data: no names, email addresses, home paths, host names,
@@ -69,11 +75,9 @@ shellcheck, on macOS.
 
 ## Pull requests
 
-1. Fork the repository and make a branch.
-2. Make one change per pull request.
-3. Say what you changed, why, and how you tested it.
-4. Add a line to [CHANGELOG.md](CHANGELOG.md) under "Unreleased".
+1. Fork the repository, make a branch, and make one change per pull request.
+2. Say what you changed, why, and how you tested it.
+3. Add a line for users to [CHANGELOG.md](CHANGELOG.md), under "Unreleased".
 
-By contributing you agree that your contribution is licensed under the MIT
-license of this project, and you agree to follow the
-[Code of Conduct](CODE_OF_CONDUCT.md).
+By contributing you agree that your contribution is under this project's MIT
+license, and that you follow the [Code of Conduct](CODE_OF_CONDUCT.md).

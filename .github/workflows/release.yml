@@ -13,13 +13,20 @@ permissions:
 
 jobs:
   check:
-    runs-on: macos-15
-    timeout-minutes: 20
+    # The same runners as CI (.github/workflows/ci.yml): a release is checked where every push is.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     steps:
       - name: Check out
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          # The whole history: the privacy scan in the tests reads every commit.
+          fetch-depth: 0
 
       - name: Install shellcheck
         env:
@@ -31,7 +38,7 @@ jobs:
         run: tests/lint.sh
 
       - name: Script tests (a skipped test fails the release)
-        timeout-minutes: 10
+        timeout-minutes: 15
         env:
           CI: "true"
         run: tests/run.sh

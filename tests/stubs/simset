@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""Test helper: simset UDID KEY VALUE changes one field (state, name) of a simulator in the
+xcrun stub's device list ($STUB_STATE/devices.json). It never touches real simulators."""
+
+import json
+import os
+import sys
+
+udid, key, value = sys.argv[1:4]
+path = os.path.join(os.environ["STUB_STATE"], "devices.json")
+with open(path) as f:
+    devs = json.load(f)
+for d in devs["default"]:
+    if d["udid"].upper() == udid.upper():
+        d[key] = value
+with open(path, "w") as f:
+    json.dump(devs, f)
