@@ -270,9 +270,9 @@ you switch it on. Known limits are in the [CHANGELOG](CHANGELOG.md).
 
 ## Contributing and security
 
-Satellites is one person's setup, shared so that others can use it and
-improve it. Fixes, numbers from your own Mac, and settings that work on other
-hardware are welcome.
+Satellites is open source so that others can use it and improve it. Bug
+fixes, measurements from your own Mac, and settings that work on other
+hardware are all welcome.
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to help, and how to test.
 - [SECURITY.md](SECURITY.md): report a vulnerability privately through GitHub.
