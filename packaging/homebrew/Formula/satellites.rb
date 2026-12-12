@@ -18,7 +18,14 @@ class Satellites < Formula
     # LaunchAgents and the config in the user's home folder, when the user runs it.
     libexec.install "bin", "scripts", "VERSION"
     (bin/"satellites").write_env_script libexec/"bin/satellites", SATELLITES_ROOT: opt_libexec
-    doc.install "README.md", "SETUP.md", "CHANGELOG.md", "docs"
+    # The pages link to each other, to the license and the policies, and to the
+    # scripts (../scripts/setup). Everything that they link to is installed with
+    # them, and "scripts" is a link to the installed scripts, so that every
+    # link also works in the installed pages.
+    doc.install "README.md", "SETUP.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md",
+                "CODE_OF_CONDUCT.md", "LICENSE", "docs"
+    (doc/"packaging/homebrew").install "packaging/homebrew/README.md"
+    doc.install_symlink libexec/"scripts"
   end
 
   def caveats
@@ -38,7 +45,7 @@ class Satellites < Formula
 
   test do
     assert_match "satellites #{version}", shell_output("#{bin}/satellites --version")
-    assert_match "satellites setup", shell_output("#{bin}/satellites help")
+    assert_match "Usage: satellites <command>", shell_output("#{bin}/satellites help")
     system bin/"satellites", "capped-run", "--time", "10", "--", "true"
   end
 end

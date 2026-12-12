@@ -10,18 +10,18 @@ restarts the Mac. With FileVault on, nothing of yours runs again until someone
 types the password at the Mac.
 
 Agents make this likely. They start test runs with no time limit and no memory
-limit. A mutation test or a fuzzer runs broken code on purpose; a broken loop
-grows without bound.
+limit. A mutation test or a fuzzer runs broken code on purpose, and a broken
+loop grows without bound.
 
 ## How it works
 
-**First, what none of this does: it does not limit the memory of an app that
-runs inside a simulator.** iOS apps and their test hosts in a simulator are
-started by the simulator's own launchd (`launchd_sim`), outside every process
-group that a Satellites wrapper starts. Neither `capped-run` nor `memguard`
-counts or stops them. A runaway app in a simulator ends only when the test
-run's time limit ends the test run, or when you shut the simulator down. Keep
-time limits short for test runs that host UI.
+**One thing first: none of this limits the memory of an app that runs inside
+a simulator.** The simulator's own launchd (`launchd_sim`) starts iOS apps and
+their test hosts, outside every process group that a Satellites wrapper
+starts, so neither `capped-run` nor `memguard` counts or stops them. A runaway
+app in a simulator ends only when the test run reaches its time limit, or
+when you shut the simulator down. Keep time limits short for test runs that
+host UI.
 
 1. **A limit on every test run** ([`capped-run`](../scripts/capped-run)). Every
    test run that an agent starts gets a time limit and a memory limit. The run
@@ -67,9 +67,8 @@ time limits short for test runs that host UI.
 
 ## Example numbers
 
-Examples from an earlier, unpublished version of memguard and capped-run. That
-version also stopped build tools by name; 0.1.0 does not. Your numbers will
-differ.
+The guard in these examples also stopped build tools by name, which memguard
+does not ([how to read these numbers](../README.md#example-numbers)).
 
 - A mutation test ran 6 broken copies of the code in parallel, with no limits.
   The processes grew to 32-84 GB each, about 10 GB every 7 s.
@@ -84,15 +83,12 @@ differ.
   restart cannot happen.
 - Later, two Node.js processes of one agent job reached 22-23 GB before the
   guard stopped them. That is the reason for the Node heap cap above.
-- The first version of the guard acted at 37.5% of RAM compressed. On a 64 GB
-  Mac it stopped healthy 2 GB test apps at 26 GB compressed, while 41% of
-  memory was free. The line is now half of RAM.
-- The draft of the guard read memory with `top`. In a review, one `top` sample
-  cost about 1.5 s of CPU: about 0.4 of a core, all day, for each guard and each
-  capped run. The guard and capped-run now read the kernel's numbers directly:
-  one process scan costs a few milliseconds of CPU (4 ms on a 64 GB Mac with
-  about 1,300 processes; a reviewer measured 6 ms on another Mac). Each check
-  takes one scan.
+- A line at 37.5% of RAM compressed proved too low. On a 64 GB Mac the guard
+  stopped healthy 2 GB test apps at 26 GB compressed, while 41% of memory was
+  free. The line is half of RAM for that reason.
+- A check is one process scan, which cost about 4 ms of CPU on a 64 GB Mac
+  with about 1,300 processes, and 6 ms on a second Mac. One sample of `top`,
+  by comparison, cost about 1.5 s of CPU.
 
 ## How to set it up
 
@@ -109,21 +105,21 @@ differ.
 
 4. After a week, read the log. If every `WOULD STOP` line is right, switch it
    on: `satellites setup --apply-memguard`.
-5. Optional: an alert command in the config,
+5. If you want alerts, set a command in the config,
    `MEMGUARD_ALERT_CMD=/path/to/notify-me`. It gets the alert text as its one
    argument.
-6. Optional: protect more apps: `MEMGUARD_PROTECT_NAMES` (the names as
-   Activity Monitor shows them). They add to the default list (Xcode,
-   Simulator, terminal apps, tmux, sshd, ...); they never replace it. A
-   registered group that holds one of them is never stopped.
-7. The guard reads `PROTECTED_SIMS` again for every check: a simulator that
+6. To protect more apps, set `MEMGUARD_PROTECT_NAMES` (the names as Activity
+   Monitor shows them). They add to the default list (Xcode, Simulator,
+   terminal apps, tmux, sshd, ...); they never replace it. A registered group
+   that holds one of them is never stopped.
+7. The guard reads `PROTECTED_SIMS` again for every check, so a simulator that
    you protect counts at once. It reads its other settings when it starts.
-   After a change of those, run `satellites setup` again: it restarts the
-   LaunchAgents (and checks the settings first: `satellites memguard
-   --check`).
+   After you change one of those, run `satellites setup` again: it checks the
+   settings (`satellites memguard --check`) and restarts the LaunchAgents.
 
-Off switch: `touch ~/.config/satellites/memguard-off` (it then logs and alerts,
-and stops nothing). Remove: `satellites undo --apply`.
+To switch the guard off without removing it, `touch
+~/.config/satellites/memguard-off`: it then logs and alerts, and stops
+nothing. `satellites undo --apply` removes it.
 
 ## Pitfalls
 
@@ -131,18 +127,15 @@ and stops nothing). Remove: `satellites undo --apply`.
   it under `capped-run`, alone, with a low memory limit.
 - **The guard is a net, not a plan.** It stops work. If it stops jobs often,
   run fewer heavy jobs (see [Heavy-job queue](03-heavy-job-queue.md)).
-- **Work that no wrapper started is only logged.** If your agents run tests
-  without `capped-run` or `job-sim`, the guard cannot stop them. It cannot stop
-  a runaway app in a simulator either (`launchd_sim` starts it, outside the
-  job's groups). Wrap every test run, and cap each test run's time.
+- **Work that no wrapper started is only logged.** The guard cannot stop tests
+  that your agents run without `capped-run` or `job-sim`, and neither it nor
+  `capped-run` sees a process that starts its own process group outside a
+  wrapper, as the tool shells of some agent CLIs do. Wrap every test run, and
+  cap its time.
 - **Lines that suit one Mac can be wrong on another.** The guard scales its
   lines with RAM. Check the log after a change of Mac.
 - **The kernel's pressure level comes too late.** It said "normal" at 24 GB
   compressed on 64 GB. The guard also reads compressed memory itself.
-- **`capped-run` cannot see everything.** Processes that start their own
-  process group (other than a Satellites wrapper), for example the tool shells
-  of some agent CLIs, and every app inside a simulator (`launchd_sim` starts
-  them), are not counted or stopped by it, or by the guard.
 - **The wrappers have no terminal.** They start the command in a new session,
   so it cannot read the keyboard. Use them for jobs that need no input.
 - **Test the guard with small harmless processes only** (a few hundred MB, under
@@ -150,7 +143,7 @@ and stops nothing). Remove: `satellites undo --apply`.
 - **It fails closed.** A group with a process whose arguments cannot be read
   is left alone (the arguments might name a protected simulator). So is every
   group while the protected list cannot be read.
-- **One race is out of scope.** The guard and the wrappers check a process
-  group right before each signal. If the group ends in the microseconds
-  between that check and the signal, and a new process takes its id in that
-  time, the signal could reach the new group.
+- **A signal can reach a reused process id.** The wrappers and memguard
+  check a process group again right before each signal. If the group ends
+  and its id is reused in the microseconds between that check and the
+  signal, the signal reaches the new process.

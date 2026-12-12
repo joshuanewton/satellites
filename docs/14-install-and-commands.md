@@ -6,22 +6,20 @@ that sets up Satellites follows [SETUP.md](../SETUP.md) instead.
 
 ## Requirements
 
-- macOS 14.5 or later (Xcode 16 needs it).
 - Xcode 16 or later, with an iOS simulator runtime.
 - Python 3.9 or later (`/usr/bin/python3` from Xcode's command line tools; the
   slots and the build lock use its `fcntl` module), and the stock `/bin/bash`
   and `zsh`.
 - Optional: [simslim](https://github.com/MobAI-App/simslim), for slim
-  simulators. Everything else works without it.
+  simulators (`brew install mobai-app/tap/simslim`). Everything else works
+  without it.
 
-The CI workflow runs the tests on the macOS runners that GitHub offers. It has
-not run yet for 0.1.0. The tests were last run by hand on macOS 27.
+CI runs the tests on GitHub's macOS 15 and newest macOS runners; older
+versions of macOS are untested. A weekly check installs with Homebrew and
+from a clone on a clean runner
+([what has run on a real Mac](15-known-limits.md#what-has-run-on-a-real-mac)).
 
 ## Install with Homebrew
-
-The formula in [packaging/homebrew](../packaging/homebrew/README.md) is a
-template until the first release is published in the tap
-`joshuanewton/homebrew-tap`. Then:
 
 ```sh
 brew install joshuanewton/tap/satellites
@@ -29,8 +27,11 @@ brew install mobai-app/tap/simslim          # optional: slim simulators
 satellites setup --protect <UDID>
 ```
 
-Update: `brew upgrade satellites`, then `satellites setup` again to reload the
-LaunchAgents. They keep their modes.
+Homebrew installs the latest release, and a clone follows `main`. The formula
+lives in the tap `joshuanewton/homebrew-tap`; the copy in
+[packaging/homebrew](../packaging/homebrew/README.md) is a template. To
+update, run `brew upgrade satellites` and then `satellites setup` again, which
+reloads the LaunchAgents. They keep their modes.
 
 ## Install from a clone
 
@@ -42,7 +43,7 @@ git clone https://github.com/joshuanewton/satellites.git ~/satellites
 ```
 
 `<UDID>` is from `xcrun simctl list devices`. Give several, separated by
-commas. To protect every simulator that exists now:
+commas. To protect every simulator that exists now, run
 `~/satellites/bin/satellites setup --protect-existing` (it lists them; add
 `--apply` to save the list). It leaves out the simulators that job-sim made
 and the ones whose runtime is not available.
@@ -53,11 +54,8 @@ jobs out of those. Call `satellites` by its full path
 (`~/satellites/bin/satellites`), or add `~/satellites/bin` to your `PATH`.
 Commands that `satellites` runs find `satellites` by themselves, so
 `~/satellites/bin/satellites capped-run -- satellites test-change ...` works
-without a `PATH` change. Update: `git -C ~/satellites pull`, then `satellites
-setup` again.
-
-For slim simulators, install simslim (optional, third party):
-`brew install mobai-app/tap/simslim`.
+without a `PATH` change. To update, run `git -C ~/satellites pull` and then
+`satellites setup` again.
 
 ## setup options
 
@@ -81,7 +79,9 @@ For slim simulators, install simslim (optional, third party):
 - setup never overwrites a file that it did not make. It also never
   overwrites an earlier backup: each copy gets a new name.
 - It stops only a LaunchAgent label that it installed. If something else was
-  loaded under that label later, undo stops it too.
+  loaded under that label later, undo stops it too. Undo also removes the
+  whole marked `PATH` block, with any line that you added inside it; a copy
+  of the old file stays next to it.
 - It changes the mode only of folders that it made.
 - `--time-machine` never excludes your home folder, a broad folder or a git
   checkout.
@@ -105,7 +105,7 @@ The limits in these commands are examples. Without `--time` and `--mem`,
 Wrappers inside each other (`job-sim` around `capped-run`) form one job: the
 outer one counts the inner one's memory, stops its processes too, and gives it
 a shorter grace. The wrappers start the command in a new session, without the
-terminal: use them for jobs that need no keyboard input.
+terminal, so use them for jobs that need no keyboard input.
 
 ### The first run of the README, step by step
 
@@ -126,9 +126,9 @@ It needs no setup, no LaunchAgents, and none of your simulators.
   (memory); otherwise it is the test run's own.
 - Besides what `xcodebuild` itself writes, Satellites writes only small
   records in `~/.cache/satellites`.
-- No memory limit covers the app inside the simulator: the simulator's own
-  launchd starts it, outside the run's processes. The time limit still ends
-  the test run.
+- No memory limit covers the app inside the simulator
+  ([page 06](06-memory-guard.md) explains why). The time limit still ends the
+  test run.
 
 ## The scripts
 
@@ -148,17 +148,10 @@ It needs no setup, no LaunchAgents, and none of your simulators.
 | [fast-test-plan](../scripts/fast-test-plan) | generates and checks the fast test plan | rewrites only a fast plan that it made |
 | [test-change](../scripts/test-change) | the test check for each change | no; it prints the size of old results |
 
-Run each one through the `satellites` command: `satellites <script> ...`.
+Run each one through the `satellites` command, as `satellites <script> ...`.
 `satellites health` runs health-check, and `satellites cleanup` runs
-dev-cleanup.
-
-Nothing deletes on its own:
-
-- `test-change` never deletes old results. It prints their size.
-- `job-sim reap` only lists leftovers.
-- `job-sim run` deletes only the simulator that it created in the same run.
-  It reads `PROTECTED_SIMS` again first, and deletes only when every process
-  group of the job is proven gone.
+dev-cleanup. With `-h` or `--help`, every command prints its usage and
+changes nothing; a usage error exits 64.
 
 ## Settings
 
@@ -166,7 +159,12 @@ Settings come from environment variables, or from
 `~/.config/satellites/config` (see [config.example](../scripts/config.example)).
 An environment variable wins, except for `PROTECTED_SIMS`: both lists count.
 `PROTECTED_SIMS` takes whole UDIDs, with commas or spaces between them, on one
-line. A path may start with `~/`; a relative path stops the script (exit 64).
+line ([its limits](02-disposable-simulators.md#how-it-works)). A line that is
+not `KEY=value`, a key that is not a setting, and a relative folder or file
+setting each stop the scripts (exit 64), so a typo never switches a rule
+off. A folder or file setting may start with `~/`. Each command's `--help`
+describes the settings that it reads. Sizes in GB are binary everywhere
+(1 GB is 1,073,741,824 bytes).
 
 The defaults of the limits follow the Mac: RAM, cores and disk size. See
 [Sizing the Mac](13-sizing-the-mac.md) for the rules.

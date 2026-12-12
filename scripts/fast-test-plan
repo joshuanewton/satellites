@@ -10,8 +10,18 @@ A test class counts as hosted UI when any of these hold:
   - it inherits (directly or not) from a class in "hostedBases", or from a
     class or helper that counts as hosted;
   - its body (or an extension of it) names a marker ("markers", default
-    UIWindow and UIHostingController) or a window helper: a file-level
-    function or type that names a marker or another window helper.
+    UIWindow and UIHostingController) or refers to a window helper: a
+    file-level function, type or variable (let, var), or a member of an
+    extension, that names a marker or refers to another window helper.
+    A name refers to a helper where Swift would read it as that helper: it
+    stands alone or after `self.`. It does not where it is a member of
+    another value (`url.host`), an argument label or a name with a type
+    after it (`host:`), or where the class declares that name itself (a
+    local, a parameter, a method), or a base class of it in this target
+    does. For a helper in an extension of another type than a test case, a
+    member of any value (`view.pinned()`) counts too. In doubt the class
+    stays in the fast plan: a hosted test that runs there costs time, a
+    logic test that is skipped is not run at all.
 
 It reads Swift as text, so it refuses rather than guesses:
   - braces that do not balance (after comments and strings are removed);
@@ -37,6 +47,10 @@ Usage:
   fast-test-plan --list       print each class, its group and why
   options: --root DIR (default: the current folder), --config FILE
            (default: <root>/fast-test-plan.json)
+
+Exit codes: 0 done, or up to date; 1 --check found the fast plan out of date;
+2 refused (one of the reasons above, or a config file that cannot be used):
+nothing was written; 64 bad options.
 
 Config file (JSON; paths relative to the root):
   {
@@ -64,17 +78,24 @@ import sys
 import uuid
 from pathlib import Path
 
-# An attribute may hold one level of nested parentheses: @Suite(.tags(.fast)).
-MODIFIER = (r"(?:@\w+(?:\((?:[^()]|\([^()]*\))*\))?|public|internal|private|fileprivate|package|final|open|"
-            r"nonisolated|indirect|required|override|dynamic)")
-DECL = re.compile(
-    r"^(?:" + MODIFIER + r"\s+)*"
-    r"(class|struct|enum|extension|func|actor|protocol)\s+([A-Za-z_][A-Za-z0-9_]*)"
+IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+# The words that may stand before the keyword of a declaration, besides attributes (@Name).
+MODIFIERS = frozenset("""public internal private fileprivate package open final static nonisolated isolated
+    indirect required override dynamic lazy weak unowned distributed convenience mutating nonmutating prefix infix
+    postfix consuming borrowing""".split())
+WORD = re.compile(r"@?" + IDENT + r"(?:\." + IDENT + r")*")
+# A declaration: its keyword, and the start of what must follow it (a name, a pattern, an operator).
+KEYWORD = re.compile(r"(?:(class|struct|enum|extension|actor|protocol|typealias)\s+(?=[A-Za-z_`])"
+                     r"|(let|var)\s+(?=[A-Za-z_`(])|(func)(?![A-Za-z0-9_])\s*(?=\S)|(import)\s)")
+HEADER = re.compile(
+    r"(class|struct|enum|extension|func|actor|protocol)\s+(" + IDENT + r")"
     r"(?:\s*<[^{]*?>)?"
     r"(?:\s*:\s*([^{]*))?"
 )
+VALUE = re.compile(r"(?:let|var|typealias)\s+(" + IDENT + r")")
 XCTEST_SUBCLASS = re.compile(r"\bclass\s+([A-Za-z_][A-Za-z0-9_]*)[^{;]*:[^{;]*\bXCTestCase\b")
 MEMBER = re.compile(r"\b(?:func|var|let)\s+([A-Za-z_][A-Za-z0-9_]*)")
+SUITE_KINDS = ("class", "struct", "enum", "actor", "func")  # what `import Testing` can make a suite or a test
 MARK = " (fast-test-plan)"
 
 
@@ -161,33 +182,72 @@ def strip_comments_and_strings(text: str) -> str:
     return "".join(out)
 
 
+def declaration_at(clean: str, i: int):
+    """(kind, position of its keyword) when a declaration starts at i: attributes and modifiers,
+    then a keyword with a name (or a pattern, or an operator) after it. Else None."""
+    n = len(clean)
+    while True:
+        while i < n and clean[i].isspace():
+            i += 1
+        key = KEYWORD.match(clean, i)
+        if key:
+            return key.group(key.lastindex), i
+        word = WORD.match(clean, i)
+        if not word or not (word.group(0).startswith("@") or word.group(0) in MODIFIERS):
+            return None
+        i = word.end()
+        if i < n and clean[i] == "(":  # @available(iOS 17, *), private(set), nonisolated(unsafe): to its ")"
+            depth = 0
+            while i < n:
+                depth += {"(": 1, ")": -1}.get(clean[i], 0)
+                i += 1
+                if depth == 0:
+                    break
+
+
 def top_level_blocks(text: str, path: str):
-    """[(kind, name, inherits, header_and_body)] for each top-level declaration."""
+    """[(kind, name, inherits, text)] for each top-level declaration: a type, an extension, a
+    function, a type alias or a variable (let, var). The text of each one runs from its first
+    attribute or modifier to the next top-level declaration, so no line of one declaration is
+    read as part of its neighbour."""
     clean = strip_comments_and_strings(text)
     if clean.count("{") != clean.count("}"):
         raise RuleError(f"{path}: braces do not balance after removing comments and strings")
-    blocks, i, n, prev_end = [], 0, len(clean), 0
+    # A declaration starts where a statement starts outside every block: at the start of a line,
+    # after ";", or after the "}" that closes a top-level block.
+    starts, depth, fresh, i, n = [], 0, True, 0, len(clean)
     while i < n:
         c = clean[i]
+        if depth == 0 and fresh and not c.isspace():
+            fresh = False
+            found = declaration_at(clean, i)
+            if found:
+                starts.append((i, found[0], found[1]))
+                i = found[1] + len(found[0])
+                continue
         if c == "{":
-            lines = [l.strip() for l in clean[prev_end:i].splitlines() if l.strip()]
-            decl = next((m for k in range(len(lines)) if (m := DECL.match(" ".join(lines[k:])))), None)
-            d, j = 0, i
-            while j < n:
-                d += {"{": 1, "}": -1}.get(clean[j], 0)
-                if d == 0:
-                    break
-                j += 1
-            if j >= n:
-                raise RuleError(f"{path}: a top-level block never closes")
-            if decl:
-                inherits = [p.strip().split("<")[0].strip() for p in (decl.group(3) or "").split(" where")[0].split(",")]
-                blocks.append((decl.group(1), decl.group(2), [p for p in inherits if p], clean[prev_end: j + 1]))
-            i = prev_end = j + 1
-            continue
-        if c == ";":
-            prev_end = i + 1
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth < 0:
+                raise RuleError(f"{path}: a closing brace has no opening brace")
+            fresh = depth == 0
+        elif depth == 0 and c in "\n;":
+            fresh = True
         i += 1
+    blocks = []
+    for k, (start, kind, at) in enumerate(starts):
+        end = starts[k + 1][0] if k + 1 < len(starts) else n
+        body = clean[start:end]
+        if kind in ("let", "var", "typealias"):
+            m = VALUE.match(clean, at)
+            if m:  # not a pattern such as `let (a, b) = ...`
+                blocks.append((kind, m.group(1), [], body))
+        elif kind != "import" and "{" in clean[at:end]:
+            m = HEADER.match(" ".join(clean[at:end].split("{", 1)[0].split()))
+            if m:  # not an operator function
+                inherits = [p.strip().split("<")[0].strip() for p in (m.group(3) or "").split(" where")[0].split(",")]
+                blocks.append((m.group(1), m.group(2), [p for p in inherits if p], body))
     return blocks
 
 
@@ -203,6 +263,42 @@ def extension_members(block: str):
     starts = [(m.start(), m.group(1)) for m in MEMBER.finditer(inner) if depth_at[m.start()] == 0]
     return [(name, inner[pos: starts[k + 1][0] if k + 1 < len(starts) else len(inner)])
             for k, (pos, name) in enumerate(starts)]
+
+
+def refers_to(text: str, name: str):
+    """(alone, member): whether `name` stands in `text` alone or after `self.`, and whether it
+    stands as a member of another value (`x.name`). A declaration of the name (`let name`,
+    `func name`), an argument label and a name with a type after it (`name:`) are neither."""
+    alone = member = False
+    for m in re.finditer(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])", text):
+        before = text[max(0, m.start() - 48):m.start()]
+        if re.match(r"\s*:", text[m.end():m.end() + 48]):
+            continue
+        if re.search(r"(?<![A-Za-z0-9_.])(?:let|var|func|case|for|class|struct|enum|actor|protocol|typealias)\s+$",
+                     before):
+            continue
+        if not re.search(r"\.\s*$", before) or re.search(r"(?<![A-Za-z0-9_.])self\s*[?!]?\s*\.\s*$", before):
+            alone = True
+        else:
+            member = True
+    return alone, member
+
+
+def declares(text: str, name: str) -> bool:
+    """True when `text` declares `name` itself: a constant, a variable or a pattern (let, var), a
+    loop variable, a parameter of a function or of a closure, a method, or a type. In such a text
+    the name can mean that declaration, and not a helper of the same name."""
+    n = re.escape(name)
+    word = r"(?<![A-Za-z0-9_.])" + n + r"(?![A-Za-z0-9_])"
+    capture = r"\{\s*(?:\[[^\]\n]*\]\s*)?"  # the start of a closure, with its capture list
+    return any(re.search(p, text) for p in (
+        r"\b(?:func|class|struct|enum|actor|protocol|typealias)\s+" + n + r"(?![A-Za-z0-9_])",
+        r"\b(?:let|var)\b[^=:\n{]*?" + word,
+        r"\bfor\b[^\n{]*?" + word + r"[^\n{]*?\bin\b",
+        r"\b(?:func|init|subscript)\b[^{]*?[(,]\s*(?:" + IDENT + r"\s+)?" + n + r"\s*:",
+        capture + r"(?:" + IDENT + r"\s*,\s*)*" + n + r"(?:\s*,\s*" + IDENT + r")*\s+in\b",
+        capture + r"\([^()\n]*?" + word + r"[^()\n]*\)\s*(?:async\s+)?(?:throws\s+)?(?:->[^{}\n]*?)?\s+in\b",
+    ))
 
 
 def classify(root: Path, cfg: dict):
@@ -226,7 +322,7 @@ def classify(root: Path, cfg: dict):
         for m in XCTEST_SUBCLASS.finditer(clean):
             declared_xctest.setdefault(m.group(1), rel)
         for kind, name, inherits, body in top_level_blocks(text, rel):
-            if swift_testing and kind != "extension" and re.search(r"@(Test|Suite)\b", body) and \
+            if swift_testing and kind in SUITE_KINDS and re.search(r"@(Test|Suite)\b", body) and \
                     "XCTestCase" not in inherits:
                 suites[name] = suites.get(name, "") + body
                 file_of.setdefault(name, rel)
@@ -249,6 +345,14 @@ def classify(root: Path, cfg: dict):
     def full_text(name: str) -> str:
         return classes[name]["body"] + "".join(extensions.get(name, []))
 
+    def scope_text(name: str, seen=()) -> str:
+        """The text of a class and of its base classes in this target: a name that one of them
+        declares is their own."""
+        info = classes.get(name)
+        if not info or name in seen:
+            return ""
+        return full_text(name) + "".join(scope_text(p, seen + (name,)) for p in info["inherits"])
+
     unread = sorted(n for n in declared_xctest if n not in classes and n not in suites)
     if unread:
         raise RuleError("could not read these XCTestCase classes (an unusual declaration?): "
@@ -263,29 +367,46 @@ def classify(root: Path, cfg: dict):
         raise RuleError("test classes with an unknown base class: " + "; ".join(sorted(unknown))
                         + ". Add the base to externalTestBases (logic) or hostedBases (hosted UI).")
 
-    # Window helpers: non-test declarations that name a marker or another helper (to a fixed point).
-    # Members of extensions of other types (for example `extension XCTestCase { func host(...) }`)
-    # count one by one.
+    # Window helpers: non-test declarations that name a marker or refer to another helper (to a
+    # fixed point). Members of extensions (for example `extension XCTestCase { func host(...) }`)
+    # count one by one. on_values: the helpers that are members of an extension of another type
+    # than a test case; those are used as a member of a value (`view.pinned()`).
     candidates = other + [(n, full_text(n)) for n in classes if not is_test_case(n)]
+    on_values: set[str] = set()
     for ext_name, bodies in extensions.items():
         if ext_name in classes and is_test_case(ext_name) and ext_name not in hosted_bases | external:
             continue  # part of a test class: read with that class
         for body in bodies:
-            candidates += extension_members(body)
+            members = extension_members(body)
+            candidates += members
+            if not is_test_case(ext_name):
+                on_values.update(name for name, _ in members)
     helpers: set[str] = set()
+
+    def helper_in(text: str, scope: str, self_name: str):
+        """The first window helper that `text` refers to, or None. scope: the text whose own
+        declaration of the same name hides the helper."""
+        for h in sorted(helpers):
+            if h == self_name:
+                continue
+            alone, member = refers_to(text, h)
+            if (alone and not declares(scope, h)) or (member and h in on_values):
+                return h
+        return None
+
     changed = True
     while changed:
         changed = False
         for name, body in candidates:
-            if name not in helpers and (markers.search(body) or any(re.search(rf"\b{re.escape(h)}\b", body) for h in helpers)):
+            if name not in helpers and (markers.search(body) or helper_in(body, body, name)):
                 helpers.add(name)
                 changed = True
 
-    def uses_window(text: str, self_name: str):
+    def uses_window(text: str, self_name: str, scope: str):
         m = markers.search(text)
         if m:
             return f"uses {m.group(1)}"
-        hit = next((h for h in sorted(helpers) if h != self_name and re.search(rf"\b{re.escape(h)}\b", text)), None)
+        hit = helper_in(text, scope, self_name)
         return f"uses window helper {hit}" if hit else None
 
     def reason(name: str, seen=()):
@@ -300,7 +421,7 @@ def classify(root: Path, cfg: dict):
                 r = reason(parent, seen + (name,))
                 if r:
                     return f"inherits {parent} ({r})"
-        return uses_window(full_text(name), name)
+        return uses_window(full_text(name), name, scope_text(name))
 
     groups: dict[str, tuple[str, str]] = {}
     for name in classes:
@@ -312,7 +433,8 @@ def classify(root: Path, cfg: dict):
         r = reason(name)
         groups[name] = ("ui", r) if r else ("fast", "logic")
     for name, body in suites.items():
-        r = uses_window(body + "".join(extensions.get(name, [])), name)
+        whole = body + "".join(extensions.get(name, []))
+        r = uses_window(whole, name, whole)
         if r and name not in cfg["alwaysFast"]:
             raise RuleError(f"Swift Testing suite {name} ({file_of[name]}) {r}. The generator cannot skip Swift "
                             "Testing suites yet: move window tests to XCTest, or list the suite in alwaysFast.")
@@ -385,8 +507,14 @@ def render(plan: dict) -> str:
     return json.dumps(plan, indent=2, sort_keys=True, separators=(",", " : ")) + "\n"
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):  # a usage error is exit 64, as in every Satellites script
+        self.print_usage(sys.stderr)
+        self.exit(64, f"fast-test-plan: {message} (see: fast-test-plan --help)\n")
+
+
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = Parser(prog="fast-test-plan", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--root", type=Path, default=Path.cwd())

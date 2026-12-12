@@ -1,0 +1,25 @@
+#!/bin/bash
+# Test stub for sysctl: answers `sysctl -n NAME...` from $STUB_STATE/sysctl, a file
+# with one "name=value" line per reading (the helper `readings` in tests/run.sh
+# writes it). A name that the file does not list goes to the real sysctl. A name
+# with an empty value cannot be read: the stub prints nothing for it and fails,
+# as sysctl does for a name that it does not know.
+[ "${1:-}" != -n ] || shift
+file=$STUB_STATE/sysctl
+[ -f "$file" ] || file=/dev/null
+rc=0
+for name in "$@"; do
+  listed=0 value=""
+  while IFS='=' read -r k v; do
+    if [ "$k" = "$name" ]; then listed=1 value=$v; fi
+  done <"$file"
+  if [ "$listed" -eq 0 ]; then
+    /usr/sbin/sysctl -n "$name" || rc=1
+  elif [ -n "$value" ]; then
+    echo "$value"
+  else
+    echo "sysctl: unknown oid '$name'" >&2
+    rc=1
+  fi
+done
+exit "$rc"

@@ -9,22 +9,23 @@ checkout, their edits mix.
 
 ## What to do
 
-- **Every agent job runs in the background.** A small launcher starts the job
-  detached (`nohup ... &`) and returns in under a second. The chat keeps
-  working. To wait for a job, the orchestrator uses a background wait, or just
-  checks the job's status later.
-- **Every edit job gets its own git worktree**, made from the current commit,
-  with a unique name. Uncommitted work is copied in as a local base commit, so
-  the job's diff shows only the job's own edits.
-- **Every job gets a job folder**: the prompt, the output, a `status.json`
-  (state, start, end, exit code), and `diff.patch` for edit jobs.
-- **Jobs never commit, push or touch shared branches.** A person (or the
-  orchestrator) reviews `diff.patch`, applies it and commits.
-- **Jobs run under `caffeinate -ims`**, so the Mac does not sleep, and under a
-  time limit. A heavy job takes its slot first, then keeps the Mac awake.
-- **A job's worktree is saved before it is removed.** The cleanup commits the
-  final content to a private ref first. Ignored files are not in such a commit:
-  jobs keep nothing important in ignored files.
+- **Run every agent job in the background.** A small launcher starts the job
+  detached (`nohup ... &`) and returns as soon as it has started, so the chat
+  keeps working. The orchestrator reads the job's output file later.
+- **Give every job its own git worktree**, made from the current commit, with
+  a unique name. The worktree holds that commit and not your uncommitted
+  changes, so commit first what the job should see.
+- **Give every job a folder** for its prompt and its output.
+- **Let no job commit, push or touch shared branches.** A person (or the
+  orchestrator) reviews the diff in the job's worktree, applies it and
+  commits.
+- **Run jobs under `caffeinate -ims`**, so that the Mac does not sleep, and
+  under a time limit. A heavy job takes its slot first and only then keeps
+  the Mac awake.
+- **Save a job's worktree before you remove it.** Commit its final content to
+  a private ref first. Ignored files are not in such a commit, so jobs should
+  keep nothing important in them (see
+  [Storage cleanup](07-storage-cleanup.md#worktrees-report-never-delete)).
 
 ### Deny rules for agent shells
 
@@ -58,19 +59,17 @@ its own disposable simulator (see
 
 ## Example numbers
 
-Examples from one setup with many agents. Your numbers will differ.
+These examples come from one setup with many agents
+([how to read them](../README.md#example-numbers)).
 
 - A foreground agent run once froze the chat for 10 minutes.
 - In one week, heavy jobs waited 103 hours in the queue against 133 hours of
   work (median wait 74 minutes). Reviews were about 60% of the heavy jobs.
-- One feature took 9 review rounds and 9 fix jobs in about 33 hours. Each round
-  found one more small gap. The lesson: after 3 review rounds, stop and look
-  at the design again from the start.
 - Fix jobs took 1.5-3 hours, of which the tests took about 20 minutes. Each
   started a new agent session and read the code again.
 - A dead job's leftovers kept running: one `xctest` ran at 360% CPU fifteen
-  minutes after its job died. `capped-run` and `job-sim` now stop a job's whole
-  process group when it ends.
+  minutes after its job died. `capped-run` and `job-sim` prevent this by
+  stopping a job's process groups when it ends.
 
 ## How to set it up
 
@@ -97,34 +96,34 @@ Replace `your-agent-cli` and its options with the real command of your agent
 CLI (Claude Code, Codex or another). A heavy job gets a slot first, then its own
 simulator in `$SIM_UDID`, then `caffeinate` and the limits.
 
-`job-sim` and the `capped-run` inside it form one job (they pass a job id
-down). At the end of the job, at a limit, or on TERM, the outer wrapper stops
-every process group of the job, the inner one's too: TERM, then KILL after its
-grace. The inner wrapper gets a shorter grace, so it ends its own work first.
-Only then is the simulator deleted. If the launcher itself is killed with
-`kill -9`, the job and its simulator stay: `satellites status` shows them, and
-`satellites job-sim reap` lists them with the command that deletes each
-simulator by hand (it deletes nothing itself).
+`job-sim` and the `capped-run` inside it form one job, because they pass a
+job id down. At the end of the job, at a limit, or on TERM, the outer wrapper
+stops every process group of the job, the inner one's too, with TERM and then
+KILL after its grace. The inner wrapper gets a shorter grace, so it ends its
+own work first, and only then is the simulator deleted. If job-sim itself is
+killed with `kill -9`, the job and its simulator stay: `satellites status`
+shows them, and `satellites job-sim reap` lists them with the command that
+deletes each simulator by hand.
 
 **The limits cover the job's registered process groups, not every process
 that the agent starts.** In the launcher above, `capped-run` limits the agent
-CLI's own group. Some agent CLIs start each tool shell in a new process group;
-a build that such a shell starts is then outside the job: not counted, not
-stopped. Have the agent run its builds and tests through `satellites
-capped-run` or `satellites test-change` (the brief below says so), so that
-they join the job. No limit covers the apps inside a simulator.
+CLI's own group. Some agent CLIs start each tool shell in a new process
+group, and a build that such a shell starts is then outside the job: it is
+neither counted nor stopped. Have the agent run its builds and tests through
+`satellites capped-run` or `satellites test-change`, as the brief below says,
+so that they join the job ([what the limits cover](06-memory-guard.md)).
 
-The wrappers start the job in a new session, without a terminal. They fit
-jobs that run on their own, like these; not a program that waits for your
+The wrappers start the job in a new session, without a terminal. That suits
+jobs that run on their own, like these, and not a program that waits for your
 keyboard.
 
-Then:
+Three habits keep this manageable:
 
 - Keep 3-4 jobs per chat at most, so that you can review the diffs.
-- Start all reviewers of a round together. Fix every reproduced finding in one
-  fix job.
-- Clean up a finished job: save its worktree to a ref (and copy any ignored
-  file that it needs), then remove the worktree.
+- Start all reviewers of a round together, and fix every reproduced finding
+  in one fix job.
+- If a change still fails review after three rounds, stop and look at its
+  design again.
 
 ### A brief for iOS agent jobs
 

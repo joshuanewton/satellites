@@ -15,13 +15,16 @@ reporting instead:
 You get an answer in the advisory. A fix is released as a new version, with a
 line in [CHANGELOG.md](CHANGELOG.md) once it is public.
 
+The same form takes reports of a conduct problem
+([CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)): start the title with "Conduct".
+
 ## What counts
 
 Satellites runs with your user's rights. These count as security problems:
 
-- a script deletes, stops or changes something outside its documented scope
-  (for example a protected simulator, a folder that is not build output, a
-  process that no Satellites wrapper started);
+- a script that deletes, stops or changes something outside its documented
+  scope (a protected simulator, a folder that is not build output, a process
+  that no Satellites wrapper started);
 - a dry run or observe mode that changes something;
 - a setting or file that lets another local user or a repository's content run
   commands through Satellites;

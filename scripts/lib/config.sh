@@ -6,15 +6,28 @@
 # as data, never run. One KEY=value per line. Spaces around "=", quotes, a
 # trailing " # comment", "export " and Windows line ends are all accepted. An
 # unquoted value that is only a "# comment" is empty. A leading "~/" in a value
-# is your home folder. A line that is not KEY=value (for example the rest of a
-# list pasted over several lines), a quote that is not closed, text after the
-# closing quote of PROTECTED_SIMS (PROTECTED_SIMS="A","B" would lose B), or a
-# file that cannot be read (also one in a folder that cannot be searched) stops
-# the script (exit 64). satlib.py reads it the same way.
+# is your home folder. These stop the script (exit 64): a line that is not
+# KEY=value (for example the rest of a list pasted over several lines), a key
+# that is not a setting (SAT_KEYS below; a typo or small letters would switch
+# a rule off without a word), a quote that is not closed, text after a closing
+# quote (PROTECTED_SIMS="A","B" would lose B), and a file that cannot be read
+# (also one in a folder that cannot be searched). satlib.py reads it the same way.
 # The environment wins over the file, except for PROTECTED_SIMS: the lists from
 # both places are joined, so an empty variable never switches protection off.
 
 SAT_LIB=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)
+
+# Every setting that may stand in the config file. satlib.py holds the same list (KEYS).
+SAT_KEYS="PROTECTED_SIMS JOB_SIM_PREFIX JOB_SIM_RUNTIME JOB_SIM_DEVICE_TYPE JOB_SIM_TIMEOUT JOB_SIM_TIME_LIMIT \
+JOB_SIM_GRACE JOB_SIM_SLIM JOB_SIM_SLIM_EXCEPT JOB_SIM_SLIM_KEEP JOB_SIM_SLIM_TIMEOUT SIMSLIM_BIN BUILD_LOCK \
+BUILD_LOCK_SLOTS BUILD_LOCK_WAIT_MAX BUILD_LOCK_DIR TEST_WORKERS_MAX XCODEBUILD_REAL HEAVY_MIN HEAVY_MAX HEAVY_GAP \
+HEAVY_MEM_DIVISOR HEAVY_WAIT_MAX HEAVY_DIR DERIVED_DATA_ROOT CLEANUP_DERIVED_ROOTS CLEANUP_RESULT_ROOTS CLEANUP_REPOS \
+CLEANUP_DERIVED_IDLE_HOURS CLEANUP_SHARED_DERIVED_IDLE_HOURS CLEANUP_RESULTS_IDLE_DAYS CLEANUP_CLONE_IDLE_HOURS \
+CLEANUP_SIM_IDLE_DAYS CLEANUP_WORKTREE_IDLE_DAYS CLEANUP_BUDGET_SECS MEMGUARD_LIMIT_MB MEMGUARD_GROUP_MIN_MB \
+MEMGUARD_COMP_MB MEMGUARD_INTERVAL MEMGUARD_COOLDOWN MEMGUARD_PROTECT_NAMES MEMGUARD_ALERT_CMD MEMGUARD_OFF_FILE \
+MEMGUARD_LOG HEALTH_WAIT_LOAD HEALTH_STOP_LOAD HEALTH_LOW_FREE_GB HEALTH_STOP_FREE_GB LOAD_LOG_THRESHOLD LOAD_LOG_FILE \
+ACTIVE_WORK_PROCESSES ACTIVE_WORK_BLOCK_ON_BOOTED TEST_CHANGE_WORKSPACE TEST_CHANGE_PROJECT TEST_CHANGE_SCHEME \
+TEST_CHANGE_FAST_PLAN TEST_CHANGE_FULL_PLAN TEST_CHANGE_TARGET TEST_CHANGE_BUILD_TIMEOUT TEST_CHANGE_TEST_TIMEOUT"
 
 sat_tilde() { # value -> the value with a leading "~/" (or a lone "~") replaced by $HOME
   case $1 in
@@ -26,16 +39,36 @@ sat_tilde() { # value -> the value with a leading "~/" (or a lone "~") replaced 
 
 SAT_CONFIG=$(sat_tilde "${SATELLITES_CONFIG:-$HOME/.config/satellites/config}")
 SAT_STATE=$(sat_tilde "${SATELLITES_STATE_DIR:-$HOME/.cache/satellites}")
+# The readings (RAM, cores, load, compressed memory) come from sysctl. The tests name a stub here.
+SAT_SYSCTL=${SATELLITES_SYSCTL:-/usr/sbin/sysctl}
 SAT_UUID_RE='^[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}$'
 SAT_PROTECTED=""
+# The name that a script's messages start with. A script that runs under another
+# command name (satellites health, satellites undo) sets it after it sources this file.
+SAT_ME=${0##*/}
+
+# 0 when the options ask for help: -h or --help. What follows "--" belongs to a
+# command, not to the script. Every script asks this first, before it reads the
+# config or does any work:
+#   if sat_wants_help "$@"; then sat_help "$sat_here"; exit 0; fi
+sat_wants_help() {
+  local a
+  for a in "$@"; do
+    case $a in
+      -h | --help) return 0 ;;
+      --) return 1 ;;
+    esac
+  done
+  return 1
+}
 
 sat_bad() { # message -> stops the script: exit 64
-  echo "${0##*/}: $*. Nothing was done." >&2
+  echo "$SAT_ME: $*. Nothing was done." >&2
   exit 64
 }
 
 sat_load_config() {
-  local line key value rest file_protected="" n=0 d
+  local line key value rest file_protected="" n=0 d known
   case $SAT_CONFIG in /*) ;; *) sat_bad "SATELLITES_CONFIG must be an absolute path, not '$SAT_CONFIG'" ;; esac
   case $SAT_STATE in /*) ;; *) sat_bad "SATELLITES_STATE_DIR must be an absolute path, not '$SAT_STATE'" ;; esac
   if [ ! -e "$SAT_CONFIG" ] && [ ! -L "$SAT_CONFIG" ]; then
@@ -63,21 +96,24 @@ sat_load_config() {
     key=${line%%=*} value=${line#*=}
     key=${key%"${key##*[![:space:]]}"}
     value=${value#"${value%%[![:space:]]*}"}
-    case $key in '' | [0-9]* | *[!A-Z0-9_]*) continue ;; esac
+    case $key in
+      '' | *[!A-Z0-9_]*) known=0 ;;
+      *) case " $SAT_KEYS " in *" $key "*) known=1 ;; *) known=0 ;; esac ;;
+    esac
+    [ "$known" -eq 1 ] ||
+      sat_bad "line $n of $SAT_CONFIG: '$key' is not a Satellites setting (the settings are in scripts/config.example and in each script's --help; they are in capital letters)"
     case $value in
       \"*\"* | \'*\'*) ;;
       \"* | \'*) sat_bad "line $n of $SAT_CONFIG: a quote is not closed (keep each value on one line)" ;;
     esac
-    if [ "$key" = PROTECTED_SIMS ]; then
-      # A protection must never be dropped: PROTECTED_SIMS="A","B" stops, it never means only A.
-      case $value in \"*) rest=${value#\"*\"} ;; \'*) rest=${value#\'*\'} ;; *) rest="" ;; esac
-      # After the closing quote, only spaces and a " # comment" may follow.
-      case $rest in [![:space:]]*) rest=x ;; esac
-      case ${rest#"${rest%%[![:space:]]*}"} in
-        '' | '#'*) ;;
-        *) sat_bad "line $n of $SAT_CONFIG: PROTECTED_SIMS has text after its closing quote, which would be lost; put the whole list inside one pair of quotes, or use no quotes" ;;
-      esac
-    fi
+    # Nothing of a value may be dropped: PROTECTED_SIMS="A","B" stops, it never means only A.
+    case $value in \"*) rest=${value#\"*\"} ;; \'*) rest=${value#\'*\'} ;; *) rest="" ;; esac
+    # After the closing quote, only spaces and a " # comment" may follow.
+    case $rest in [![:space:]]*) rest=x ;; esac
+    case ${rest#"${rest%%[![:space:]]*}"} in
+      '' | '#'*) ;;
+      *) sat_bad "line $n of $SAT_CONFIG: $key has text after its closing quote, which would be lost; put the whole value inside one pair of quotes, or use no quotes" ;;
+    esac
     case $value in
       \"*) value=${value#\"} && value=${value%%\"*} ;;
       \'*) value=${value#\'} && value=${value%%\'*} ;;
@@ -103,7 +139,7 @@ sat_path() { # KEY default
   v=$(sat_tilde "$v")
   case $v in
     /*) printf '%s' "$v" ;;
-    *) echo "${0##*/}: $1 must be an absolute path (or start with ~/), not '$v'. Nothing was done." >&2; return 64 ;;
+    *) echo "$SAT_ME: $1 must be an absolute path (or start with ~/), not '$v'. Nothing was done." >&2; return 64 ;;
   esac
 }
 
@@ -114,7 +150,7 @@ sat_protected_sims() {
   local list item
   SAT_PROTECTED=""
   case ${PROTECTED_SIMS:-} in *$'\n'* | *$'\r'*)
-    echo "${0##*/}: PROTECTED_SIMS holds a line break; give the UDIDs on one line, separated by commas. Fix $SAT_CONFIG or the environment. Nothing was done." >&2
+    echo "$SAT_ME: PROTECTED_SIMS holds a line break; give the UDIDs on one line, separated by commas. Fix $SAT_CONFIG or the environment. Nothing was done." >&2
     return 1 ;;
   esac
   list=$(printf '%s' "${PROTECTED_SIMS:-}" | tr '[:lower:]' '[:upper:]' | tr ',\t' '  ')
@@ -122,7 +158,7 @@ sat_protected_sims() {
   for item in $list; do
     if ! [[ $item =~ $SAT_UUID_RE ]]; then
       set +f
-      echo "${0##*/}: PROTECTED_SIMS holds '$item', which is not one whole simulator UDID. Fix $SAT_CONFIG or the environment. Nothing was done." >&2
+      echo "$SAT_ME: PROTECTED_SIMS holds '$item', which is not one whole simulator UDID. Fix $SAT_CONFIG or the environment. Nothing was done." >&2
       return 1
     fi
     case " $SAT_PROTECTED " in *" $item "*) ;; *) SAT_PROTECTED="$SAT_PROTECTED $item" ;; esac
@@ -141,7 +177,7 @@ sat_is_protected() { # UDID (any case) -> 0 when protected
 sat_job_prefix() { # prints JOB_SIM_PREFIX after a check; returns 1 when it is unsafe
   local p=${JOB_SIM_PREFIX-job-sim-}
   if ! [[ $p =~ ^[A-Za-z0-9._-]{3,30}$ ]]; then
-    echo "${0##*/}: JOB_SIM_PREFIX '$p' must be 3-30 letters, digits, '.', '_' or '-'. Nothing was done." >&2
+    echo "$SAT_ME: JOB_SIM_PREFIX '$p' must be 3-30 letters, digits, '.', '_' or '-'. Nothing was done." >&2
     return 1
   fi
   printf '%s' "$p"
@@ -151,9 +187,44 @@ sat_isnum() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
 
 sat_ram_gb() { # whole GB of RAM, 0 when unknown
   local b
-  b=$(/usr/sbin/sysctl -n hw.memsize 2>/dev/null)
+  b=$("$SAT_SYSCTL" -n hw.memsize 2>/dev/null)
   sat_isnum "$b" || b=0
   echo $((b / 1073741824))
+}
+
+# The most parallel test runners for one test run: TEST_WORKERS_MAX (1 to 4),
+# or by RAM: 1 below 32 GB (each runner is a booted simulator clone), else 2.
+# (2 halved a 69-minute suite on a 64 GB Mac; more is untested, so set it
+# yourself.) The build lock and test-change use the same number. Prints it; a
+# bad value stops the script (exit 64): use it as
+#   WORKERS=$(sat_test_workers) || exit 64
+sat_test_workers() {
+  local w=${TEST_WORKERS_MAX:-}
+  if [ -z "$w" ]; then
+    w=2
+    [ "$(sat_ram_gb)" -ge 32 ] || w=1
+  fi
+  case $w in
+    1 | 2 | 3 | 4) printf '%s' "$w" ;;
+    *) sat_bad "TEST_WORKERS_MAX must be 1, 2, 3 or 4, not '$w'" ;;
+  esac
+}
+
+# 0 when a call of xcodebuild only asks for information, or does a job that is
+# not a build (-list, -version, -showBuildSettings, ...). Such a call needs no
+# build slot, and health-check does not count it as a build.
+sat_xcodebuild_asks() { # the arguments of xcodebuild
+  local a
+  for a in "$@"; do
+    case $a in
+      -list | -showsdks | -version | -showBuildSettings | -showdestinations | -showTestPlans | \
+        -help | -h | --help | -usage | -license | -checkFirstLaunchStatus | -runFirstLaunch | -find | -find-* | \
+        -importLocalizations | -exportArchive | -exportNotarizedApp | \
+        -downloadPlatform | -downloadAllPlatforms | -resolvePackageDependencies)
+        return 0 ;;
+    esac
+  done
+  return 1
 }
 
 # Locks an open file descriptor with flock(2), through Python's fcntl module
@@ -192,7 +263,9 @@ sat_flock_ok() { # 0 when locks work here (python3 with fcntl.flock)
 # registered group is waited for as a whole: when the command ends, the helper
 # waits (within the same time limit) until every other process of its group,
 # and of the groups registered inside it, has ended, and only then removes the
-# registration. So work that the command left running stays counted.
+# registration. So work that the command left running stays counted. A group
+# that cannot be registered does not run: exit 125 (before the start when the
+# folder of the records cannot be written; else the command is stopped at once).
 sat_timeout() { # [--job LABEL] secs command...
   local label=""
   if [ "${1:-}" = --job ]; then label=$2 && shift 2; fi
@@ -206,13 +279,26 @@ for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
 grace = satlib.inner_grace(10.0)
 job = satlib.job_id() if label else ""
 satlib.PRUNE_STALE = True  # a wrapper may remove records that are proven stale; a report never does
+no_record = "cannot record the process group of {} ({}), so no outer wrapper and no memory guard could count or stop it"
+if job:
+    try:
+        satlib.groups_ready()
+    except OSError as e:
+        print(no_record.format(cmd[0], e) + "; nothing ran", file=sys.stderr)
+        sys.exit(125)
 try:
     p = subprocess.Popen(cmd, start_new_session=True, pass_fds=satlib.lock_fds())
 except OSError as e:
     print(f"cannot run {cmd[0]}: {e}", file=sys.stderr)
     sys.exit(127)
 if job:
-    satlib.register_group(p.pid, label, job)
+    try:
+        satlib.register_group(p.pid, label, job)
+    except OSError as e:
+        print(no_record.format(cmd[0], e) + "; stopping it", file=sys.stderr)
+        satlib.end_groups([p.pid], grace, p)
+        p.wait()
+        sys.exit(125)
 
 def group_left():
     """True while the command, or (with --job) a process of its group or of a group registered inside it, runs."""
@@ -251,7 +337,7 @@ try:
                 print(f"time limit of {secs:g}s: stopped {what}", file=sys.stderr)
                 rc = 124
             break
-        time.sleep(delay)
+        time.sleep(max(0.0, min(delay, deadline - time.monotonic())))  # one look exactly at the time limit
         delay = min(delay * 2, 0.2)
 finally:
     if job:

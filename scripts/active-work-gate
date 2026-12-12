@@ -6,16 +6,19 @@
 # Exit codes (and the last output line):
 #   0  gate_status=CLEAR      no build or test process runs; protected simulators are present
 #   10 gate_status=BUSY       a build or test process runs (or a booted simulator, see below)
-#   20 gate_status=UNCERTAIN  a check failed, a protected simulator is missing, or
-#                             PROTECTED_SIMS holds a bad entry. Treat it like BUSY:
-#                             delete nothing.
+#   20 gate_status=UNCERTAIN  a check failed, a protected simulator is missing, or a
+#                             setting is bad (the config file does not load,
+#                             PROTECTED_SIMS holds a bad entry, or
+#                             ACTIVE_WORK_BLOCK_ON_BOOTED is not 0 or 1). Treat it
+#                             like BUSY: delete nothing.
+#   64 a usage error (the gate takes no options); nothing was checked
 #
 # Checks:
 #   - exact process names of your user in ACTIVE_WORK_PROCESSES (default:
 #     "xcodebuild xctest XCTestAgent"). Add "Xcode Simulator testmanagerd" for a
 #     stricter gate; on a Mac that runs agents all day such a gate rarely clears.
 #   - booted simulators: reported; they make the gate BUSY only with
-#     ACTIVE_WORK_BLOCK_ON_BOOTED=1.
+#     ACTIVE_WORK_BLOCK_ON_BOOTED=1 (0, the default, or 1; nothing else).
 #   - every UDID in PROTECTED_SIMS must be listed exactly once and be available.
 #     A protected simulator that disappeared is a reason to delete nothing.
 # simctl gets 120 seconds; a hung simctl makes the gate UNCERTAIN.
@@ -28,22 +31,38 @@ while [ -L "$sat_here" ]; do
 done
 # shellcheck source=scripts/lib/config.sh
 . "${sat_here%/*}/lib/config.sh" || { echo "gate_status=UNCERTAIN"; exit 20; }
+if sat_wants_help "$@"; then sat_help "$sat_here"; exit 0; fi
+[ $# -eq 0 ] || { echo "active-work-gate: unknown option $1 (the gate takes no options; see --help)" >&2; exit 64; }
+# A config file that does not load stops the other scripts with exit 64. The gate has three
+# answers only, and for this it is UNCERTAIN.
+trap 'echo "gate_error=bad_config"; echo "gate_status=UNCERTAIN"; exit 20' EXIT
 sat_load_config
+trap - EXIT
 if ! sat_protected_sims; then
   echo "gate_error=bad_protected_sims"
   echo "gate_status=UNCERTAIN"
   exit 20
 fi
+case ${ACTIVE_WORK_BLOCK_ON_BOOTED:-0} in
+  0 | 1) ;;
+  *)
+    echo "active-work-gate: ACTIVE_WORK_BLOCK_ON_BOOTED must be 0 or 1, not '$ACTIVE_WORK_BLOCK_ON_BOOTED'" >&2
+    echo "gate_error=bad_setting name=ACTIVE_WORK_BLOCK_ON_BOOTED"
+    echo "gate_status=UNCERTAIN"
+    exit 20 ;;
+esac
 
 busy=0 uncertain=0
+set -f # the names are names: never patterns for the files of the current folder
 for name in ${ACTIVE_WORK_PROCESSES:-xcodebuild xctest XCTestAgent}; do
-  pids=$(pgrep -x -U "$(id -u)" "$name")
+  pids=$(pgrep -x -U "$(id -u)" -- "$name") # "--": a name is never an option of pgrep
   case $? in
     0) busy=1; echo "active_process=$name pids=$(echo "$pids" | tr '\n' ' ')" ;;
     1) echo "process_clear=$name" ;;
     *) uncertain=1; echo "gate_error=pgrep_failed name=$name" ;;
   esac
 done
+set +f
 
 if ! list=$(sat_timeout 120 xcrun simctl list devices 2>&1); then
   uncertain=1

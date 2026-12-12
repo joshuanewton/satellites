@@ -2,16 +2,16 @@
 
 ## The problem
 
-A Mac that runs agents builds and tests the app all day. It often has no
-screen and no person in front of it. macOS expects both. Small defaults then
+A Mac that runs agents builds and tests the app all day, often with no screen
+and no person in front of it. macOS expects both, and small defaults then
 stop all work: a lock screen, a stack of simulator crash dialogs, a restart.
 
 ## What to do
 
 | Setting | Why |
 |---|---|
-| Screen saver never starts | A fresh macOS starts it after 20 minutes, with "require password" at once. Example: one headless Mac locked itself 25 minutes after each login. GUI automation and browser tools then saw only the wallpaper. |
-| Crash dialogs off | Simulator crashes stack up "quit unexpectedly" dialogs. Example: 29 of them in 45 minutes. |
+| Screen saver never starts | A fresh macOS starts it after 20 minutes, with "require password" at once. One headless Mac locked itself 25 minutes after each login. GUI automation and browser tools then saw only the wallpaper. |
+| Crash dialogs off | Simulator crashes stack up "quit unexpectedly" dialogs: 29 of them in 45 minutes, in one case. |
 | Ethernet, not Wi-Fi | A Wi-Fi drop cuts remote access to the Mac. |
 | Look at dialogs first | A pending password or permission dialog hung every simulator for two hours at low load. |
 | FileVault restart plan | After a restart, nothing of yours runs until someone unlocks the disk and logs in. |
@@ -19,7 +19,7 @@ stop all work: a lock screen, a stack of simulator crash dialogs, a restart.
 
 ## How to set it up
 
-Screen saver off (no password needed):
+Turn the screen saver off (no password needed):
 
 ```sh
 defaults -currentHost write com.apple.screensaver idleTime -int 0
@@ -27,7 +27,7 @@ defaults -currentHost write com.apple.screensaver idleTime -int 0
 
 Check it again after each macOS update or Mac move.
 
-Crash dialogs off. The crash reports still go to
+Turn crash dialogs off. The reports still go to
 `~/Library/Logs/DiagnosticReports`:
 
 ```sh
@@ -36,11 +36,11 @@ defaults write com.apple.CrashReporter UseUNC 1
 defaults -currentHost write com.apple.CrashReporter DialogType none
 ```
 
-In one example, `DialogType none` alone still let a simulator crash dialog
-through. The three lines together stopped them.
+`DialogType none` alone still let a simulator crash dialog through in one
+case. The three lines together stopped them.
 
-Sleep: `sudo pmset -a sleep 0 displaysleep 0` (as an administrator), and run
-jobs under `caffeinate -ims`.
+Stop the Mac sleeping with `sudo pmset -a sleep 0 displaysleep 0` (as an
+administrator), and run jobs under `caffeinate -ims`.
 
 After a restart with FileVault on:
 
@@ -55,11 +55,10 @@ After a restart with FileVault on:
   does that. While one dialog is open, macOS also holds back new permission
   checks, so other tools hang too.
 - **Give a permission to the one tool that needs it, never to a shell.**
-  Example: after a move to a new Mac, a LaunchAgent lost write access to iCloud
-  Drive. A shell with Full Disk Access would "fix" that, but then every command
-  that an agent runs in that shell gets Full Disk Access too. Grant the
-  permission to the specific program, and check each LaunchAgent's log after a
-  move.
+  After a move to a new Mac, a LaunchAgent lost write access to iCloud Drive.
+  A shell with Full Disk Access would "fix" that, but then every command that
+  an agent runs in that shell gets Full Disk Access too. Grant the permission
+  to the specific program, and check each LaunchAgent's log after a move.
 - **Do not read protected folders from an agent shell** (iCloud Drive, other
   apps' data). macOS shows a permission dialog for the agent's binary, and the
   command hangs until someone answers.

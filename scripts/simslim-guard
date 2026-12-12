@@ -25,7 +25,7 @@
 #   - a run as root.
 #
 # Settings (environment, or ~/.config/satellites/config):
-#   SIMSLIM_BIN       path of the simslim binary (default: simslim on PATH)
+#   SIMSLIM_BIN       path of the simslim binary, absolute or ~/ (default: simslim on PATH)
 #   PROTECTED_SIMS    UDIDs that are never touched, separated by commas or spaces
 #   JOB_SIM_PREFIX    name prefix of disposable simulators (default job-sim-)
 
@@ -36,6 +36,7 @@ while [ -L "$sat_here" ]; do
 done
 # shellcheck source=scripts/lib/config.sh
 . "${sat_here%/*}/lib/config.sh" || exit 70
+if sat_wants_help "$@"; then sat_help "$sat_here"; exit 0; fi
 sat_load_config
 
 refuse() { echo "simslim-guard: $*" >&2; exit 64; }
@@ -43,6 +44,8 @@ refuse() { echo "simslim-guard: $*" >&2; exit 64; }
 [ "$(id -u)" -ne 0 ] || refuse "never run simslim as root"
 sat_protected_sims || exit 64
 prefix=$(sat_job_prefix) || exit 64
+bin=""
+if [ -n "${SIMSLIM_BIN:-}" ]; then bin=$(sat_path SIMSLIM_BIN "") || exit 64; fi
 
 case ${1:-} in
   profiles | on | off | status | measure) ;;
@@ -80,6 +83,6 @@ else
   fi
 fi
 
-bin=${SIMSLIM_BIN:-$(command -v simslim)}
+[ -n "$bin" ] || bin=$(command -v simslim)
 [ -n "$bin" ] && [ -x "$bin" ] || { echo "simslim-guard: simslim not found. Install it with: brew install mobai-app/tap/simslim (or set SIMSLIM_BIN)" >&2; exit 127; }
 exec "$bin" "$@"

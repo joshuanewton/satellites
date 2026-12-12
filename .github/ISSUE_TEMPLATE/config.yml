@@ -3,6 +3,9 @@ contact_links:
   - name: Report a security problem privately
     url: https://github.com/joshuanewton/satellites/security/advisories/new
     about: Do not open a public issue for a security problem.
+  - name: Report a conduct problem privately
+    url: https://github.com/joshuanewton/satellites/security/advisories/new
+    about: The same private form. Start the title with "Conduct".
   - name: simslim problems
     url: https://github.com/MobAI-App/simslim/issues
     about: simslim is a separate project.
