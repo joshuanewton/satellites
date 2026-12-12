@@ -29,47 +29,34 @@ in parallel, and development stays smooth.
 
 ## What you get
 
-**Wrappers. Put one in front of a command. No setup needed.**
+**Tools.** The first seven work as soon as Satellites is installed. The last
+four are optional and start with `satellites setup`.
 
-- **Run many builds and test runs side by side.** Heavy jobs wait in a queue
-  until the Mac has free memory, so they do not all start at once.
-  `satellites heavy-slot -- <command>` ([page 03](docs/03-heavy-job-queue.md))
-- **Give every job its own simulator.** Jobs do not share simulator state, and
-  no simulator is left behind. `satellites job-sim run <name> -- <command>`
-  creates a simulator, passes its UDID in `$SIM_UDID`, and deletes it at the
-  end ([page 02](docs/02-disposable-simulators.md)).
-- **Fit more simulators in the same memory.** With `--slim`, the optional
-  tool [simslim](https://github.com/MobAI-App/simslim) switches off simulator
-  services that tests do not use ([page 01](docs/01-slim-simulators.md)).
-- **Stop a test run that goes wrong.** `satellites capped-run -- <command>`
-  ends the run at a time limit or a memory limit, before it can freeze the
-  Mac ([page 06](docs/06-memory-guard.md)).
-- **Check each change in less time.** `satellites test-change` runs one build,
-  a short test plan, and the slower test classes that you name. Run the full
-  suite once, on the final commit ([page 05](docs/05-fast-test-plan.md)).
+| | What you get | How |
+|---|---|---|
+| 🚦 | **Run many builds and test runs side by side.** Heavy jobs wait until the Mac has free memory, so they do not all start at once. | `satellites heavy-slot -- <command>` ([03](docs/03-heavy-job-queue.md)) |
+| 📱 | **Give every job its own simulator.** Jobs do not share simulator state, and no simulator is left behind. | `satellites job-sim run <name> -- <command>` ([02](docs/02-disposable-simulators.md)) |
+| 🪶 | **Fit more simulators in the same memory.** The optional tool [simslim](https://github.com/MobAI-App/simslim) switches off simulator services that tests do not use. | `satellites job-sim run <name> --slim -- <command>` ([01](docs/01-slim-simulators.md)) |
+| ⏱️ | **Stop a test run that goes wrong.** The run ends at a time limit or a memory limit, before it can freeze the Mac. | `satellites capped-run -- <command>` ([06](docs/06-memory-guard.md)) |
+| ⚡ | **Check each change in less time.** One build, a short test plan, and the slower test classes that you name. Run the full suite once, on the final commit. | `satellites test-change` ([05](docs/05-fast-test-plan.md)) |
+| 🩺 | **Know if the Mac is ready for heavy work.** Load, memory and disk, then one verdict: `OK`, `WAIT`, `STOP`, `UNKNOWN` or `LOW-DISK`. | `satellites health` ([09](docs/09-health-check-and-logging.md)) |
+| 🧹 | **See what fills the disk.** A list of old build output, test results and leftover job simulators, with sizes. It deletes nothing. You remove one item at a time, and a folder goes to the Trash. | `satellites cleanup` ([07](docs/07-storage-cleanup.md)) |
+| 🛡️ | **A memory guard.** Watches memory and stops a runaway job that a Satellites wrapper started. It only logs until you switch it on. | `memguard` ([06](docs/06-memory-guard.md)) |
+| 🔒 | **Limits for every `xcodebuild`.** Builds take turns, and parallel test workers are capped. | `satellites setup --build-lock` ([04](docs/04-build-lock.md)) |
+| 📈 | **A record of busy periods.** Writes what was running when load or memory was high. | `load-logger` ([09](docs/09-health-check-and-logging.md)) |
+| 💾 | **Build output kept out of backups.** Excludes build folders from Time Machine. | `satellites setup --time-machine` ([08](docs/08-spotlight-and-time-machine.md)) |
 
-**Reports. Read-only.**
+**Guides.** Settings and methods for the Mac around the tools. These are
+pages to follow; Satellites does not change these settings for you.
 
-- **Know if the Mac is ready for heavy work.** `satellites health` prints
-  load, memory and disk, then one verdict: `OK`, `WAIT`, `STOP`, `UNKNOWN` or
-  `LOW-DISK` ([page 09](docs/09-health-check-and-logging.md)).
-- **See what fills the disk.** `satellites cleanup` lists old build output,
-  test results and leftover job simulators, with sizes. It deletes nothing.
-  You, or an agent, remove one item at a time, and a folder goes to the Trash
-  ([page 07](docs/07-storage-cleanup.md)).
-
-**Background parts. Only if you run `satellites setup`.**
-
-- **A memory guard.** `memguard` watches memory and stops a runaway job that
-  a Satellites wrapper started. It only logs until you switch it on.
-- **Limits for every `xcodebuild`.** `satellites setup --build-lock` makes
-  builds take turns and caps parallel test workers
-  ([page 04](docs/04-build-lock.md)).
-- **A record of busy periods.** `load-logger` writes what was running when
-  load or memory was high.
-- **Build output kept out of backups.** `satellites setup --time-machine`
-  excludes build folders from Time Machine
-  ([page 08](docs/08-spotlight-and-time-machine.md)).
+| | What you get | Page |
+|---|---|---|
+| 🔍 | **Less background work during builds.** Keep Spotlight indexing and cloud sync away from build output and agent checkouts. | [08](docs/08-spotlight-and-time-machine.md) |
+| 📁 | **Faster repeat builds and less disk use.** One reused build folder for each checkout, not a new one for each run. | [04](docs/04-build-lock.md) |
+| 🖥️ | **A Mac that runs with no one at the screen.** Sleep, crash dialogs, the screen saver and restarts on a headless Mac. | [12](docs/12-headless-mac.md) |
+| 🤖 | **Agents that work in the background.** How to start agent jobs detached, each in its own worktree, with rules for what they may run. Includes a brief to give your agents. | [11](docs/11-background-agents.md) |
+| 🔬 | **Performance numbers from the command line.** How an agent profiles a slow screen with Instruments (`xctrace`) and reports before and after. | [10](docs/10-instruments-cli.md) |
+| 📐 | **Settings that fit your Mac.** Starting values by memory size. | [13](docs/13-sizing-the-mac.md) |
 
 Every limit follows the Mac's memory, from an 8 GB laptop to a large desktop,
 and you can change each one in the config
