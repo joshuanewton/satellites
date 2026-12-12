@@ -29,47 +29,37 @@ in parallel, and development stays smooth.
 
 ## What you get
 
-**Wrappers. Put one in front of a command. No setup needed.**
+**Tools.** The first eight work as soon as Satellites is installed. The last
+four are optional and start with `satellites setup`.
 
-- **Run many builds and test runs side by side.** Heavy jobs wait in a queue
-  until the Mac has free memory, so they do not all start at once.
-  `satellites heavy-slot -- <command>` ([page 03](docs/03-heavy-job-queue.md))
-- **Give every job its own simulator.** Jobs do not share simulator state, and
-  no simulator is left behind. `satellites job-sim run <name> -- <command>`
-  creates a simulator, passes its UDID in `$SIM_UDID`, and deletes it at the
-  end ([page 02](docs/02-disposable-simulators.md)).
-- **Fit more simulators in the same memory.** With `--slim`, the optional
-  tool [simslim](https://github.com/MobAI-App/simslim) switches off simulator
-  services that tests do not use ([page 01](docs/01-slim-simulators.md)).
-- **Stop a test run that goes wrong.** `satellites capped-run -- <command>`
-  ends the run at a time limit or a memory limit, before it can freeze the
-  Mac ([page 06](docs/06-memory-guard.md)).
-- **Check each change in less time.** `satellites test-change` runs one build,
-  a short test plan, and the slower test classes that you name. Run the full
-  suite once, on the final commit ([page 05](docs/05-fast-test-plan.md)).
+| | What you get | How it works |
+|---|---|---|
+| 🚦 | **Fewer freezes when many builds start at once** | `satellites heavy-slot -- <command>` puts builds and test runs in a queue. A job starts only when the Mac has free memory. ([03](docs/03-heavy-job-queue.md)) |
+| 📱 | **Tests that do not disturb each other** | `satellites job-sim run <name> -- <command>` makes a new simulator for the job and deletes it after. No shared state, and no leftover simulators. ([02](docs/02-disposable-simulators.md)) |
+| 🪶 | **More simulators in the same memory** | With `--slim`, the optional tool [simslim](https://github.com/MobAI-App/simslim) turns off the simulator services that tests do not need. ([01](docs/01-slim-simulators.md)) |
+| ⏱️ | **Stuck test runs end by themselves** | `satellites capped-run -- <command>` ends a run that takes too long or uses too much memory. ([06](docs/06-memory-guard.md)) |
+| ⚡ | **Faster checks for each change** | `satellites test-change` builds once and runs a short test plan, plus the slower test classes that you name. Run the full suite once, at the end. ([05](docs/05-fast-test-plan.md)) |
+| 🩺 | **Know if the Mac can take more work** | `satellites health` shows load, memory and disk, then one answer: `OK`, `WAIT`, `STOP`, `UNKNOWN` or `LOW-DISK`. ([09](docs/09-health-check-and-logging.md)) |
+| 🧹 | **More free disk space** | `satellites cleanup` lists old build output, test results and leftover simulators, with sizes. It deletes nothing by itself. A folder you remove goes to the Trash. ([07](docs/07-storage-cleanup.md)) |
+| ✅ | **Cleanup that does not break a running build** | `satellites active-work-gate` says if a build or test is running at this moment. ([07](docs/07-storage-cleanup.md)) |
+| 🛡️ | **A Mac that stays up when memory runs low** | `memguard` watches memory and stops a runaway job that Satellites started. It only writes a log until you switch it on. ([06](docs/06-memory-guard.md)) |
+| 🔒 | **Builds that do not fight for the CPU** | `satellites setup --build-lock` makes every `xcodebuild` take turns and caps parallel test workers. ([04](docs/04-build-lock.md)) |
+| 📈 | **Find out what slowed the Mac down** | `load-logger` records what was running when load or memory was high. ([09](docs/09-health-check-and-logging.md)) |
+| 💾 | **Smaller backups** | `satellites setup --time-machine` leaves build output out of Time Machine. ([08](docs/08-spotlight-and-time-machine.md)) |
 
-**Reports. Read-only.**
+**Guides.** Settings and methods for the Mac around the tools. These are
+pages to follow; Satellites does not change these settings for you.
 
-- **Know if the Mac is ready for heavy work.** `satellites health` prints
-  load, memory and disk, then one verdict: `OK`, `WAIT`, `STOP`, `UNKNOWN` or
-  `LOW-DISK` ([page 09](docs/09-health-check-and-logging.md)).
-- **See what fills the disk.** `satellites cleanup` lists old build output,
-  test results and leftover job simulators, with sizes. It deletes nothing.
-  You, or an agent, remove one item at a time, and a folder goes to the Trash
-  ([page 07](docs/07-storage-cleanup.md)).
-
-**Background parts. Only if you run `satellites setup`.**
-
-- **A memory guard.** `memguard` watches memory and stops a runaway job that
-  a Satellites wrapper started. It only logs until you switch it on.
-- **Limits for every `xcodebuild`.** `satellites setup --build-lock` makes
-  builds take turns and caps parallel test workers
-  ([page 04](docs/04-build-lock.md)).
-- **A record of busy periods.** `load-logger` writes what was running when
-  load or memory was high.
-- **Build output kept out of backups.** `satellites setup --time-machine`
-  excludes build folders from Time Machine
-  ([page 08](docs/08-spotlight-and-time-machine.md)).
+| | What you get | How it works |
+|---|---|---|
+| 🔍 | **More CPU for your builds** | Each build writes thousands of files, and Spotlight indexes every one while the build runs. Exclude the build folders, or turn indexing off on a Mac that only runs agents. ([08](docs/08-spotlight-and-time-machine.md)) |
+| ☁️ | **No build files uploaded to the cloud** | iCloud Drive and similar tools upload every build file if the project is in a synced folder. Keep projects in a plain folder. ([08](docs/08-spotlight-and-time-machine.md)) |
+| 📁 | **Faster repeat builds and less disk use** | Use one build folder for each checkout and reuse it, not a new folder for each run. ([04](docs/04-build-lock.md)) |
+| 🖥️ | **A headless Mac that keeps working** | Settings for sleep, crash dialogs, the screen saver and restarts. ([12](docs/12-headless-mac.md)) |
+| 🤖 | **A chat that stays free while agents work** | Start each agent job in the background, on its own copy of the code, with rules for what it may run. Includes a brief to give your agents. ([11](docs/11-background-agents.md)) |
+| 🔬 | **Find out why a screen is slow** | An agent records the app with Instruments from the command line (`xctrace`) and reports numbers before and after a fix. ([10](docs/10-instruments-cli.md)) |
+| 📐 | **Limits that fit your Mac** | Starting values by memory size. ([13](docs/13-sizing-the-mac.md)) |
+| 🧩 | **Setup without doing it by hand** | Your coding agent follows [SETUP.md](SETUP.md), asks before each change, and lists how to undo it. |
 
 Every limit follows the Mac's memory, from an 8 GB laptop to a large desktop,
 and you can change each one in the config
