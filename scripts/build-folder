@@ -1,0 +1,40 @@
+#!/bin/bash
+# build-folder: print the build folder of this checkout, for xcodebuild.
+#
+#   xcodebuild build -scheme MyApp -derivedDataPath "$(satellites build-folder)"
+#
+# Run it in the checkout (a clone or a worktree). It prints one path, on stdout:
+#   $DERIVED_DATA_ROOT/<folder name>-<hash of the full path>
+# (DERIVED_DATA_ROOT is ~/.derived unless you set it). Each checkout gets its
+# own folder, and gets the same one every time, so that a build reuses the
+# last one. test-change uses the same folder.
+#
+# It makes the folder when it is missing, and the shared build folder too,
+# with its file .satellites-root. While the build folder is empty, it gets the
+# file .satellites-build: everything in it is then build output. If you opted
+# in to the automatic cleanup (see: satellites auto-cleanup --help), it
+# deletes such a folder when nothing in it changed for 72 hours, so keep
+# nothing of your own in it. A folder that held something before Satellites
+# got it gets no such file, and is never deleted automatically: build-folder
+# prints its path all the same, and says so on stderr.
+#
+# It takes no options, and deletes nothing.
+# Exit codes: 0 the path is printed; 1 the folder cannot be made; 64 an
+# argument, or a bad setting (DERIVED_DATA_ROOT must be an absolute path).
+
+sat_here=$0
+while [ -L "$sat_here" ]; do
+  sat_link=$(readlink "$sat_here")
+  case $sat_link in /*) sat_here=$sat_link ;; *) sat_here=${sat_here%/*}/$sat_link ;; esac
+done
+# shellcheck source=scripts/lib/config.sh
+. "${sat_here%/*}/lib/config.sh" || exit 70
+if sat_wants_help "$@"; then sat_help "$sat_here"; exit 0; fi
+[ $# -eq 0 ] || { echo "build-folder: it takes no argument, not '$1' (see: build-folder --help)" >&2; exit 64; }
+sat_load_config
+DD=$(sat_checkout_build_folder build-folder) || exit 64
+if ! sat_build_folder "$DD" build-folder; then
+  [ -d "$DD" ] || { echo "build-folder: cannot make $DD" >&2; exit 1; }
+  echo "build-folder: $DD held files before Satellites got it, so the automatic cleanup never deletes it (satellites cleanup lists it)" >&2
+fi
+printf '%s\n' "$DD"

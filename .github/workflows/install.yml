@@ -3,7 +3,7 @@ name: Install check
 # Installs Satellites the way the README says, on a clean GitHub Mac, and runs
 # the read-only commands and the disposable-simulator demo. From the clone it
 # then runs what the tests can only run against stubs: setup and undo with the
-# real launchctl, the automatic cleanup as a LaunchAgent in watch mode, and the
+# real launchctl, one round of the automatic cleanup as a LaunchAgent, and the
 # real xcodebuild through the build lock.
 # The clone job runs for every pull request and every push to main: the pages
 # say that this check runs on every change.
@@ -80,13 +80,21 @@ jobs:
           satellites status | tee "$RUNNER_TEMP/status.txt"
           grep -q '^agent memguard: installed, loaded, observe mode' "$RUNNER_TEMP/status.txt"
           grep -q '^agent load-logger: installed, loaded, logs what runs' "$RUNNER_TEMP/status.txt"
-      # Watch mode only: it logs what it would delete, and deletes nothing. The undo step removes it.
-      - name: Automatic cleanup, in watch mode (the LaunchAgent loads)
+      # The automatic cleanup deletes only what Satellites made and nobody uses anymore: on this
+      # clean runner, nothing. launchd starts one round now (kickstart), and the step waits for
+      # the last line of that round in the log. The undo step removes the LaunchAgent.
+      - name: Automatic cleanup (the LaunchAgent loads, and launchd runs one round)
         run: |
           satellites setup --auto-cleanup
           satellites status | tee "$RUNNER_TEMP/status.txt"
-          grep -q '^agent auto-cleanup: installed, loaded, watch mode' "$RUNNER_TEMP/status.txt"
+          grep -q '^agent auto-cleanup: installed, loaded, deletes the build folders that Satellites made and leftover job simulators$' "$RUNNER_TEMP/status.txt"
           grep -q '^agent memguard: installed, loaded, observe mode' "$RUNNER_TEMP/status.txt"
+          launchctl kickstart "gui/$(id -u)/local.satellites.auto-cleanup"
+          for _ in $(seq 60); do
+            if grep -q ' done: deleted ' "$HOME/Library/Logs/satellites/auto-cleanup.log" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          grep ' done: deleted ' "$HOME/Library/Logs/satellites/auto-cleanup.log"
       - name: Build lock (a new zsh runs the real xcodebuild through it)
         env:
           SHELL: /bin/zsh # setup writes its PATH lines for the user's shell

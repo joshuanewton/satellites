@@ -9,10 +9,8 @@ Your Xcode build is slow, or the simulator hangs. You want to know why
 
 `satellites health` ([`health-check`](../scripts/health-check)) is read-only.
 Run it before heavy work. It shows the load against the core count, RAM,
-compressed memory, swap, the kernel's pressure level, free disk, how the last
-round of the [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up)
-ended (once it has run), booted simulators, your running builds and test
-runs, who holds the build slots, and the top CPU users. It ends with a
+compressed memory, swap, the kernel's pressure level, free disk, booted
+simulators, your running builds and test runs, who holds the build slots, and the top CPU users. It ends with a
 verdict:
 
 | Verdict | Exit code | What it means |
@@ -21,7 +19,7 @@ verdict:
 | `WAIT` | 1 | The Mac is busy: wait, or queue the work. The load is above the core count, compressed memory is above a quarter of RAM, or the kernel's memory pressure level is "warning". Swap in use is shown, but does not count: macOS keeps it long after the pressure has passed. |
 | `STOP` | 2 | The Mac is overloaded (the load is above three times the core count, compressed memory is above half of RAM, or the pressure level is "critical"), or less than 5% of the disk is free (a line of at most 15 GB): fix that first. Below this disk line `heavy-slot` starts no heavy job (`HEAVY_MIN_FREE_GB`). |
 | `UNKNOWN` | 3 | A reading could not be read: treat it like `STOP`. |
-| `LOW-DISK` | 4 | Less than 15% of the disk is free (a line of at most 50 GB): start, but free space soon, because waiting does not free it. Below this line the automatic cleanup, if you opted in, deletes sooner. |
+| `LOW-DISK` | 4 | Less than 15% of the disk is free (a line of at most 50 GB): start, but free space soon, because waiting does not free it. Below this line the [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up), if you opted in, deletes its build folders after 6 idle hours instead of 72. |
 
 ### See what slowed your Mac down
 

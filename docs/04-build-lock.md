@@ -35,10 +35,19 @@ when `xcodebuild` and its children exit. `heavy-slot` uses another descriptor
 Agents like fresh build folders: `-derivedDataPath /tmp/build-1234`. Each
 fresh folder is a full build from zero, and gigabytes that nobody deletes.
 Give each checkout one build folder instead, and reuse it: pass
-`-derivedDataPath ~/.derived/<checkout>` every time. Agents in separate
-worktrees get one folder per worktree. `test-change` does this for you, and
+`-derivedDataPath "$(satellites build-folder)"` every time. It prints one
+folder per checkout, in `~/.derived`, so agents in separate worktrees get one
+folder per worktree. `test-change` does this for you, and
 [`satellites cleanup`](07-storage-cleanup.md) lists the folders that have
 gone idle.
+
+Satellites marks such a folder as its own (a `.satellites-build` file) while
+the folder is empty: in `satellites build-folder`, in `test-change`, and in
+the `xcodebuild` of the build lock for a `-derivedDataPath` directly in
+`~/.derived`. `xcodebuild` then holds a lock on the folder while it runs
+(descriptor 20). The
+[automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up),
+if you opt in, deletes only marked folders, and never a locked one.
 
 ## Example numbers
 
@@ -91,8 +100,8 @@ The load stayed at 40-70 and the memory guard stopped nothing. This compares
    you. The default is 1 slot per 20 GB of RAM, from 1 to 4 (so 1 for 24 GB
    and 3 for 64 GB). See
    [Choose limits that fit your Mac](13-sizing-the-mac.md).
-4. Tell agents in their brief: "Use `-derivedDataPath ~/.derived/<checkout>`.
-   Do not run `clean`. Run long builds in the background."
+4. Tell agents in their brief: "Use `-derivedDataPath "$(satellites
+   build-folder)"`. Do not run `clean`. Run long builds in the background."
 5. Check it: start two builds in two terminals with `BUILD_LOCK_SLOTS=1`. The
    second prints `waiting for a build slot`.
 

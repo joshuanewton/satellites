@@ -12,9 +12,10 @@ macOS is tested.
 
 One check uses real tools. For every pull request and every push to `main`,
 the install check runs on a clean `macos-latest` runner: the read-only
-commands, one `job-sim run`, `setup` twice, the automatic cleanup loaded
-in watch mode and `undo --apply` with the real `launchctl`, and
-`xcodebuild -version` through the build lock. One run by
+commands, one `job-sim run`, `setup` twice, one round of the automatic
+cleanup that launchd starts (on that runner it finds nothing to delete) and
+`undo --apply` with the real `launchctl`, and `xcodebuild -version` through
+the build lock. One run by
 hand on one Mac, with version 0.1.0, also covered a slim job simulator and the
 time and memory limits of `capped-run`.
 
@@ -29,8 +30,11 @@ Three tools are **experimental**, because no test has run them for real:
 
 Nor have these run on a real Mac: `satellites cleanup delete` into the real
 Trash, memguard in acting mode as a LaunchAgent, a round of the automatic
-cleanup (`auto-cleanup`) as a LaunchAgent, in either mode, and `setup
---time-machine` with the real `tmutil`.
+cleanup (`auto-cleanup`) that deletes a real build folder or a real test
+clone, and `setup --time-machine` with the real `tmutil`. No real build has
+shown that the `.satellites-build` file stays in its build folder through
+every kind of build; where a build removes it, that folder is just never
+cleaned automatically.
 
 ## Limits of the tools
 
@@ -80,15 +84,38 @@ cleanup (`auto-cleanup`) as a LaunchAgent, in either mode, and `setup
   checkout, a commit of your own that you also gave a tag (a tag counts as
   fetched) or pushed only to the checkout's own origin (that counts as
   saved, but in Xcode that origin is a copy inside the same build folder).
-  That is one reason a delete by hand goes to the Trash. The automatic
-  cleanup uses the same checks, and what it deletes in act mode is gone: opt
-  in only for folders that hold build output and nothing else.
-- **Nothing is cleaned automatically until you opt in**, and then only build
-  folders, recordings in the folders that you list, and leftover job
-  simulators
-  ([how](07-storage-cleanup.md#keep-your-disk-from-filling-up)). Test
-  results, test clones, worktrees and the folders of agent jobs stay for the
-  report.
+  That is one reason a delete by hand goes to the Trash.
+- **Nothing is cleaned automatically until you opt in**, and then only what
+  Satellites itself made: its build folders, old test results in them, and
+  leftover job simulators
+  ([how](07-storage-cleanup.md#keep-your-disk-from-filling-up)). Worktrees,
+  recordings and every other folder stay for the report.
+- **The automatic cleanup never looks at what a folder holds.** It deletes
+  a build folder because Satellites made it, and for no other reason. So a
+  file that you saved in such a folder goes with it, and so does a
+  repository or a worktree that you put there, and a Swift package checkout
+  that you edited in place. It does not go to the Trash. Xcode's "Delete
+  Derived Data" deletes the same without a check, and no check can tell
+  whether someone still wants a file. With `--xcode-caches` the same holds
+  for every folder in Xcode's DerivedData. Keep your work in a checkout,
+  never in a build folder.
+- **Only a folder that Satellites got empty is cleaned automatically.** A
+  build folder that was there before (the folders that `~/.derived` held
+  before this version), or one that an agent names itself, has no
+  `.satellites-build` file, and stays for the report. Agents get a folder
+  that is cleaned from `satellites build-folder` or `test-change`.
+- **A build that Satellites did not start holds no lock.** `test-change`,
+  and `xcodebuild` through the build lock, lock their build folder. A build
+  that starts another way (Xcode itself, `xcrun xcodebuild`, a Mac without
+  the build lock) is protected only by the idle time. If it starts, after
+  72 idle hours (6 on a nearly full disk), in the moment a round deletes
+  its folder, it fails or builds from zero: run it again. The same holds
+  for every build in Xcode's DerivedData, and for a test run that boots a
+  clone in the second in which a round deletes it.
+- **The automatic cleanup defends against accidents, not against intent.**
+  It follows no symlink and enters no other disk. A process of your own
+  user that swaps a folder on purpose, between the check and the rename, is
+  not its case.
 - **Recordings are known by the names that xctrace writes.** A `.trace`
   document counts only with `form.template` or a `.run` folder at its top, and
   a raw recording only as `instruments*.ktrace`. A recording of another tool,
@@ -96,18 +123,12 @@ cleanup (`auto-cleanup`) as a LaunchAgent, in either mode, and `setup
 - **The disk line of the heavy-job queue reads one disk:** the one that
   holds your home folder. A build that writes to another disk does not wait
   for that disk.
-- **The automatic cleanup waits for a quiet Mac.** It skips a round while a
-  build or a test runs or holds a slot, so on a Mac that never rests it does
-  nothing: its log shows each skipped round. It sees only work that leaves a
-  trace: a process of your own user that has a file of the folder open, or
-  names the folder on its command line. A build without such a trace that
-  starts in the seconds between the last check and the move loses its build
-  folder, and builds from zero.
 - **Deletes can free less than their sizes say.** APFS clones share blocks,
   and a local snapshot of Time Machine keeps deleted files for up to a day.
-  Below its free-space target, the automatic cleanup then deletes down to
-  its floor and gains little. Its last line shows the free space before and
-  after; `CLEANUP_AUTO_FREE_TARGET_GB=0` switches the target off.
+  On a nearly full disk the automatic cleanup then deletes every build
+  folder of its own that was idle 6 hours, and gains little. And no cleanup
+  helps when the work in progress is larger than the disk: `heavy-slot`
+  then holds new jobs back.
 - **`setup --time-machine` does not look for your edits in Swift package
   checkouts.** It treats the checkouts that Xcode fetched as build output.
   Keep work that you want in the backup out of build folders.
@@ -150,23 +171,21 @@ changed by hand.
   exclusion is recorded by path. `satellites undo --apply` then acts on
   whatever is at that path, and the moved folder stays excluded. Check both
   with `tmutil isexcluded <folder>`.
-- **A build folder that stays in a quarantine folder.** The automatic
-  cleanup removes a folder from `<root>/.satellites-quarantine` only while
-  it has its own record of the move. A folder waits there while a process
-  still uses it, when a file in it cannot be removed (a locked file, a
-  folder without write permission), or when its root is no longer opted in:
-  the log names it in every round, and `satellites status` counts it. If
-  you remove the automatic cleanup, switch it back to watch mode, or delete
-  `~/.cache/satellites`, nothing removes that folder anymore. Look at it,
-  then delete it by hand.
-- **A disk that is completely full.** The automatic cleanup writes a record
-  before it moves a build folder. With no space left for that record, it
-  deletes no build folder, and it may not be able to write its log: free
-  some space by hand first.
+- **A folder named `.satellites-deleting-<16 hex digits>`.** The automatic
+  cleanup renames a folder to such a hidden name before it removes it. One
+  stays behind when a round dies, or when a file in it cannot be removed (a
+  locked file, a folder without write permission): the next round tries
+  again, and the log names it. If you remove the automatic cleanup, or take
+  `--xcode-caches` back, nothing removes such a folder in that place
+  anymore: delete it by hand.
+- **A build that waits for the cleanup.** While a round looks at a build
+  folder, a build of Satellites that wants that folder waits, at most a
+  minute. After that it runs without the lock on the folder, like a build
+  that Satellites did not start.
 - **A clock that was wrong.** Idle time is read from the dates of the files.
   After the Mac ran with a date in the past, build output from that time
-  looks old, and the automatic cleanup can delete it before its idle time
-  is over. Only build output is lost.
+  looks old, and the automatic cleanup can delete a build folder of its own
+  before its idle time is over. Only build output is lost.
 - **A LaunchAgent whose file was deleted by hand.** `satellites status` reads
   the files, so it says "not installed" while the job still runs.
   `satellites undo --apply` stops the job.

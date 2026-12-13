@@ -33,9 +33,8 @@ Raw recordings stay in the user temp folder after a run, at 1-4 GB each.
 have been idle for an hour, and deletes none of them unless you list that
 folder. Keep your `.trace` files in one folder of their own (`~/Traces`
 below) and list it in `CLEANUP_TRACE_ROOTS`: then the cleanup report offers
-each recording there once it has been idle for 7 days, and the
-[automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up)
-deletes it.
+each recording there once it has been idle for 7 days. Nothing deletes a
+recording by itself.
 
 ## How to set it up
 

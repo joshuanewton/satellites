@@ -520,7 +520,6 @@ test_config_example_lines() {
       HEALTH_*) cmd="health-check -q" ;;
       JOB_SIM_*) cmd="job-sim list" ;;
       SIMSLIM_* | PROTECTED_SIMS) cmd="simslim-guard profiles" ;;
-      CLEANUP_AUTO_*) cmd="auto-cleanup --check" ;;
       *) cmd="dev-cleanup --json --only worktrees" ;;
     esac
     check "config.example, with only the '# ' removed from '$line': the parsers and ${cmd%% *} load it" loads "$cmd"
@@ -3510,7 +3509,7 @@ test_cleanup_packages_and_logs() {
   (exec 3<"$R/App-open/SourcePackages/workspace-state.json"; echo open >"$T/held"; exec sleep 120) &
   holder=$!
   waitfor "$T/held"
-  export DERIVED_DATA_ROOT=$R CLEANUP_AUTO_FREE_TARGET_GB=0
+  export DERIVED_DATA_ROOT=$R
   "$S/dev-cleanup" --only derived-data >"$T/out" 2>&1
   check "a report exits 0" is "$?" 0
   for d in packages logs both; do
@@ -3527,24 +3526,17 @@ test_cleanup_packages_and_logs() {
   "$S/dev-cleanup" delete "$R/App-packages" --apply >"$T/del" 2>&1
   check "cleanup delete moves one to the Trash (exit 0)" is "$?" 0
   check "  whole, with its package checkout" test -f "$HOME/.Trash/App-packages "*/SourcePackages/checkouts/Pkg/Sources/Lib.swift
-  "$S/auto-cleanup" >"$T/out" 2>&1
-  check "the automatic cleanup in watch mode names the other two" is "$(grep -c '^would-delete .*(build folder, idle ' "$T/out")" 2
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "in act mode it deletes them" test ! -e "$R/App-logs" -a ! -e "$R/App-both"
-  check "  and only them" is "$(grep -c '^deleted ' "$T/out")" 2
-  check "  the edit in the package checkout is still there" has "$R/App-edited/SourcePackages/checkouts/Pkg/Sources/Lib.swift" "my fix"
-  check "  the folder in use is still there" [ -f "$R/App-open/SourcePackages/workspace-state.json" ]
-  check "  and the ones that are not build output" test -f "$R/App-more/Notes/todo.txt" -a -f "$R/App-names/Logs/Build/notes.txt"
-  check "  and Xcode's own DerivedData" [ -d "$X/App-xcode/Logs" ]
+  HEALTH_LOW_FREE_GB=0 "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "the automatic cleanup deletes none of them: they have no origin file of Satellites" test -d "$R/App-logs" -a -d "$R/App-both"
   kill "$holder" 2>/dev/null
   wait "$holder" 2>/dev/null
-  unset DERIVED_DATA_ROOT CLEANUP_AUTO_FREE_TARGET_GB
+  unset DERIVED_DATA_ROOT
 }
 
 # Instruments recordings: in a folder that you list in CLEANUP_TRACE_ROOTS, an idle recording
 # that xctrace wrote (a .trace document, a raw instruments*.ktrace file) is offered like an idle
-# build folder, and the automatic cleanup deletes it. Nothing else in that folder, nothing in a
-# folder that is not listed, and nothing in the temp folder unless you list it.
+# build folder. Nothing else in that folder, nothing in a folder that is not listed, and nothing
+# in the temp folder unless you list it. The automatic cleanup never deletes a recording.
 test_cleanup_traces() {
   new_env cleanup_traces
   mktrash
@@ -3567,12 +3559,9 @@ test_cleanup_traces() {
   (exec 3<"$P/open.trace/form.template"; echo open >"$T/held"; exec sleep 120) &
   holder=$!
   waitfor "$T/held"
-  export CLEANUP_AUTO_FREE_TARGET_GB=0
   "$S/dev-cleanup" --only instruments >"$T/out" 2>&1
   check "without CLEANUP_TRACE_ROOTS no recording gets a would-delete line" hasnt "$T/out" "^would-delete"
   check "  the folder with the recordings is not looked at" hasnt "$T/out" "$P"
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "  and the automatic cleanup deletes none" [ -d "$P/slow-screen.trace" ]
 
   export CLEANUP_TRACE_ROOTS=$P
   "$S/dev-cleanup" --only instruments >"$T/out" 2>&1
@@ -3600,19 +3589,8 @@ test_cleanup_traces() {
   check "  it is in the Trash" test -f "$HOME/.Trash/instruments1A2B.ktrace "*
   "$S/dev-cleanup" delete "$P/MyApp.trace" --apply >"$T/del" 2>&1
   check "cleanup delete refuses a .trace folder that xctrace did not write (exit 1)" is "$?" 1
-  "$S/auto-cleanup" >"$T/out" 2>&1
-  check "the automatic cleanup in watch mode names the idle recordings" has "$T/out" \
-    "^would-delete  *[0-9.]*GB $P/slow-screen.trace (Instruments recording, idle [0-9]* days)$"
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "in act mode it deletes the idle recordings" test ! -e "$P/slow-screen.trace" -a ! -e "$P/launch.trace"
-  check "  a raw recording, a file, too" [ ! -e "$P/instrumentsC3D4.ktrace" ]
-  check "  and only them" is "$(grep -c '^deleted ' "$T/out")" 3
-  check "  no record of a move is left" is "$(find "$HOME/.cache/satellites/auto-cleanup/moved" -type f | wc -l | tr -d ' ')" 0
-  check "  the fresh, the open and the newer recordings are still there" test -d "$P/fresh.trace" -a -d "$P/open.trace" -a -d "$P/two-days.trace"
-  check "  and the one with a repository, the folder that xctrace did not write, the other files" \
-    test -d "$P/with-repo.trace/work/.git" -a -f "$P/MyApp.trace/Sources/main.swift" -a -f "$P/notes.txt"
-  check "  and the folder that you did not list" [ -d "$O/old.trace" ]
-  check "  no quarantine folder is left" [ ! -e "$P/.satellites-quarantine" ]
+  HEALTH_LOW_FREE_GB=0 "$S/auto-cleanup" --apply --xcode-caches >"$T/out" 2>&1
+  check "the automatic cleanup never deletes a recording, also in a folder that you listed" test -d "$P/slow-screen.trace" -a -f "$P/instrumentsC3D4.ktrace"
   mkdir -p "$T/roots/shared/x.trace"
   CLEANUP_TRACE_ROOTS=$T/roots/shared DERIVED_DATA_ROOT=$T/roots/shared "$S/dev-cleanup" --only instruments >"$T/out" 2>&1
   check "a build-folder root is never a folder for recordings too" has "$T/out" "^refused .*$T/roots/shared (a build-folder root"
@@ -3639,7 +3617,7 @@ loader.exec_module(mod)
   FAKE_TEMP=$F CLEANUP_TRACE_ROOTS=$P,$F dc_py "$temp_report" >"$T/out" 2>&1
   check "with the temp folder listed, it gets a would-delete line" has "$T/out" "^would-delete instruments .* $F/instruments9Z.ktrace (idle 168h"
   check "  and only that one line" is "$(grep -cE '^(report|would-delete|keep) .*instruments9Z' "$T/out")" 1
-  unset CLEANUP_TRACE_ROOTS CLEANUP_AUTO_FREE_TARGET_GB
+  unset CLEANUP_TRACE_ROOTS
 }
 
 # A Homebrew install: the commands that Satellites prints name the stable opt path, not the
@@ -3687,15 +3665,22 @@ aged() { # hours path... -> everything in the paths was last changed that many h
   shift
   find "$@" -exec touch -h -t "$stamp" {} +
 }
-on_list() { # n name commands -> a script for STUB_AFTER_LIST that runs the commands once: after the n-th list of the devices
-  printf '#!/bin/sh\necho x >>"%s.count"\n[ "$(wc -l <"%s.count")" -eq %s ] || exit 0\n%s\n' "$T/$2" "$T/$2" "$1" "$3" >"$T/$2"
-  chmod +x "$T/$2"
+mkroot() { mkdir -p "$1" && echo "made by satellites setup; a test wrote this" >"$1/.satellites-root"; } # the shared build folder, as setup makes it
+mkbuilt() { # folder [hours] -> a build folder with the origin file that Satellites writes, last changed so many hours ago (default: long ago)
+  mkdir -p "$1/Build/Products" && echo x >"$1/Build/Products/app" &&
+    echo "made by satellites test-change; a test wrote this" >"$1/.satellites-build"
+  if [ -n "${2:-}" ]; then aged "$2" "$1"; else old "$1"; fi
+}
+hold() { # folder name -> a process that holds a shared lock on the folder, as a build of Satellites does; its pid is in $T/name.pid
+  python3 -c 'import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDONLY)
+fcntl.flock(fd, fcntl.LOCK_SH)
+open(sys.argv[2], "w").write(str(os.getpid()))
+time.sleep(300)' "$1" "$T/$2.pid" &
+  waitfor "$T/$2.pid"
 }
 # Runs Python code with `ac`: the auto-cleanup script, loaded as a module. A test changes one of
-# its steps like that (the free space that it reads, its clock, a round that dies between two
-# steps), so the script itself holds no switch for the tests. The code must not hold the path of
-# a fixture folder (it is on the command line of this process, and a folder that a command line
-# names is in use): a test gives such a path in the environment.
+# its readings like that (the free space of the disk), so the script holds no switch for the tests.
 AC_LOAD='import importlib.machinery, importlib.util, os, sys
 sys.dont_write_bytecode = True
 sys.argv = [sys.argv[1]]
@@ -3705,612 +3690,320 @@ loader.exec_module(ac)
 '
 ac_py() { python3 -c "$AC_LOAD$1" "$S/auto-cleanup"; }
 
-# Watch mode, the default: a round writes down what it would delete and how much space that
-# frees, and changes nothing in the roots or the simulators.
-test_auto_cleanup_watch() {
-  new_env auto_cleanup_watch
-  local R=$T/roots/shared L=$T/roots/listed D=$HOME/Library/Developer/CoreSimulator/Devices before
-  tree() { find "$T/roots" "$D" | LC_ALL=C sort; }
-  mkdir -p "$R" "$L"
+# Item 2: the origin file. Satellites writes .satellites-build into a build folder only while that
+# folder is empty, when it hands the path to xcodebuild: satellites build-folder, test-change, and
+# the xcodebuild of the build lock for a -derivedDataPath directly in the folder that setup made.
+# While xcodebuild runs there, the folder is locked, and the cleanup keeps it.
+test_build_folder_marker() {
+  new_env build_folder_marker
+  local R=$HOME/.derived B bg key
+  export XCODEBUILD_REAL=$STUBS/xcodebuild-real BUILD_LOCK_SLOTS=4 HEALTH_LOW_FREE_GB=0
+  mkdir -p "$T/My App"
+  B=$(cd "$T/My App" && "$REPO/bin/satellites" build-folder 2>"$T/err")
+  check "satellites build-folder exits 0" is "$?" 0
+  key=$(cd "$T/My App" && pwd -P | shasum -a 256 | cut -c1-8)
+  check "  it prints the build folder of this checkout: its name and a hash of its path, in the shared build folder" is "$B" "$R/My App-$key"
+  check "  it made that folder, with the origin file in it" has "$B/.satellites-build" "^made by satellites build-folder"
+  check "  and the shared build folder, with the file of setup and test-change" has "$R/.satellites-root" "^made by satellites "
+  check "  it says nothing else" [ ! -s "$T/err" ]
+  echo x >"$B/product"
+  check "a second call prints the same folder" is "$(cd "$T/My App" && "$S/build-folder" 2>/dev/null)" "$B"
+  mkdir -p "$T/Other"
+  mkdir -p "$R/Other-$(cd "$T/Other" && pwd -P | shasum -a 256 | cut -c1-8)/Build"
+  B=$(cd "$T/Other" && "$S/build-folder" 2>"$T/err")
+  check "a folder that held something before Satellites got it: build-folder prints it (exit 0)" is "$?" 0
+  check "  it gets no origin file: Satellites did not see it empty" [ ! -e "$B/.satellites-build" ]
+  check "  and build-folder says so" has "$T/err" "^build-folder: $B held files before Satellites got it, so the automatic cleanup never deletes it"
+  "$S/build-folder" extra >"$T/out" 2>&1
+  check "build-folder takes no argument (exit 64)" is "$?" 64
+
+  # The xcodebuild of the build lock.
+  "$S/xcodebuild-lock" build -scheme App -derivedDataPath "$R/new" >"$T/out" 2>&1
+  check "xcodebuild through the build lock, with a new folder directly in the shared build folder: it runs (exit 0)" is "$?" 0
+  check "  with its arguments as they were" has "$STUB_STATE/calls" "xcodebuild-real build -scheme App -derivedDataPath $R/new$"
+  check "  the folder has the origin file" has "$R/new/.satellites-build" "^made by satellites xcodebuild"
+  mkdir -p "$R/used/Build" "$R/empty" "$T/elsewhere" "$R/new/deeper"
+  "$S/xcodebuild-lock" build -derivedDataPath "$R/used" >"$T/out" 2>&1
+  check "a folder that holds something already gets no origin file" [ ! -e "$R/used/.satellites-build" ]
+  "$S/xcodebuild-lock" -resolvePackageDependencies -derivedDataPath "$R/empty" >"$T/out" 2>&1
+  check "an empty folder gets one, also for a call that takes no build slot" [ -f "$R/empty/.satellites-build" ]
+  "$S/xcodebuild-lock" build -derivedDataPath "$T/elsewhere/dd" >"$T/out" 2>&1
+  check "a folder that is not in the shared build folder is left to xcodebuild: the build lock makes nothing there" [ ! -e "$T/elsewhere/dd" ]
+  "$S/xcodebuild-lock" build -derivedDataPath "$R/new/deeper/dd" >"$T/out" 2>&1
+  check "  nor in a folder deeper inside it" [ ! -e "$R/new/deeper/dd" ]
+  (cd "$R" && "$S/xcodebuild-lock" build -derivedDataPath relative >"$T/out" 2>&1)
+  check "a relative path counts from the current folder" [ -f "$R/relative/.satellites-build" ]
+  rm "$R/.satellites-root"
+  "$S/xcodebuild-lock" build -derivedDataPath "$R/unowned" >"$T/out" 2>&1
+  check "in a shared build folder that Satellites did not make (no .satellites-root), the build lock makes nothing" [ ! -e "$R/unowned" ]
   echo "made by satellites setup" >"$R/.satellites-root"
-  mkdd "$R/build-old" && mkdd "$R/build-fresh" && mkdd "$L/listed-old"
-  mksim "$JOB" "job-sim-done-aaaaaa"
-  mkrec "$JOB" "job-sim-done-aaaaaa"
-  old "$R/build-old" "$L/listed-old" "$D/$JOB"
-  export DERIVED_DATA_ROOT=$R CLEANUP_DERIVED_ROOTS=$L CLEANUP_AUTO_FREE_TARGET_GB=0
+
+  # In use: the lock is held while xcodebuild runs, and the cleanup keeps the folder.
+  STUB_HOLD=$T/release "$S/xcodebuild-lock" build -scheme Long -derivedDataPath "$R/busy" >"$T/bg" 2>&1 &
+  bg=$!
+  waitfor "$STUB_STATE/calls" "xcodebuild-real build -scheme Long"
+  old "$R/busy" "$R/new"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "while xcodebuild runs in a build folder, the cleanup keeps it, however old its files are" [ -f "$R/busy/.satellites-build" ]
+  check "  it deletes the idle one next to it" [ ! -e "$R/new" ]
+  touch "$T/release"
+  wait "$bg"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "once xcodebuild has ended, the next round deletes the folder" [ ! -e "$R/busy" ]
+
+  # test-change: its build folder gets the origin file, and stays locked until test-change ends.
+  mkdir -p "$T/app/bin"
+  ln -s "$STUBS/xcodebuild-real" "$T/app/bin/xcodebuild"
+  (cd "$T/app" && PATH="$T/app/bin:$PATH" STUB_HOLD=$T/release2 "$S/test-change" --sim "$OTHER" --scheme App --no-build >"$T/tc" 2>&1) &
+  bg=$!
+  waitfor "$STUB_STATE/calls" "xcodebuild-real test-without-building"
+  B=$R/app-$(cd "$T/app" && pwd -P | shasum -a 256 | cut -c1-8)
+  check "test-change puts the origin file in the build folder that it makes" has "$B/.satellites-build" "^made by satellites test-change"
+  old "$B"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "  while test-change runs, the cleanup keeps that folder" [ -d "$B/test-change-runs" ]
+  touch "$T/release2"
+  wait "$bg"
+  check "  test-change passes (exit 0)" is "$?" 0
+  mkdir -p "$T/given/Build"
+  (cd "$T/app" && PATH="$T/app/bin:$PATH" "$S/test-change" --sim "$OTHER" --scheme App --no-build --derived-data "$T/given" >"$T/tc" 2>&1)
+  check "a build folder that held something before test-change got it gets no origin file" [ ! -e "$T/given/.satellites-build" ]
+  unset XCODEBUILD_REAL BUILD_LOCK_SLOTS HEALTH_LOW_FREE_GB
+}
+
+# Items 1, 2 and 5: one round. Without --apply it only says what it would delete. With --apply it
+# deletes the build folders with the origin file in which nothing changed for 72 hours, and
+# nothing else: no folder without that file, no symlink, no archive, nothing in use.
+test_auto_cleanup_folders() {
+  new_env auto_cleanup_folders
+  local R=$HOME/.derived E=$T/elsewhere before d
+  tree() { find "$HOME/.derived" "$E" "$HOME/.Trash" | LC_ALL=C sort; }
+  export HEALTH_LOW_FREE_GB=0
+  mkroot "$R"
+  mkdir -p "$E/outside"
+  for d in old open archive; do mkbuilt "$R/$d"; done
+  mkbuilt "$R/fresh" 10
+  mkbuilt "$R/three-days" 71
+  mkdir -p "$R/unmarked/Build" "$R/notes" "$R/old/Build/deep/er" "$R/archive/Build/MyApp.xcarchive" "$R/forged/Build"
+  echo "my only copy" >"$R/notes/plan.txt"
+  echo "not from satellites" >"$R/forged/.satellites-build" # a file of that name with other words proves nothing
+  echo "outside" >"$E/outside/keep.txt"
+  mkbuilt "$E/target"
+  ln -s "$E/target" "$R/link"                    # a symlink in the shared build folder
+  ln -s "$E/outside" "$R/old/Build/out"          # a symlink inside a folder that goes
+  ln -s nothing-here "$R/old/Build/dangling"
+  echo x >"$R/old/Build/deep/er/read-only" && chmod 444 "$R/old/Build/deep/er/read-only"
+  mkfifo "$R/old/Build/pipe"
+  old "$R/unmarked" "$R/notes" "$R/old" "$R/archive" "$R/forged"
+  hold "$R/open" open
   before=$(tree)
   "$S/auto-cleanup" >"$T/out" 2>&1
   check "a round without --apply exits 0" is "$?" 0
   check "  it names the idle build folder that it would delete, with its size and its idle time" has "$T/out" \
-    "^would-delete  *[0-9.]*GB $R/build-old (build folder, idle [0-9]* days)$"
-  check "  the one in the folder that you listed" has "$T/out" "^would-delete  *[0-9.]*GB $L/listed-old (build folder, idle "
-  check "  and the leftover simulator that job-sim created" has "$T/out" "^would-delete  *[0-9.]*GB job-sim-done-aaaaaa $JOB (job simulator, idle "
-  check "  it does not name the build folder that is fresh" hasnt "$T/out" "build-fresh"
-  check "  the summary: watch mode, what it would free, the free space, and that nothing was deleted" has "$T/out" \
-    "^done, watch mode: it would delete 3 items and free [0-9.]* GB (by size); [0-9.]* GB are free\. Nothing was deleted\.$"
-  check "the build folders are still there" test -d "$R/build-old/Build" -a -d "$L/listed-old/Build"
-  check "no simulator was deleted" hasnt "$STUB_STATE/calls" "simctl delete"
-  check "  and none was shut down" hasnt "$STUB_STATE/calls" "simctl shutdown"
-  check "nothing changed in the roots and in the simulators: no file is gone, and none is new (no quarantine folder)" is "$(tree)" "$before"
-  check "the log holds the same lines, each with its time" has "$(aclog)" "^20[0-9-]* [0-9:]* would-delete  *[0-9.]*GB $R/build-old (build folder"
-  check "  the summary too" has "$(aclog)" "^20[0-9-]* [0-9:]* done, watch mode: it would delete 3 items"
-  check "  it starts with the Satellites first line, so that it can move to .1 when it is large" is "$(head -1 "$(aclog)")" \
-    "# Satellites log file. Satellites may move it to <name>.1 when it is large."
-  check "the last run is written down for satellites status" has "$HOME/.cache/satellites/auto-cleanup/last-run" \
-    "^20[0-9-]* [0-9:]*: done, watch mode: it would delete 3 items"
+    "^would-delete  *[0-9.]*GB $R/old (build folder that Satellites made, idle [0-9]* h)$"
+  check "  and nothing else" is "$(grep -c '^would-delete ' "$T/out")" 1
+  check "  it says why a folder with an Xcode archive stays" has "$T/out" "^kept  *$R/archive (it holds an Xcode archive)$"
+  check "  the last line: what it would delete, the free space, and that nothing was deleted" has "$T/out" \
+    "^done: would delete 1 item, [0-9.]* GB by size; [0-9.]* GB free\. Nothing was deleted: add --apply\.$"
+  check "  nothing changed on the disk" is "$(tree)" "$before"
+  check "  and no log was written: a round that deletes nothing writes none" [ ! -e "$(aclog)" ]
   "$S/auto-cleanup" --dry-run >"$T/out" 2>&1
-  check "--dry-run is watch mode too" has "$T/out" "^done, watch mode: it would delete 3 items"
-  check "  and deletes nothing" [ -d "$R/build-old/Build" ]
-  "$S/auto-cleanup" --apply --dry-run >"$T/out" 2>&1
-  check "--apply with --dry-run is refused (exit 64): they exclude each other" is "$?" 64
-  check "  nothing was deleted" [ -d "$R/build-old/Build" ]
-  unset CLEANUP_DERIVED_ROOTS
-  rm -rf "$R/build-old"
-  mkdir -p "$R/build-fresh/work/.git"
-  old "$R/build-fresh"
-  simset "$JOB" state Booted
+  check "--dry-run is the same round" has "$T/out" "^done: would delete 1 item"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "a round with --apply exits 0" is "$?" 0
+  check "it deleted the build folder that Satellites made, idle for more than 72 hours" [ ! -e "$R/old" ]
+  check "  what a symlink inside it pointed to is still there" has "$E/outside/keep.txt" "outside"
+  check "a folder without the origin file is never touched, however old" [ -d "$R/unmarked/Build" ]
+  check "  nor one that is not build output" has "$R/notes/plan.txt" "my only copy"
+  check "  nor one whose file of that name holds other words" [ -d "$R/forged/Build" ]
+  check "a build folder that changed 10 hours ago is kept" [ -d "$R/fresh/Build" ]
+  check "  and one that changed 71 hours ago" [ -d "$R/three-days/Build" ]
+  check "a build folder that is locked is kept: in use" [ -d "$R/open/Build" ]
+  check "a build folder that holds an Xcode archive is kept" [ -d "$R/archive/Build/MyApp.xcarchive" ]
+  check "a symlink in the shared build folder is never followed" test -L "$R/link" -a -d "$E/target/Build"
+  check "nothing else is gone, and nothing is new: no hidden folder is left, and nothing is in the Trash" is \
+    "$(tree)" "$(printf '%s\n' "$before" | grep -v "^$R/old\(/\|$\)")"
+  check "one line for the deleted folder, with its size" has "$T/out" "^deleted  *[0-9.]*GB $R/old (build folder that Satellites made, idle [0-9]* h)$"
+  check "  the last line: what was deleted, and the free space" has "$T/out" "^done: deleted 1 item, [0-9.]* GB by size; [0-9.]* GB free\.$"
+  check "the log holds the lines, each with its time" has "$(aclog)" "^20[0-9-]* [0-9:]* deleted  *[0-9.]*GB $R/old "
+  check "  it starts with the Satellites first line" is "$(head -1 "$(aclog)")" "# Satellites log file. Satellites may move it to <name>.1 when it is large."
+  kill "$(cat "$T/open.pid")"
+  wait "$(cat "$T/open.pid")" 2>/dev/null
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "once nothing holds the lock, the next round deletes that folder" [ ! -e "$R/open" ]
+
+  # While less than the LOW-DISK line of satellites health is free: 6 hours, the oldest first.
+  mkbuilt "$R/two-hours" 2
+  HEALTH_LOW_FREE_GB=99999999 "$S/auto-cleanup" >"$T/out" 2>&1
+  check "below the LOW-DISK line a round would delete what was idle 6 hours, the oldest first; never what changed 2 hours ago" is \
+    "$(sed -n "s|^would-delete .* $R/\([a-z-]*\) (.*|\1|p" "$T/out" | tr '\n' ' ')" "three-days fresh "
+  HEALTH_LOW_FREE_GB=1 ac_py 'low = [True]
+ac.free_bytes = lambda path: 0 if low[0] else 10 ** 15
+real = ac.remove_tree
+def then_enough(*a):
+    real(*a)
+    low[0] = False
+ac.remove_tree = then_enough
+sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
+  check "with --apply the oldest one goes; once enough is free again, the next one stays" test ! -e "$R/three-days" -a -d "$R/fresh/Build"
+  HEALTH_LOW_FREE_GB=99999999 "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "far below the line: everything idle 6 hours goes, and the folder that changed 2 hours ago stays" test ! -e "$R/fresh" -a -d "$R/two-hours/Build"
+
+  # Old test results in a build folder that stays.
+  local L=$R/two-hours/Logs/Test U=$R/two-hours/test-change-runs
+  mkdir -p "$L/old.xcresult/Data" "$L/new.xcresult" "$L/notes" "$U/run-1/a" "$U/run-2" "$U/run-3" "$R/unmarked/Logs/Test/old.xcresult"
+  echo complete >"$U/run-1/.satellites-run"
+  echo "running 1" >"$U/run-2/.satellites-run"
+  echo complete >"$U/run-3/.satellites-run"
+  old "$L/old.xcresult" "$L/notes" "$U/run-1" "$U/run-2" "$R/unmarked/Logs"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "in a build folder that stays, a test result that is 3 days old goes" [ ! -e "$L/old.xcresult" ]
+  check "  and a finished test-change run of that age" [ ! -e "$U/run-1" ]
+  check "  each with its line" is "$(grep -c "^deleted .*(old test result, \|^deleted .*(finished test-change run, " "$T/out")" 2
+  check "  a new result, a run that did not finish, a new run and any other folder there stay" \
+    test -d "$L/new.xcresult" -a -d "$U/run-2" -a -d "$U/run-3" -a -d "$L/notes"
+  check "  nothing goes from a folder without the origin file" [ -d "$R/unmarked/Logs/Test/old.xcresult" ]
+
+  # A round that died after the rename: the hidden name is finished by the next round.
+  mkdir -p "$R/.satellites-deleting-0123456789abcdef/Build" "$R/.satellites-deleting-short" "$R/.hidden/Build" "$E/away"
+  echo x >"$R/.satellites-deleting-0123456789abcdef/Build/f"
+  ln -s "$E/away" "$R/.satellites-deleting-00000000000000ff"
+  old "$R/.hidden"
   "$S/auto-cleanup" >"$T/out" 2>&1
-  check "with nothing that is safe to delete, the summary says so" has "$T/out" "^done, watch mode: nothing to delete; [0-9.]* GB are free\.$"
-  "$S/auto-cleanup" --check >"$T/out" 2>&1
-  check "--check exits 0 with good settings" is "$?" 0
-  check "  and says what the settings are" has "$T/out" "^satellites auto-cleanup: settings OK: "
-  CLEANUP_BUDGET_SECS=never "$S/auto-cleanup" --check >"$T/out" 2>&1
-  check "--check with a bad setting exits 64" is "$?" 64
-  check "  its message starts with the command that was run" has "$T/out" "^satellites auto-cleanup: CLEANUP_BUDGET_SECS must be a number"
-  # As a LaunchAgent its error output goes to auto-cleanup.err, which it keeps short like the other agents do.
-  : >"$HOME/Library/Logs/satellites/auto-cleanup.err"
-  CLEANUP_BUDGET_SECS=never "$S/auto-cleanup" 2>>"$HOME/Library/Logs/satellites/auto-cleanup.err"
-  check "a round with a bad setting ends with exit 64" is "$?" 64
-  check "  its error file, empty until then, starts with the Satellites first line" is \
-    "$(head -1 "$HOME/Library/Logs/satellites/auto-cleanup.err")" "# Satellites log file. Satellites may move it to <name>.1 when it is large."
-  check "  and holds the error" has "$HOME/Library/Logs/satellites/auto-cleanup.err" "^satellites auto-cleanup: CLEANUP_BUDGET_SECS must be a number"
+  check "a hidden folder that an earlier round left: a round without --apply names it" has "$T/out" \
+    "^would-delete  *$R/.satellites-deleting-0123456789abcdef (the rest of a delete that an earlier round began)$"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "  with --apply it is removed" [ ! -e "$R/.satellites-deleting-0123456789abcdef" ]
+  check "  a symlink with such a name is never followed, and any other hidden folder stays" \
+    test -d "$E/away" -a -d "$R/.satellites-deleting-short" -a -d "$R/.hidden/Build"
+
+  # The log is never opened through a symlink; what a round deletes must be written down.
+  mkbuilt "$R/next"
+  mv "$(aclog)" "$T/log-aside" && ln -s "$T/victim" "$(aclog)"
+  "$S/auto-cleanup" --apply >"$T/out" 2>"$T/err"
+  check "a log that is a symlink: the round ends before it deletes (exit 1)" is "$?" 1
+  check "  it says so" has "$T/err" "^satellites auto-cleanup: cannot write the log $(aclog) "
+  check "  nothing was written through the symlink" [ ! -e "$T/victim" ]
+  check "  nothing was deleted" [ -d "$R/next/Build" ]
+  rm "$(aclog)" && mv "$T/log-aside" "$(aclog)"
+  rm "$R/.satellites-root"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "a shared build folder without the file of setup: nothing in it is looked at" [ -d "$R/next/Build" ]
+  for d in "--bogus" "--apply --dry-run" "--xcode-caches --no-xcode-caches"; do
+    # shellcheck disable=SC2086 # the options
+    "$S/auto-cleanup" $d >"$T/out" 2>&1
+    check "auto-cleanup $d: exit 64" is "$?" 64
+  done
+  PROTECTED_SIMS=not-a-udid "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "a PROTECTED_SIMS that cannot be read stops the round before anything (exit 64)" is "$?" 64
+  check "  the message starts with the command that was run" has "$T/out" "^satellites auto-cleanup: PROTECTED_SIMS holds"
+  unset HEALTH_LOW_FREE_GB
 }
 
-# Act mode deletes only what the report's checks call safe: idle build folders in the folders
-# that you opted into, and leftover simulators that job-sim recorded. Everything else is kept:
-# in use, fresh, with work of yours inside, reached through a symlink, protected, not recorded.
-test_auto_cleanup_act() {
-  new_env auto_cleanup_act
-  local R=$T/roots/shared L=$T/roots/listed E=$T/elsewhere X=$HOME/Library/Developer/Xcode/DerivedData
-  local D=$HOME/Library/Developer/CoreSimulator/Devices d before owner dead holder named
-  tree() { find "$T/roots" "$E" "$HOME/Library/Developer" "$HOME/.Trash" | LC_ALL=C sort; }
+# Item 3: simulators that a job left behind go through `job-sim delete`, with its checks.
+test_auto_cleanup_sims() {
+  new_env auto_cleanup_sims
+  local D=$HOME/Library/Developer/CoreSimulator/Devices owner dead
+  export HEALTH_LOW_FREE_GB=0
   config "PROTECTED_SIMS=$PROT\n"
-  mkdir -p "$R" "$L" "$E/outside"
-  echo "made by satellites setup" >"$R/.satellites-root"
-  for d in old fresh open named git link-out archive edited; do mkdd "$R/build-$d"; done
-  mkdir -p "$R/build-git/work/.git" "$R/build-archive/Build/Products/MyApp.xcarchive" "$R/notes/drafts"
-  # A Swift package checkout with an edit of yours. (Without git the folder there is no checkout at all: kept too.)
-  mkdir -p "$R/build-edited/SourcePackages/checkouts"
-  mkpkg "$R/build-edited/SourcePackages/checkouts/Pkg"
-  mkdir -p "$R/build-edited/SourcePackages/checkouts/Pkg/Sources"
-  echo "let answer = 43 // my fix" >"$R/build-edited/SourcePackages/checkouts/Pkg/Sources/Lib.swift"
-  echo "my only copy" >"$R/build-git/work/notes.txt"
-  echo "not build output" >"$R/notes/drafts/plan.txt"
-  echo "outside the roots" >"$E/outside/keep.txt"
-  ln -s "$E/outside" "$R/build-link-out/Build/out"
-  mkdd "$E/linked-build"
-  ln -s "$E/linked-build" "$R/build-link" # a symlink in the root, to a build folder outside it
-  mkdd "$L/listed-old"
-  mkdd "$X/App-abc" # Xcode's own DerivedData: not opted in
-  # What a build folder can hold: all of it must go with the folder, and nothing else.
-  mkdir -p "$R/build-old/Build/Products/Debug/deep/er/and/deeper"
-  ln -s Intermediates.noindex "$R/build-old/Build/Latest" # a symlink that stays inside
-  ln -s nothing-here "$R/build-old/Build/dangling"
-  echo x >"$R/build-old/Build/Products/Debug/Café 1 ☕.txt"
-  echo x >"$R/build-old/Build/Products/Debug/deep/er/and/deeper/read-only"
-  chmod 444 "$R/build-old/Build/Products/Debug/deep/er/and/deeper/read-only"
-  mkfifo "$R/build-old/Build/pipe"
   sleep 120 &
   owner=$!
   sleep 120 &
   dead=$!
-  mksim "$PROT" "job-sim-mine-aaaaaa" # protected, and recorded
-  mkrec "$PROT" "job-sim-mine-aaaaaa"
-  mksim "$JOB" "job-sim-done-bbbbbb" # a leftover: its job is gone
-  mkrec "$JOB" "job-sim-done-bbbbbb"
-  mksim "$LEAK" "job-sim-leak-cccccc" Booted # the booted leftover of a killed job
-  mkrec "$LEAK" "job-sim-leak-cccccc" "$dead"
-  mksim "$NOREC" "job-sim-stray-dddddd" # the name prefix, but no record
-  mksim "$BUSY" "job-sim-busy-eeeeee" # its job still runs
-  mkrec "$BUSY" "job-sim-busy-eeeeee" "$owner"
-  mksim "$OTHER" "iPhone 17" # a simulator of your own
+  mksim "$PROT" "job-sim-mine-aaaaaa" && mkrec "$PROT" "job-sim-mine-aaaaaa"   # protected, and recorded
+  mksim "$JOB" "job-sim-done-bbbbbb" && mkrec "$JOB" "job-sim-done-bbbbbb"     # a leftover: its job is gone
+  mksim "$LEAK" "job-sim-leak-cccccc" Booted && mkrec "$LEAK" "job-sim-leak-cccccc" "$dead" # booted, left by a killed job
+  mksim "$NOREC" "job-sim-stray-dddddd"                                         # the name prefix, but no record
+  mksim "$BUSY" "job-sim-busy-eeeeee" && mkrec "$BUSY" "job-sim-busy-eeeeee" "$owner" # its job still runs
+  mksim "$OTHER" "iPhone 17"                                                    # a simulator of your own
   kill "$dead"
   wait "$dead" 2>/dev/null
-  old "$T/roots" "$E" "$X" "$D"
-  touch "$R/build-fresh/Build/Intermediates.noindex/f"
-  (exec 3<"$R/build-open/info.plist"; echo open >"$T/held"; exec sleep 120) &
-  holder=$!
-  waitfor "$T/held"
-  python3 -c 'import time; time.sleep(120)' "$R/build-named" &
-  named=$!
-  sleep 0.5
-  export DERIVED_DATA_ROOT=$R CLEANUP_DERIVED_ROOTS=$L CLEANUP_AUTO_FREE_TARGET_GB=0
-  before=$(tree)
+  old "$D"
+  "$S/auto-cleanup" >"$T/out" 2>&1
+  check "a round without --apply names the leftover simulator" has "$T/out" "^would-delete  *job-sim-done-bbbbbb $JOB (simulator that a job left behind)$"
+  check "  it says why the booted leftover stays, in the words of job-sim" has "$T/out" "^kept  *job-sim-leak-cccccc $LEAK (job-sim delete refused it: .*it is Booted, not Shutdown"
+  check "  and deletes nothing" hasnt "$STUB_STATE/calls" "simctl delete"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "a round in act mode exits 0" is "$?" 0
-  check "it deleted the idle build folder in the root that setup made" [ ! -e "$R/build-old" ]
-  check "  and the one in the folder that you listed" [ ! -e "$L/listed-old" ]
-  check "  and the leftover simulator, through job-sim (stub)" has "$STUB_STATE/calls" "simctl delete $JOB"
-  check "it deleted no other simulator: not the protected one, the booted one, the one without a record, the one whose job runs" is \
+  check "with --apply the leftover simulator is deleted, through job-sim (stub)" has "$STUB_STATE/calls" "simctl delete $JOB"
+  check "  and no other one: not the protected one, the booted one, the one without a record, the one whose job runs" is \
     "$(count "$STUB_STATE/calls" "simctl delete")" 1
-  check "  and shut none down" hasnt "$STUB_STATE/calls" "simctl shutdown"
-  check "a fresh build folder is kept" [ -d "$R/build-fresh/Build" ]
-  check "a build folder with an open file is kept: in use" [ -d "$R/build-open/Build" ]
-  check "a build folder that a command line names is kept: in use" [ -d "$R/build-named/Build" ]
-  check "a build folder that holds a git repository is kept: it may hold work of yours" has "$R/build-git/work/notes.txt" "my only copy"
-  check "a build folder with an edit of yours in a Swift package checkout is kept" has \
-    "$R/build-edited/SourcePackages/checkouts/Pkg/Sources/Lib.swift" "my fix"
-  check "a build folder that holds an Xcode archive is kept" [ -d "$R/build-archive/Build/Products/MyApp.xcarchive" ]
-  check "a build folder with a symlink that leads out of it is kept" [ -L "$R/build-link-out/Build/out" ]
-  check "  and so is what the symlink points to" has "$E/outside/keep.txt" "outside the roots"
-  check "a symlink in the root is never followed: the build folder behind it is kept" [ -d "$E/linked-build/Build" ]
-  check "  and so is the symlink" [ -L "$R/build-link" ]
-  check "a folder that is not build output is kept" has "$R/notes/drafts/plan.txt" "not build output"
-  check "Xcode's own DerivedData, which is not opted in, is kept" [ -d "$X/App-abc/Build" ]
-  check "nothing else is gone: every path that is gone was in one of the two deleted folders" is \
-    "$(LC_ALL=C comm -23 <(printf '%s\n' "$before") <(tree) | grep -cv -e "^$R/build-old" -e "^$L/listed-old")" 0
-  check "  and nothing is new: not in the roots (no quarantine folder is left), not next to them, not in the Trash" is \
-    "$(LC_ALL=C comm -13 <(printf '%s\n' "$before") <(tree) | wc -l | tr -d ' ')" 0
-  check "no record of a move is left" is "$(find "$HOME/.cache/satellites/auto-cleanup/moved" -type f 2>/dev/null | wc -l | tr -d ' ')" 0
-  check "one line for each deleted item: the build folder, with its size" has "$T/out" "^deleted  *[0-9.]*GB $R/build-old (build folder, idle [0-9]* days)$"
-  check "  the listed one" has "$T/out" "^deleted  *[0-9.]*GB $L/listed-old (build folder, idle "
-  check "  the simulator" has "$T/out" "^deleted  *[0-9.]*GB job-sim-done-bbbbbb $JOB (job simulator, idle "
-  check "  and no line for a deleted item that was kept" is "$(grep -c '^deleted ' "$T/out")" 3
-  check "the summary: act mode, what was freed, the free space before and after" has "$T/out" \
-    "^done, act mode: deleted 3 items and freed [0-9.]* GB (by size); [0-9.]* GB were free before, [0-9.]* GB are free now\.$"
-  check "the log holds the lines, each with its time" has "$(aclog)" "^20[0-9-]* [0-9:]* deleted  *[0-9.]*GB $R/build-old"
-  check "the last run is written down for satellites status" has "$HOME/.cache/satellites/auto-cleanup/last-run" \
-    "^20[0-9-]* [0-9:]*: done, act mode: deleted 3 items"
+  check "  none was shut down" hasnt "$STUB_STATE/calls" "simctl shutdown"
+  check "  its line" has "$T/out" "^deleted  *job-sim-done-bbbbbb $JOB (simulator that a job left behind)$"
+  check "  the log has the line, and no line for a simulator that stays" is "$(grep -c "job-sim-" "$(aclog)")" 1
+  kill "$owner"
+  wait "$owner" 2>/dev/null
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "a second round finds nothing more to delete" has "$T/out" "^done, act mode: nothing was deleted; [0-9.]* GB are free\.$"
-  kill "$holder" "$named" "$owner" 2>/dev/null
-  wait "$holder" "$named" "$owner" 2>/dev/null
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "once nothing uses them, the next round deletes the two build folders that were in use" test ! -e "$R/build-open" -a ! -e "$R/build-named"
-  check "  and the simulator whose job has ended" has "$STUB_STATE/calls" "simctl delete $BUSY"
-  check "  and nothing else" has "$T/out" "^done, act mode: deleted 3 items "
-  check "  the booted leftover, the protected simulator and the one without a record are still there" is \
-    "$(count "$STUB_STATE/calls" "simctl delete")" 2
-
-  # The quarantine folder must be a real folder of yours inside the root: a symlink there is never followed.
-  mkdd "$R/build-next" && old "$R/build-next"
-  mkdir -p "$T/away"
-  ln -s "$T/away" "$R/.satellites-quarantine"
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "a quarantine folder that is a symlink: the build folder is kept" [ -d "$R/build-next/Build" ]
-  check "  nothing was moved through the symlink" is "$(find "$T/away" -mindepth 1 | wc -l | tr -d ' ')" 0
-  check "  the round says why" has "$T/out" "^kept  *$R/build-next (the quarantine folder $R/\.satellites-quarantine is not a folder of yours"
-  rm "$R/.satellites-quarantine"
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "without that symlink, the next round deletes the folder" [ ! -e "$R/build-next" ]
+  check "once its job has ended, the next round deletes that simulator too" has "$STUB_STATE/calls" "simctl delete $BUSY"
+  unset HEALTH_LOW_FREE_GB
 }
 
-# The checks run again right before each delete, and once more after the move into the
-# quarantine folder: what changed since the round first looked is kept, or put back.
-test_auto_cleanup_recheck() {
-  new_env auto_cleanup_recheck
-  local R=$T/roots/shared M=$HOME/.cache/satellites/auto-cleanup/moved Q
-  Q=$R/.satellites-quarantine
-  mkdir -p "$R"
-  echo "made by satellites setup" >"$R/.satellites-root"
-  export DERIVED_DATA_ROOT=$R CLEANUP_AUTO_FREE_TARGET_GB=0
-  # The third list of the devices is the gate's, right before the first delete: after the round
-  # looked at the folder, and before the checks of the delete run.
-  mkdd "$R/build-late" && old "$R/build-late"
-  on_list 3 fresh ": >'$R/build-late/Build/written-after-the-look'"
-  STUB_AFTER_LIST=$T/fresh "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "a file written into a build folder after the round looked at it: the round still exits 0" is "$?" 0
-  check "  the folder is kept" [ -f "$R/build-late/Build/written-after-the-look" ]
-  check "  the round says so: the checks ran again right before the delete" has "$T/out" "^kept  *$R/build-late (changed recently)$"
-  check "  nothing was deleted" has "$T/out" "^done, act mode: nothing was deleted"
-  check "  no quarantine folder is left" [ ! -e "$Q" ]
-  rm -rf "$R/build-late"
-
-  # A change between the last check and the move: seen in the quarantine folder, and put back.
-  mkdd "$R/build-moved" && old "$R/build-moved"
-  ITEM=$R/build-moved ac_py '
-real = ac.rename_excl_at
-def late(from_fd, name, to_fd, new):
-    if not os.environ.get("DONE"):
-        os.environ["DONE"] = "1"
-        open(os.path.join(os.environ["ITEM"], "Build", "written-during-the-move"), "w").close()
-    return real(from_fd, name, to_fd, new)
-ac.rename_excl_at = late
-sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
-  check "a file written into a build folder between the last check and the move: the folder is put back" [ -f "$R/build-moved/Build/written-during-the-move" ]
-  check "  whole" [ -f "$R/build-moved/Build/Intermediates.noindex/f" ]
-  check "  the round says so" has "$T/out" "^put-back  *$R/build-moved (changed recently"
-  check "  no quarantine folder is left" [ ! -e "$Q" ]
-  check "  and no record of the move" is "$(find "$M" -type f 2>/dev/null | wc -l | tr -d ' ')" 0
-  rm -rf "$R/build-moved"
-
-  # A build that starts at the moment of the move: it has a file of the folder open, and makes
-  # the folder anew at the old path. The folder cannot go back, so it waits in quarantine.
-  mkdd "$R/build-taken" && old "$R/build-taken"
-  ITEM=$R/build-taken HOLD=$T/holder ac_py '
-import subprocess
-real = ac.rename_excl_at
-def taken(from_fd, name, to_fd, new):
-    if os.environ.get("DONE"):
-        return real(from_fd, name, to_fd, new)
-    os.environ["DONE"] = "1"
-    item = os.environ["ITEM"]
-    holder = subprocess.Popen(["/bin/sleep", "60"], stdin=open(os.path.join(item, "info.plist")))
-    with open(os.environ["HOLD"], "w") as f:
-        f.write(str(holder.pid))
-    real(from_fd, name, to_fd, new)
-    os.mkdir(item)
-ac.rename_excl_at = taken
-sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
-  check "a build folder that is in use right after the move, and whose old path exists again: it waits in quarantine, whole" \
-    test -f "$Q"/2*/Build/Intermediates.noindex/f
-  check "  the folder that was made anew at the old path is left alone" [ -d "$R/build-taken" ]
-  check "  the round says that it waits, and for what" has "$T/out" "^waiting  *$Q/2[0-9a-f-]* (was $R/build-taken: in use; it is removed when nothing uses it)$"
-  check "  the record of the move is kept" is "$(find "$M" -type f | wc -l | tr -d ' ')" 1
-  check "  the summary counts it" has "$T/out" "^done, act mode: nothing was deleted; .* 1 folder waits in a quarantine folder\.$"
+# Item 4: the second opt-in. Only with --xcode-caches: the folders directly in Xcode's
+# DerivedData, idle 72 hours, and the shut-down clones of Xcode's testing set, idle 6 hours.
+test_auto_cleanup_xcode() {
+  new_env auto_cleanup_xcode
+  local X=$HOME/Library/Developer/Xcode/DerivedData C=$HOME/Library/Developer/XCTestDevices u
+  local C1=AAAAAAAA-0000-4000-8000-000000000011 C2=BBBBBBBB-0000-4000-8000-000000000012 C3=CCCCCCCC-0000-4000-8000-000000000013
+  local C4=DDDDDDDD-0000-4000-8000-000000000014 C5=EEEEEEEE-0000-4000-8000-000000000015
+  export HEALTH_LOW_FREE_GB=0
+  clone() { # udid state [hours] -> a clone in the testing set of the xcrun stub, with its folder
+    mkdir -p "$C/$1/data" && echo x >"$C/$1/data/f" && aged "${3:-100}" "$C/$1"
+    python3 -c 'import json, os, sys
+p = os.path.join(os.environ["STUB_STATE"], "devices.json")
+try:
+    d = json.load(open(p))
+except (OSError, ValueError):
+    d = {"default": [], "testing": []}
+d["testing"].append({"udid": sys.argv[1], "name": "Clone 1 of iPhone 17", "state": sys.argv[2], "isAvailable": True})
+json.dump(d, open(p, "w"))' "$1" "$2"
+  }
+  mkdir -p "$X/App-old/Build" "$X/App-fresh/Build" "$X/ModuleCache.noindex" "$X/App-archive/x/MyApp.xcarchive" "$T/else"
+  echo "saved here by hand" >"$X/App-old/Build/notes.txt"
+  ln -s "$T/else" "$X/App-link"
+  old "$X"
+  aged 10 "$X/App-fresh"
+  clone "$C1" Shutdown
+  clone "$C2" Booted
+  clone "$C3" Shutdown 2
+  clone "$C4" Shutdown
+  clone "$C5" Shutdown
+  rm -rf "${C:?}/$C5" # a clone that simctl lists, without a folder: nothing proves it idle
+  config "PROTECTED_SIMS=$C4\n"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "while a process still has a file of it open, the next round leaves it there" test -f "$Q"/2*/Build/Intermediates.noindex/f
-  check "  and says so" has "$T/out" "^waiting  *$Q/2[0-9a-f-]* (was $R/build-taken: in use"
-  kill "$(cat "$T/holder")" 2>/dev/null
-  while alive "$(cat "$T/holder")"; do sleep 0.1; done
-  "$S/auto-cleanup" >"$T/out" 2>&1
-  check "a round in watch mode says what act mode would finish" has "$T/out" "^would-delete  *[0-9.]*GB $Q/2[0-9a-f-]* (was $R/build-taken: "
-  check "  and leaves it there" test -f "$Q"/2*/Build/Intermediates.noindex/f
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "once nothing uses it, the next round in act mode removes it" [ ! -e "$Q" ]
-  check "  and says what it finished" has "$T/out" "^deleted  *[0-9.]*GB $R/build-taken (the delete that an earlier round began)$"
-  check "  its record is gone" is "$(find "$M" -type f | wc -l | tr -d ' ')" 0
-  check "  the folder at the old path is still there" [ -d "$R/build-taken" ]
-
-  # A root that you listed through a symlink: a build names its folders by that path. A command
-  # that starts at the moment of the move, and names the folder so, has no file of it open yet:
-  # the folder is in use all the same, and goes back.
-  mkdir -p "$T/real-root"
-  ln -s "$T/real-root" "$T/via-link"
-  mkdd "$T/real-root/build-named" && old "$T/real-root/build-named"
-  CLEANUP_DERIVED_ROOTS=$T/via-link NAMED=$T/via-link/build-named HOLD=$T/namer ac_py '
-import subprocess
-real = ac.rename_excl_at
-def named(from_fd, name, to_fd, new):
-    if not os.environ.get("DONE"):
-        os.environ["DONE"] = "1"
-        namer = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", os.environ["NAMED"]])
-        with open(os.environ["HOLD"], "w") as f:
-            f.write(str(namer.pid))
-        import time
-        time.sleep(1)  # until ps shows it
-    return real(from_fd, name, to_fd, new)
-ac.rename_excl_at = named
-sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
-  check "a build folder that a command names through the symlink of its root, right at the move: it is put back" \
-    [ -f "$T/real-root/build-named/Build/Intermediates.noindex/f" ]
-  check "  the round says why" has "$T/out" "^put-back  *$T/real-root/build-named (in use, seen right after the move"
-  check "  no quarantine folder is left in that root" [ ! -e "$T/real-root/.satellites-quarantine" ]
-  kill "$(cat "$T/namer")" 2>/dev/null
-  while alive "$(cat "$T/namer")"; do sleep 0.1; done
-  CLEANUP_DERIVED_ROOTS=$T/via-link "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "once that command has ended, the next round deletes the folder: found under the real path of the root" [ ! -e "$T/real-root/build-named" ]
-  check "  the symlink of the root is still there" [ -L "$T/via-link" ]
-}
-
-# A round that dies between two steps of a delete leaves the folder either at its path or in the
-# quarantine folder of its root, with a record. The next round in act mode finishes the delete.
-# Only a folder with such a record is ever removed from a quarantine folder.
-test_auto_cleanup_crash() {
-  new_env auto_cleanup_crash
-  local R=$T/roots/shared M=$HOME/.cache/satellites/auto-cleanup/moved Q entry f
-  Q=$R/.satellites-quarantine
-  mkdir -p "$R" "$T/outside"
-  echo "made by satellites setup" >"$R/.satellites-root"
-  echo "outside the roots" >"$T/outside/keep.txt"
-  export DERIVED_DATA_ROOT=$R CLEANUP_AUTO_FREE_TARGET_GB=0
-  dies_after_move() { ac_py 'ac.remove_tree = lambda *a: os._exit(9)
-sys.exit(ac.main(["--apply"]))'; }
-
-  mkdd "$R/build-a" && old "$R/build-a"
-  dies_after_move >"$T/out" 2>&1
-  check "(a round that dies right after it moved a build folder: exit 9)" is "$?" 9
-  check "  the folder is in the quarantine folder of its root, whole" test -f "$Q"/2*/Build/Intermediates.noindex/f
-  check "  and no longer at its path" [ ! -e "$R/build-a" ]
-  check "  one record of the move is there" is "$(find "$M" -type f | wc -l | tr -d ' ')" 1
-  entry=$(ls "$Q")
-  mkdir -p "$Q/not-moved-here"
-  echo "mine" >"$Q/not-moved-here/keep.txt"
-  ln -s "$T/outside" "$Q/$entry/Build/out" # a symlink that leads out of the root
-  "$S/auto-cleanup" >"$T/out" 2>&1
-  check "a round in watch mode does not finish the delete" [ -f "$Q/$entry/info.plist" ]
-  check "  it says what a round in act mode would finish" has "$T/out" \
-    "^would-delete  *[0-9.]*GB $Q/$entry (was $R/build-a: an earlier round in act mode moved it there and did not finish)$"
-  mv "$R/.satellites-root" "$T/mark"
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "in a root that is no longer opted in, a round in act mode does not finish it either" [ -f "$Q/$entry/info.plist" ]
-  check "  it says why" has "$T/out" "^kept  *$Q/$entry (was $R/build-a: its root is no longer a folder that you opted into)$"
-  mv "$T/mark" "$R/.satellites-root"
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "the next round in act mode finishes the delete (exit 0)" is "$?" 0
-  check "  the folder is gone" [ ! -e "$Q/$entry" ]
-  check "  its record is gone" is "$(find "$M" -type f | wc -l | tr -d ' ')" 0
-  check "  the round says what it finished" has "$T/out" "^deleted  *[0-9.]*GB $R/build-a (the delete that an earlier round began)$"
-  check "  a symlink inside it was removed, not followed: what it points to is still there" has "$T/outside/keep.txt" "outside the roots"
-  check "a folder in the quarantine folder without a record of a move is never removed" has "$Q/not-moved-here/keep.txt" "mine"
-  check "  the round says so" has "$T/out" "^kept  *$Q/not-moved-here (.*no record of a move"
-  rm -rf "$Q"
-
-  mkdd "$R/build-b" && old "$R/build-b"
-  ac_py 'ac.rename_excl_at = lambda *a: os._exit(9)
-sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
-  check "a round that dies right before the move: the folder is still at its path, whole" [ -f "$R/build-b/Build/Intermediates.noindex/f" ]
-  check "  the record of the move that never happened is left" is "$(find "$M" -type f | wc -l | tr -d ' ')" 1
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "the next round drops that record, and deletes the folder like any other" [ ! -e "$R/build-b" ]
-  check "  no record is left" is "$(find "$M" -type f | wc -l | tr -d ' ')" 0
-  check "  and no quarantine folder" [ ! -e "$Q" ]
-
-  mkdd "$R/build-c" && mkdir -p "$R/build-c/Build/Products/a/b"
-  for f in 1 2 3 4 5 6; do echo x >"$R/build-c/Build/Products/a/b/$f"; done
-  old "$R/build-c"
-  ac_py 'real, n = ac.remove_tree, [0]
-def half(parent_fd, name, ident, check):
-    def dies():
-        n[0] += 1
-        if n[0] > 4:
-            os._exit(9)
-        check()
-    return real(parent_fd, name, ident, dies)
-ac.remove_tree = half
-sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
-  check "a round that dies in the middle of the removal: a part of the folder is left in quarantine" [ -n "$(find "$Q" -mindepth 2 2>/dev/null | head -1)" ]
-  check "  with its record" is "$(find "$M" -type f | wc -l | tr -d ' ')" 1
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "the next round removes the rest" [ ! -e "$Q" ]
-  check "  and the record" is "$(find "$M" -type f | wc -l | tr -d ' ')" 0
-
-  # A file that cannot be removed: no mode is changed to remove it. The folder waits in
-  # quarantine, the round names the file, and a later round removes the rest.
-  mkdd "$R/build-e" && mkdir -p "$R/build-e/Build/locked" && echo x >"$R/build-e/Build/locked/f"
-  old "$R/build-e"
-  chmod 555 "$R/build-e/Build/locked"
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "a build folder with a file that cannot be removed (in a folder without write permission): the round exits 0" is "$?" 0
-  check "  that file is left where the round found it, in quarantine" test -f "$Q"/2*/Build/locked/f
-  check "  the round names it" has "$T/out" \
-    "^waiting  *$Q/2[0-9a-f-]* (was $R/build-e: it could not be removed (Build/locked/f: Permission denied); what is left of it stays there)$"
-  check "  the mode of its folder is as it was" is "$(stat -f %Lp "$Q"/2*/Build/locked)" 555
-  chmod 755 "$Q"/2*/Build/locked
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "once the file can be removed, the next round removes the rest" [ ! -e "$Q" ]
-
-  # TERM in the middle of a delete (launchd stops the job, setup switches the mode): the round says
-  # so in its last line, and what it had moved waits for the next round.
-  mkdd "$R/build-f" && old "$R/build-f"
-  PIDFILE=$T/in-removal ac_py 'import time
-def slow(*a):
-    with open(os.environ["PIDFILE"], "w") as f:
-        f.write(str(os.getpid()))
-    time.sleep(60)
-ac.remove_tree = slow
-sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1 &
-  f=$!
-  waitfor "$T/in-removal"
-  kill -TERM "$(cat "$T/in-removal")"
-  wait "$f"
-  check "a round that gets TERM in the middle of a delete ends with exit 143 (128 + TERM)" is "$?" 143
-  check "  its last line says that it was interrupted" has "$T/out" "^stopped: the round was interrupted; nothing was deleted\. [0-9.]* GB are free\. 1 folder waits in a quarantine folder\.$"
-  check "  the folder is in quarantine, whole" test -f "$Q"/2*/Build/Intermediates.noindex/f
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "the next round finishes that delete" [ ! -e "$Q" ]
-
-  mkdd "$R/build-d" && old "$R/build-d"
-  dies_after_move >"$T/out" 2>&1
-  entry=$(ls "$Q")
-  mv "$Q/$entry" "$T/moved-away"
-  mkdir -p "$Q/$entry"
-  echo "another folder" >"$Q/$entry/keep.txt"
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "another folder under the name of a recorded one in the quarantine folder is never removed" has "$Q/$entry/keep.txt" "another folder"
-  check "  the round says so" has "$T/out" "^kept  *$Q/$entry (was $R/build-d: it is not the folder that was moved there)$"
-}
-
-# The free-space target: below it, the idle times shorten, the longest idle items first, and only
-# until the gap to the target is covered. The floor: never an item that was used in the last
-# CLEANUP_AUTO_FLOOR_HOURS, whatever the free space and the other settings are.
-test_auto_cleanup_target() {
-  new_env auto_cleanup_target
-  local R=$T/roots/shared D=$HOME/Library/Developer/CoreSimulator/Devices d
-  mkdir -p "$R"
-  echo "made by satellites setup" >"$R/.satellites-root"
-  for d in 100 30 10 2; do mkdd "$R/idle-${d}h" && aged "$d" "$R/idle-${d}h"; done
-  mksim "$JOB" "job-sim-idle-aaaaaa"
-  mkrec "$JOB" "job-sim-idle-aaaaaa"
-  aged 10 "$D/$JOB"
-  export DERIVED_DATA_ROOT=$R
-  would() { sed -n 's/^would-delete .*idle-\([0-9]*h\) (.*/\1/p; s/^would-delete .* \(job-sim-idle\)-.*/\1/p' "$T/out" | tr '\n' ' '; }
-
-  CLEANUP_AUTO_FREE_TARGET_GB=0 "$S/auto-cleanup" >"$T/out" 2>&1
-  check "without a target (0): only what was idle for the usual time (72 h for a build folder, 2 days for a simulator)" is "$(would)" "100h "
-  CLEANUP_AUTO_FREE_TARGET_GB=99999999 "$S/auto-cleanup" >"$T/out" 2>&1
-  check "below the target: the idle times shorten, the longest idle first; an item used in the last 6 hours is never offered" is \
-    "$(would)" "100h 30h 10h job-sim-idle "
-  check "  a line for an item that goes sooner says so, and why" has "$T/out" \
-    "^would-delete  *[0-9.]*GB $R/idle-30h (build folder, idle [0-9]* h; sooner than the usual 72 h, because less than 99999999.0 GB is free)$"
-  check "  a line for an item that was idle for the usual time does not" has "$T/out" "^would-delete  *[0-9.]*GB $R/idle-100h (build folder, idle 4 days)$"
-  CLEANUP_AUTO_FREE_TARGET_GB=99999999 CLEANUP_AUTO_FLOOR_HOURS=24 "$S/auto-cleanup" >"$T/out" 2>&1
-  check "with a floor of 24 hours: nothing that was used in the last 24 hours" is "$(would)" "100h 30h "
-  CLEANUP_AUTO_FREE_TARGET_GB=0 CLEANUP_SHARED_DERIVED_IDLE_HOURS=1 CLEANUP_SIM_IDLE_DAYS=0.01 "$S/auto-cleanup" >"$T/out" 2>&1
-  check "the floor holds for the usual idle times too: set to 1 hour, they still count as 6 hours" is "$(would)" "100h 10h 30h job-sim-idle "
-  for d in 0 0.5 -6 soon; do
-    CLEANUP_AUTO_FREE_TARGET_GB=99999999 CLEANUP_AUTO_FLOOR_HOURS=$d "$S/auto-cleanup" --apply >"$T/out" 2>&1
-    check "a floor of '$d' hours is refused (exit 64): the floor is 1 hour or more, never zero" is "$?" 64
-    check "  the message names the setting" has "$T/out" "^satellites auto-cleanup: CLEANUP_AUTO_FLOOR_HOURS must be "
-  done
-  CLEANUP_AUTO_FREE_TARGET_GB=-1 "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "a negative target is refused (exit 64)" is "$?" 64
-  # The config rules hold for these settings as for every other one: a key on two lines stops the
-  # round, and a key without a value keeps its default.
-  config "CLEANUP_AUTO_FREE_TARGET_GB=99999999\nCLEANUP_AUTO_FLOOR_HOURS=24\nCLEANUP_AUTO_FLOOR_HOURS=12\n"
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "the floor on two lines of the config: the round stops (exit 64)" is "$?" 64
-  check "  it names both lines" has "$T/out" "^satellites auto-cleanup: line 3 of .* sets CLEANUP_AUTO_FLOOR_HOURS again (line 2 sets it too)"
-  config "CLEANUP_AUTO_FREE_TARGET_GB=99999999\nCLEANUP_AUTO_FLOOR_HOURS=\n"
-  "$S/auto-cleanup" >"$T/out" 2>&1
-  check "the floor without a value in the config keeps its default of 6 hours" is "$(would)" "100h 30h 10h job-sim-idle "
-  config "CLEANUP_AUTO_FREE_TARGET_GB=0\nCLEANUP_AUTO_FLOOR_HOURS=24\n"
-  CLEANUP_AUTO_FREE_TARGET_GB=99999999 "$S/auto-cleanup" >"$T/out" 2>&1
-  check "the settings are read from the config file, and the environment wins over it" is "$(would)" "100h 30h "
-  rm "$HOME/.config/satellites/config"
-  check "none of these deleted anything" test -d "$R/idle-100h" -a -d "$R/idle-30h" -a -d "$R/idle-10h" -a -d "$R/idle-2h"
-
-  # Act mode, with the free space just below a target of 41 GB (the test gives the reading):
-  # the gap is smaller than any one of the folders.
-  short_by_2k() { CLEANUP_AUTO_FREE_TARGET_GB=41 ac_py 'ac.free_bytes = lambda path: 41 * 2 ** 30 - 2048
-sys.exit(ac.main(["--apply"]))'; }
-  short_by_2k >"$T/out" 2>&1
-  check "what the usual idle time frees covers the gap to the target: nothing goes sooner" is \
-    "$(ls "$R" | tr '\n' ' ')" "idle-10h idle-2h idle-30h "
-  check "  the simulator is kept too" hasnt "$STUB_STATE/calls" "simctl delete"
-  short_by_2k >"$T/out" 2>&1
-  check "below the target with nothing idle for the usual time: the longest idle folder goes, and no more than the gap needs" is \
-    "$(ls "$R" | tr '\n' ' ')" "idle-10h idle-2h "
-  check "  the line says that it went sooner" has "$T/out" "^deleted  *[0-9.]*GB $R/idle-30h (build folder, idle [0-9]* h; sooner than the usual 72 h, because less than 41.0 GB is free)$"
-  check "  the simulator is still kept" hasnt "$STUB_STATE/calls" "simctl delete"
-  CLEANUP_AUTO_FREE_TARGET_GB=99999999 "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "far below the target: everything that was idle for 6 hours goes, and the folder that was used 2 hours ago stays" is \
-    "$(ls "$R" | tr '\n' ' ')" "idle-2h "
-  check "  the leftover simulator goes too, through job-sim (stub)" has "$STUB_STATE/calls" "simctl delete $JOB"
-  check "  the summary counts both" has "$T/out" "^done, act mode: deleted 2 items and freed "
-}
-
-# A round never runs while a build or a test runs or holds a slot. When a check cannot run, it
-# deletes nothing and says why. It ends at its time limit, and the off file stops every delete.
-test_auto_cleanup_gate() {
-  new_env auto_cleanup_gate
-  local R=$T/roots/shared bg sl
-  mkdir -p "$R"
-  echo "made by satellites setup" >"$R/.satellites-root"
-  mkdd "$R/build-old" && old "$R/build-old"
-  export DERIVED_DATA_ROOT=$R CLEANUP_AUTO_FREE_TARGET_GB=0
-
-  HEAVY_MIN=1 HEAVY_MAX=1 "$S/heavy-slot" -- sh -c 'echo $$ >"$0"; while [ ! -e "$1" ]; do sleep 0.1; done' \
-    "$T/pid1" "$T/release1" >"$T/bg" 2>&1 &
-  bg=$!
-  waitfor "$T/pid1"
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "while a job holds a heavy slot, a round in act mode is skipped (exit 0)" is "$?" 0
-  check "  it says why and how much space is free, in its one line" has "$T/out" \
-    "^skipped: a build or a test holds a slot (heavy slot 1); nothing was looked at, and nothing was deleted\. [0-9.]* GB are free\.$"
-  check "  and prints no other line" is "$(wc -l <"$T/out" | tr -d ' ')" 1
-  check "  nothing was deleted" [ -d "$R/build-old/Build" ]
-  check "  the log has the line" has "$(aclog)" "^20[0-9-]* [0-9:]* skipped: a build or a test holds a slot (heavy slot 1)"
-  check "  and so has the last run, for satellites status" has "$HOME/.cache/satellites/auto-cleanup/last-run" ": skipped: a build or a test holds a slot"
-  "$S/auto-cleanup" >"$T/out" 2>&1
-  check "a round in watch mode is skipped too: it does not even look" has "$T/out" "^skipped: .*nothing was looked at"
-  touch "$T/release1"
-  wait "$bg"
-  BUILD_LOCK_SLOTS=1 XCODEBUILD_REAL=$STUBS/xcodebuild-real STUB_HOLD=$T/release2 "$S/xcodebuild-lock" build -scheme App >"$T/bg" 2>&1 &
-  bg=$!
-  waitfor "$STUB_STATE/calls" "xcodebuild-real build -scheme App"
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "while a build holds a build slot, a round is skipped (exit 0)" is "$?" 0
-  check "  it says which slot" has "$T/out" "^skipped: a build or a test holds a slot (build slot 1)"
-  check "  nothing was deleted" [ -d "$R/build-old/Build" ]
-  touch "$T/release2"
-  wait "$bg"
-  sleep 30 &
-  sl=$!
-  ACTIVE_WORK_PROCESSES="sleep" "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "while the active-work gate says BUSY, a round is skipped (exit 0)" is "$?" 0
-  check "  it names the process" has "$T/out" "^skipped: a build or a test is running (sleep); nothing was looked at"
-  check "  nothing was deleted" [ -d "$R/build-old/Build" ]
-  kill "$sl"
-  wait "$sl" 2>/dev/null
-
-  PROTECTED_SIMS=$PROT "$S/auto-cleanup" --apply >"$T/out" 2>"$T/err"
-  check "when the gate cannot tell (a protected simulator is missing), the round stops (exit 20)" is "$?" 20
-  check "  it says why" has "$T/out" "^stopped: the active-work gate cannot tell whether work runs (a protected simulator is missing: udid=$PROT); nothing was looked at, and nothing was deleted\. [0-9.]* GB are free\.$"
-  check "  on stderr too, for the error log of the LaunchAgent" has "$T/err" "^satellites auto-cleanup: stopped: the active-work gate cannot tell"
-  check "  nothing was deleted" [ -d "$R/build-old/Build" ]
-  ac_py 'def broken(*a, **k):
-    raise ac.satlib.ScanFailed("process scan failed: the test broke it")
-ac.satlib.InUse = broken
-sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
-  check "when the in-use check cannot run, the round stops (exit 20)" is "$?" 20
-  check "  it says which check, and that nothing was deleted" has "$T/out" \
-    "^stopped: a check could not run (process scan failed: the test broke it); nothing was deleted\. [0-9.]* GB are free\.$"
-  check "  nothing was deleted" [ -d "$R/build-old/Build" ]
-  check "  no quarantine folder was made" [ ! -e "$R/.satellites-quarantine" ]
-
-  # What a round deletes must be written down: without its log, or without the record of a move, nothing goes.
-  mv "$(aclog)" "$T/log-aside" && mkdir "$(aclog)"
-  "$S/auto-cleanup" --apply >"$T/out" 2>"$T/err"
-  check "a log that cannot be written: the round ends before it looks (exit 1)" is "$?" 1
-  check "  it says so on stderr" has "$T/err" "^satellites auto-cleanup: cannot write the log $(aclog) "
-  check "  nothing was deleted" [ -d "$R/build-old/Build" ]
-  rmdir "$(aclog)" && mv "$T/log-aside" "$(aclog)"
-  ac_py 'def full(fd):
-    raise OSError(28, "No space left on device")
-os.fsync = full
-sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
-  check "a record of the move that cannot be written (a full disk): the build folder is not moved" [ -d "$R/build-old/Build" ]
-  check "  the round says why" has "$T/out" "^kept  *$R/build-old (the record of its move could not be written (No space left on device))$"
-  check "  no half-written record is left" is "$(find "$HOME/.cache/satellites/auto-cleanup/moved" -type f | wc -l | tr -d ' ')" 0
-  check "  and no quarantine folder" [ ! -e "$R/.satellites-quarantine" ]
-
-  mkdir -p "$HOME/.config/satellites"
-  touch "$HOME/.config/satellites/auto-cleanup-off"
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "while the off file exists, a round in act mode deletes nothing (exit 0)" is "$?" 0
-  check "  the folder is still there" [ -d "$R/build-old/Build" ]
-  check "  it says what it would delete" has "$T/out" "^would-delete  *[0-9.]*GB $R/build-old "
-  check "  and that it is paused, and by which file" has "$T/out" \
-    "^done, act mode, paused by $HOME/.config/satellites/auto-cleanup-off: it would delete 1 item and free .* Nothing was deleted\.$"
-  rm "$HOME/.config/satellites/auto-cleanup-off"
-
-  # The time limit: reached after the first delete (the test moves the clock), the round ends there.
-  mkdd "$R/build-second" && old "$R/build-second"
-  ac_py 'import time
-real, jump = ac.remove_tree, [0.0]
-ac.clock = lambda: time.monotonic() + jump[0]
-def then_late(*a):
-    real(*a)
-    jump[0] = 10.0 ** 6
-ac.remove_tree = then_late
-sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
-  check "a round that reaches its time limit after one delete ends there (exit 0)" is "$?" 0
-  check "  the first folder is gone" [ ! -e "$R/build-old" ]
-  check "  the second one waits for the next round" [ -d "$R/build-second/Build" ]
-  check "  the summary says so" has "$T/out" "^done, act mode: deleted 1 item and freed .* The time limit of 900 s is reached: the rest waits for the next round\.$"
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "the next round deletes the rest" [ ! -e "$R/build-second" ]
-
-  # Work that starts during a round: the round asks again before each delete, and ends there.
-  # (The fourth list of the devices is the gate's, right before the second delete.)
-  mkdd "$R/build-fourth" && mkdd "$R/build-third" && old "$R/build-fourth" "$R/build-third"
-  on_list 4 job "'$S/heavy-slot' -- sh -c 'echo \$\$ >\"\$0\"; while [ ! -e \"\$1\" ]; do sleep 0.1; done' '$T/pid4' '$T/release4' >/dev/null 2>&1 &
-while [ ! -s '$T/pid4' ]; do sleep 0.1; done"
-  STUB_AFTER_LIST=$T/job HEAVY_MIN=1 HEAVY_MAX=1 "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "a job that takes a heavy slot during a round: the round still exits 0" is "$?" 0
-  check "  the folder that was deleted before that is gone" [ ! -e "$R/build-fourth" ]
-  check "  the next one is kept: the round asked again before that delete" [ -d "$R/build-third/Build" ]
-  check "  the summary says why the round ended there" has "$T/out" \
-    "^done, act mode: deleted 1 item and freed .* Then a build or a test holds a slot (heavy slot 1): the rest waits for the next round\.$"
-  touch "$T/release4"
-  while alive "$(cat "$T/pid4")"; do sleep 0.1; done
-
-  # Two rounds at the same moment: the second one does nothing.
-  HELD=$T/lock-held RELEASE=$T/release3 ac_py 'import time
-lock = ac.take_lock()
-with open(os.environ["HELD"], "w") as f:
-    f.write("held\n")
-while not os.path.exists(os.environ["RELEASE"]):
-    time.sleep(0.1)' &
-  bg=$!
-  waitfor "$T/lock-held"
-  "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "while another round runs, a second one does nothing (exit 0)" is "$?" 0
-  check "  it says so" has "$T/out" "^satellites auto-cleanup: another round runs now"
-  check "  nothing was deleted" [ -d "$R/build-third/Build" ]
-  touch "$T/release3"
-  wait "$bg"
+  check "without --xcode-caches nothing of Xcode's own is touched: not its DerivedData" [ -d "$X/App-old/Build" ]
+  check "  and no test clone" hasnt "$STUB_STATE/calls" "simctl --set testing"
+  "$S/auto-cleanup" --xcode-caches >"$T/out" 2>&1
+  check "with --xcode-caches, without --apply: it names the idle folders in Xcode's DerivedData" is \
+    "$(grep -c "^would-delete .* $X/[A-Za-z.-]* (folder in Xcode's DerivedData, idle [0-9]* h)$" "$T/out")" 2
+  check "  and the shut-down clone that was idle 6 hours" has "$T/out" "^would-delete  *[0-9.]*GB Clone 1 of iPhone 17 $C1 (shut-down test clone, idle [0-9]* h)$"
+  check "  and deletes nothing" test -d "$X/App-old" -a "$(count "$STUB_STATE/calls" "testing delete")" = 0
+  "$S/auto-cleanup" --apply --xcode-caches >"$T/out" 2>&1
+  check "with --apply --xcode-caches the idle folders in Xcode's DerivedData go, with a file that someone saved there" \
+    test ! -e "$X/App-old" -a ! -e "$X/ModuleCache.noindex"
+  check "  one that changed 10 hours ago stays" [ -d "$X/App-fresh/Build" ]
+  check "  one that holds an Xcode archive stays" [ -d "$X/App-archive/x/MyApp.xcarchive" ]
+  check "  a symlink there is never followed" test -L "$X/App-link" -a -d "$T/else"
+  check "the shut-down, idle clone is deleted with simctl, in the testing set (stub)" has "$STUB_STATE/calls" "simctl --set testing delete $C1$"
+  check "  and no other one: not the booted one, the one that changed 2 hours ago, the protected one, the one without a folder" is \
+    "$(count "$STUB_STATE/calls" "testing delete")" 1
+  check "  no simulator of the default set was touched" is "$(grep -c "simctl delete\|simctl shutdown" "$STUB_STATE/calls")" 0
+  check "  its line" has "$T/out" "^deleted  *[0-9.]*GB Clone 1 of iPhone 17 $C1 (shut-down test clone, idle [0-9]* h)$"
+  # PROTECTED_SIMS is read again right before each delete: a config that cannot be read keeps every clone.
+  : >"$STUB_STATE/calls"
+  clone "$C1" Shutdown
+  printf '#!/bin/sh\necho "this line is not a setting" >"%s"\n' "$HOME/.config/satellites/config" >"$T/break"
+  chmod +x "$T/break"
+  STUB_AFTER_LIST=$T/break "$S/auto-cleanup" --apply --xcode-caches >"$T/out" 2>&1
+  check "a config that breaks during the round: no clone is deleted" is "$(count "$STUB_STATE/calls" "testing delete")" 0
+  check "  the round says why" has "$T/out" "^kept  *Clone 1 of iPhone 17 $C1 (PROTECTED_SIMS cannot be read again"
+  config "PROTECTED_SIMS=$C4\n"
+  printf '#!/bin/sh\n"%s/simset-testing" "%s" Booted\n' "$T" "$C1" >"$T/boot"
+  printf '#!/usr/bin/env python3\nimport json, os, sys\np = os.path.join(os.environ["STUB_STATE"], "devices.json")\nd = json.load(open(p))\nfor x in d["testing"]:\n    if x["udid"] == sys.argv[1]:\n        x["state"] = sys.argv[2]\njson.dump(d, open(p, "w"))\n' >"$T/simset-testing"
+  chmod +x "$T/boot" "$T/simset-testing"
+  STUB_AFTER_LIST=$T/boot "$S/auto-cleanup" --apply --xcode-caches >"$T/out" 2>&1
+  check "a clone that boots after the first look: it is looked at again right before the delete, and kept" is "$(count "$STUB_STATE/calls" "testing delete")" 0
+  STUB_TESTING_SET_FAIL=1 "$S/auto-cleanup" --apply --xcode-caches >"$T/out" 2>&1
+  check "when simctl cannot list the testing set, the round still ends (exit 0), and deletes no clone" is "$?:$(count "$STUB_STATE/calls" "testing delete")" "0:0"
+  unset HEALTH_LOW_FREE_GB
 }
 
 # ---------------------------------------------------------------- setup
@@ -4968,124 +4661,101 @@ test_setup_modes() {
   check "undo kept the LaunchAgents folder that setup did not make" [ -d "$HOME/Library/LaunchAgents" ]
 }
 
-# The automatic cleanup is a LaunchAgent that setup installs only when you opt in. It starts in
-# watch mode; act mode comes only after a round in watch mode has finished. status shows its
-# mode and its last run, health shows the last run, and undo removes it.
+# Items 6 and 7: the automatic cleanup is a LaunchAgent that setup installs only when you opt in,
+# and setup says in so many words what it then deletes. Xcode's own caches are a second opt-in.
+# status shows it, undo removes it.
 test_setup_auto_cleanup() {
   new_env setup_auto_cleanup
-  local M=$HOME/.config/satellites/setup-manifest W=$HOME/.cache/satellites/auto-cleanup A o
+  local M=$HOME/.config/satellites/setup-manifest A o
+  local own="Satellites deletes by itself, with no Trash and no undo: build folders that it made, when nothing in them changed for 72 hours (6 when the disk is nearly full), old test results in them, and simulators that its jobs left behind. All of it can be made again. It touches nothing else."
+  local xcode="Also clear Xcode's own caches, as Delete Derived Data does: idle folders in Xcode's DerivedData, and shut-down test clones. A file that you saved in them goes with them."
   A=$(agent auto-cleanup)
-  round() { "$(/usr/bin/plutil -extract ProgramArguments.0 raw -o - "$A")" "$(/usr/bin/plutil -extract ProgramArguments.1 raw -o - "$A")"; }
+  round() { # one round, with the arguments that the LaunchAgent gives it
+    local n=0 a
+    local -a cmd=()
+    while a=$(/usr/bin/plutil -extract "ProgramArguments.$n" raw -o - "$A" 2>/dev/null); do cmd+=("$a"); n=$((n + 1)); done
+    HEALTH_LOW_FREE_GB=0 "${cmd[@]}"
+  }
   mksim "$PROT" "My iPhone"
   mksim "$OTHER" "Other iPhone"
   "$S/setup" --protect "$PROT" >"$T/out" 2>&1
   check "setup without the opt-in installs no automatic cleanup" [ ! -e "$A" ]
-  check "  the two monitors are installed" test -f "$(agent memguard)" -a -f "$(agent load-logger)"
+  check "  and says none of the opt-in words" hasnt "$T/out" "deletes by itself"
   "$S/setup" --status >"$T/status" 2>&1
   check "  status says that it is not installed, and how to opt in" has "$T/status" \
-    "^agent auto-cleanup: not installed (opt in: satellites setup --auto-cleanup; it starts in watch mode and deletes nothing)$"
+    "^agent auto-cleanup: not installed (opt in: satellites setup --auto-cleanup; it then deletes by itself, with no Trash and no undo)$"
   "$S/setup" --dry-run --auto-cleanup >"$T/out" 2>&1
-  check "the dry run of the opt-in shows the step" has "$T/out" \
-    "^would   LaunchAgent local.satellites.auto-cleanup (watch mode: logs what it would delete, deletes nothing)$"
+  check "the dry run of the opt-in says what you opt in to, in these words" has "$T/out" "^opt-in  $own$"
+  check "  not the words for Xcode's caches" hasnt "$T/out" "Xcode's own caches, as"
+  check "  it shows the step" has "$T/out" "^would   LaunchAgent local.satellites.auto-cleanup (deletes the build folders that Satellites made and leftover job simulators)$"
   check "  and installs nothing" [ ! -e "$A" ]
-  "$S/setup" --apply-auto-cleanup >"$T/out" 2>&1
-  check "act mode before a round in watch mode has finished: that step fails (exit 1)" is "$?" 1
-  check "  it says why, and what to do" has "$T/out" \
-    "^FAILED  LaunchAgent local.satellites.auto-cleanup in act mode refused: no round in watch mode has finished yet"
-  check "  nothing was installed" [ ! -e "$A" ]
+  "$S/setup" --xcode-caches >"$T/out" 2>&1
+  check "--xcode-caches without the automatic cleanup is refused (exit 64): it is a second opt-in, not the first" is "$?" 64
   "$S/setup" --auto-cleanup >"$T/out" 2>&1
   check "setup --auto-cleanup exits 0" is "$?" 0
+  check "  it says the words" has "$T/out" "^opt-in  $own$"
   check "  the LaunchAgent is installed" /usr/bin/plutil -lint -s "$A"
   check "  with no placeholder left" hasnt "$A" "__"
-  check "  it runs the auto-cleanup script" has "$A" "<string>$S/auto-cleanup</string>"
-  check "  in watch mode" has "$A" "<string>--dry-run</string>"
+  check "  it runs the auto-cleanup script, with --apply, without Xcode's caches" is \
+    "$(for o in 0 1 2; do /usr/bin/plutil -extract "ProgramArguments.$o" raw -o - "$A"; done | tr '\n' ' ')" "$S/auto-cleanup --apply --no-xcode-caches "
+  check "  and with nothing else" [ -z "$(/usr/bin/plutil -extract ProgramArguments.3 raw -o - "$A" 2>/dev/null)" ]
   check "  with the config path" has "$A" "<string>$HOME/.config/satellites/config</string>"
-  check "  on a schedule" is "$(/usr/bin/plutil -extract StartInterval raw -o - "$A")" 900
+  check "  every hour" is "$(/usr/bin/plutil -extract StartInterval raw -o - "$A")" 3600
   check "  it is loaded" has "$STUB_STATE/calls" "launchctl bootstrap gui/$(id -u) $A"
   check "  and in the manifest, for undo" has "$M" "$A"
-  check "  the monitors are still there" test -f "$(agent memguard)" -a -f "$(agent load-logger)"
   "$S/setup" --status >"$T/status" 2>&1
-  check "status shows its mode" has "$T/status" "^agent auto-cleanup: installed, loaded, watch mode: logs what it would delete, deletes nothing$"
-  check "  and that it has not run yet" has "$T/status" "^auto-cleanup last run: none yet"
-  "$S/setup" --apply-auto-cleanup >"$T/out" 2>&1
-  check "installed, but still without a finished round in watch mode: act mode is still refused (exit 1)" is "$?" 1
-  check "  it stays in watch mode" has "$A" "<string>--dry-run</string>"
-
+  check "status shows what it deletes" has "$T/status" "^agent auto-cleanup: installed, loaded, deletes the build folders that Satellites made and leftover job simulators$"
   # A round, with the arguments that the LaunchAgent gives it.
-  mkdd "$HOME/.derived/MyApp-1234" && old "$HOME/.derived/MyApp-1234"
+  mkbuilt "$HOME/.derived/MyApp-1234"
+  mkdir -p "$HOME/Library/Developer/Xcode/DerivedData/App-old/Build" && old "$HOME/Library/Developer/Xcode/DerivedData"
   round >"$T/out" 2>&1
   check "a round with the LaunchAgent's arguments exits 0" is "$?" 0
-  check "  it is a round in watch mode: it would delete the idle build folder" has "$T/out" "^would-delete  *[0-9.]*GB $HOME/.derived/MyApp-1234 "
-  check "  and deletes nothing" [ -d "$HOME/.derived/MyApp-1234/Build" ]
+  check "  it deletes the idle build folder that Satellites made" [ ! -e "$HOME/.derived/MyApp-1234" ]
+  check "  and nothing in Xcode's DerivedData" [ -d "$HOME/Library/Developer/Xcode/DerivedData/App-old/Build" ]
   "$S/setup" --status >"$T/status" 2>&1
-  check "status shows the last run" has "$T/status" "^auto-cleanup last run: 20[0-9-]* [0-9:]*: done, watch mode: it would delete 1 item and free "
-  HEALTH_LOW_FREE_GB=0 HEALTH_STOP_FREE_GB=0 "$S/health-check" >"$T/health" 2>&1
-  check "satellites health shows the last run, in one line" is "$(grep -c '^== automatic cleanup, last run: 20.*done, watch mode: it would delete 1 item' "$T/health")" 1
-  check "  its last line is still the verdict" is "$(tail -1 "$T/health" | cut -c1-9)" "verdict: "
-  HEALTH_LOW_FREE_GB=0 HEALTH_STOP_FREE_GB=0 "$S/health-check" -q >"$T/health" 2>&1
-  check "  satellites health -q still prints the verdict line only" is "$(sed 's/^verdict: .*/verdict/' "$T/health")" verdict
-
-  "$S/setup" --apply-auto-cleanup >"$T/out" 2>&1
-  check "after a round in watch mode, --apply-auto-cleanup switches to act mode (exit 0)" is "$?" 0
-  check "  the mode change is printed" has "$T/out" \
-    "^change  auto-cleanup: watch mode: logs what it would delete, deletes nothing -> act mode: deletes idle build folders and leftover job simulators$"
-  check "  the LaunchAgent has the argument of act mode" has "$A" "<string>--apply</string>"
+  check "status shows the last line of its log" has "$T/status" "^auto-cleanup log: 20[0-9-]* [0-9:]* done: deleted 1 item, "
+  "$S/setup" --dry-run --xcode-caches >"$T/out" 2>&1
+  check "the dry run of the second opt-in says its own words" has "$T/out" "^opt-in  $xcode$"
+  check "  and changes nothing" has "$A" "<string>--no-xcode-caches</string>"
+  "$S/setup" --xcode-caches >"$T/out" 2>&1
+  check "setup --xcode-caches exits 0" is "$?" 0
+  check "  it says the words" has "$T/out" "^opt-in  $xcode$"
+  check "  the change is printed" has "$T/out" \
+    "^change  auto-cleanup: deletes the build folders that Satellites made and leftover job simulators -> deletes the build folders that Satellites made, leftover job simulators, and Xcode's own caches$"
+  check "  the LaunchAgent has the argument" is "$(/usr/bin/plutil -extract ProgramArguments.2 raw -o - "$A")" "--xcode-caches"
   "$S/setup" --status >"$T/status" 2>&1
-  check "status says act mode" has "$T/status" "^agent auto-cleanup: installed, loaded, act mode: deletes idle build folders and leftover job simulators$"
+  check "status says so" has "$T/status" "^agent auto-cleanup: installed, loaded, deletes the build folders that Satellites made, leftover job simulators, and Xcode's own caches$"
   round >"$T/out" 2>&1
-  check "a round with the LaunchAgent's arguments now deletes the idle build folder" [ ! -e "$HOME/.derived/MyApp-1234" ]
-  "$S/setup" --status >"$T/status" 2>&1
-  check "  status shows that run" has "$T/status" "^auto-cleanup last run: 20[0-9-]* [0-9:]*: done, act mode: deleted 1 item and freed "
+  check "a round with the LaunchAgent's arguments now clears the idle folder in Xcode's DerivedData" [ ! -e "$HOME/Library/Developer/Xcode/DerivedData/App-old" ]
   "$S/setup" >"$T/out" 2>&1
-  check "a plain re-run (after brew upgrade) keeps act mode" has "$A" "<string>--apply</string>"
-  check "  and prints no mode change" hasnt "$T/out" "^change"
-  mkdir -p "$HOME/.config/satellites"
-  touch "$HOME/.config/satellites/auto-cleanup-off"
-  "$S/setup" --status >"$T/status" 2>&1
-  check "with the off file there, status says that it is paused" has "$T/status" \
-    "^auto-cleanup: paused by $HOME/.config/satellites/auto-cleanup-off (it deletes nothing while that file exists)$"
-  rm "$HOME/.config/satellites/auto-cleanup-off"
-  "$S/setup" --watch-auto-cleanup >"$T/out" 2>&1
-  check "--watch-auto-cleanup switches back, and says so" has "$T/out" "^change  auto-cleanup: act mode: .* -> watch mode: "
-  check "  the LaunchAgent is in watch mode again" has "$A" "<string>--dry-run</string>"
-  PROTECTED_SIMS=$OTHER "$S/setup" --apply-auto-cleanup >"$T/out" 2>&1
-  check "act mode with a protection that is only in the environment: refused (exit 1)" is "$?" 1
+  check "a plain re-run (after brew upgrade) keeps both opt-ins" has "$A" "<string>--xcode-caches</string>"
+  check "  and prints no change" hasnt "$T/out" "^change"
+  "$S/setup" --no-xcode-caches >"$T/out" 2>&1
+  check "--no-xcode-caches takes the second opt-in back, and says so" has "$T/out" "^change  auto-cleanup: .*Xcode's own caches -> deletes the build folders that Satellites made and leftover job simulators$"
+  check "  the LaunchAgent no longer has the argument" has "$A" "<string>--no-xcode-caches</string>"
+  PROTECTED_SIMS=$OTHER "$S/setup" --auto-cleanup >"$T/out" 2>&1
+  check "with a protection that is only in the environment, which the LaunchAgent would not see: refused (exit 1)" is "$?" 1
   check "  it says why" has "$T/out" "FAILED .*$OTHER is protected in your environment"
-  check "  it stays in watch mode" has "$A" "<string>--dry-run</string>"
-  for o in "--no-agents --auto-cleanup" "--no-agents --apply-auto-cleanup" "--watch-auto-cleanup --no-agents" \
-    "--apply-auto-cleanup --watch-auto-cleanup"; do
+  for o in "--no-agents --auto-cleanup" "--no-agents --xcode-caches" "--xcode-caches --no-xcode-caches" "--apply-auto-cleanup" "--watch-auto-cleanup"; do
     # shellcheck disable=SC2086 # the options
     "$S/setup" $o >"$T/out" 2>&1
-    check "setup $o: the options exclude each other (exit 64)" is "$?" 64
+    check "setup $o: exit 64" is "$?" 64
   done
-  echo "CLEANUP_AUTO_FLOOR_HOURS=0" >>"$HOME/.config/satellites/config"
-  "$S/setup" --auto-cleanup >"$T/out" 2>&1
-  check "with a bad setting of the automatic cleanup in the config: that step fails (exit 1)" is "$?" 1
-  check "  it says which setting" has "$T/out" "^FAILED  LaunchAgent local.satellites.auto-cleanup: its settings are wrong (.*CLEANUP_AUTO_FLOOR_HOURS must be 1 or more"
-  sed -i '' '/^CLEANUP_AUTO_FLOOR_HOURS=/d' "$HOME/.config/satellites/config"
-
-  # A build folder that still waits in a quarantine folder (here: only the record of its move).
-  mkdir -p "$W/moved"
-  echo "{}" >"$W/moved/20200101-000000-0000abcd"
-  "$S/setup" --status >"$T/status" 2>&1
-  check "status counts the folders that wait in a quarantine folder" has "$T/status" "^auto-cleanup: 1 folder(s) wait in a quarantine folder "
   "$S/setup" --undo >"$T/out" 2>&1
   check "the dry run of undo names the LaunchAgent" has "$T/out" "^would   stop and remove LaunchAgent local.satellites.auto-cleanup$"
   check "  and removes nothing" [ -f "$A" ]
   "$S/setup" --undo --apply >"$T/out" 2>&1
   check "undo --apply exits 0" is "$?" 0
-  check "  it says that a folder is left in a quarantine folder, and that nothing removes it now" has "$T/out" \
-    "^note    the automatic cleanup left 1 folder(s) in a quarantine folder (.satellites-quarantine in a build-folder root), and nothing removes them now"
   check "  it removed the LaunchAgent of the automatic cleanup" [ ! -e "$A" ]
   check "  and unloaded it" has "$STUB_STATE/calls" "launchctl bootout gui/$(id -u)/local.satellites.auto-cleanup"
   check "  the job is no longer loaded" hasnt "$STUB_STATE/loaded" "local.satellites.auto-cleanup"
   check "  no line for it is left in the manifest" hasnt "$M" "auto-cleanup"
   check "  its log is kept" [ -f "$(aclog)" ]
-  check "  and so is its state: the last run" [ -f "$W/last-run" ]
   "$S/setup" >"$T/out" 2>&1
   check "after undo, a plain setup does not bring it back" [ ! -e "$A" ]
   "$S/setup" --agents auto-cleanup >"$T/out" 2>&1
-  check "setup --agents auto-cleanup installs it too, in watch mode" has "$A" "<string>--dry-run</string>"
+  check "setup --agents auto-cleanup installs it too" has "$A" "<string>--no-xcode-caches</string>"
+  check "  and says the words: there is no way in without them" has "$T/out" "^opt-in  $own$"
 }
 
 # Options that exclude each other stop setup before it changes anything (exit 64); the options
@@ -5317,7 +4987,7 @@ test_dispatcher() {
     check "  then comes the usage line" is "$(sed -n 3p "$T/out")" "Usage: satellites <command> [options]"
     check "  nothing is on stderr" [ ! -s "$T/err" ]
   done
-  for c in setup status undo health cleanup auto-cleanup heavy-slot job-sim capped-run xcodebuild-lock test-change fast-test-plan \
+  for c in setup status undo health cleanup auto-cleanup build-folder heavy-slot job-sim capped-run xcodebuild-lock test-change fast-test-plan \
     memguard simslim-guard load-logger active-work-gate; do
     check "help lists the command $c" has "$T/out" "^  $c "
   done
@@ -5340,7 +5010,7 @@ test_help() {
   local c flag before
   : >"$STUB_STATE/calls"
   before=$(find "$T" | LC_ALL=C sort)
-  for c in setup status undo health cleanup auto-cleanup active-work-gate capped-run dev-cleanup fast-test-plan health-check \
+  for c in setup status undo health cleanup auto-cleanup build-folder active-work-gate capped-run dev-cleanup fast-test-plan health-check \
     heavy-slot job-sim load-logger memguard simslim-guard test-change xcodebuild-lock; do
     for flag in --help -h; do
       "$REPO/bin/satellites" "$c" "$flag" >"$T/out" 2>"$T/err"
@@ -5391,7 +5061,7 @@ test_help() {
     "job-sim bogus" "job-sim delete" "job-sim delete not-a-udid" "job-sim reap --apply" "job-sim run --slim -- true" \
     "test-change" "test-change --bogus" "test-change --scheme" "fast-test-plan --bogus" "memguard --bogus" "heavy-slot" \
     "heavy-slot --bogus" "simslim-guard" "simslim-guard erase $OTHER" "load-logger --bogus" "active-work-gate --bogus" \
-    "auto-cleanup --bogus" "auto-cleanup --apply --dry-run" "auto-cleanup --check --apply"; do
+    "auto-cleanup --bogus" "auto-cleanup --apply --dry-run" "build-folder extra"; do
     # shellcheck disable=SC2086 # the command and its arguments
     "$REPO/bin/satellites" $c >"$T/out" 2>&1
     check "usage error: 'satellites $c' exits 64" is "$?" 64
@@ -5639,11 +5309,13 @@ test_workflows() {
   check "  and for every push to main" is "$(awk '/^  push:$/ { on = 1; next } on { print; exit }' "$W/install.yml")" "    branches: [main]"
   check "  its job that installs from the clone runs for every event" is \
     "$(awk '/^  clone:$/ { on = 1; next } on && /^  [a-z]/ { exit } on && /^    if:/' "$W/install.yml")" ""
-  # On the real Mac the install check also installs the automatic cleanup: in watch mode only, and undone.
+  # On the real Mac the install check also installs the automatic cleanup, starts one round of it,
+  # reads its log, and removes it again. Xcode's own caches are never part of it.
   check "install.yml installs the automatic cleanup from the clone" has "$W/install.yml" "^ *satellites setup --auto-cleanup$"
-  check "  it checks that the LaunchAgent is loaded in watch mode" has "$W/install.yml" "agent auto-cleanup: installed, loaded, watch mode"
-  check "  it never switches it to act mode, and runs no round with --apply" hasnt "$W/install.yml" \
-    "apply-auto-cleanup\|auto-cleanup --apply"
+  check "  it checks that the LaunchAgent is loaded" has "$W/install.yml" "agent auto-cleanup: installed, loaded, deletes the build folders that Satellites made and leftover job simulators"
+  check "  it starts one round with launchctl kickstart" has "$W/install.yml" "launchctl kickstart .*local.satellites.auto-cleanup"
+  check "  and looks for the last line of that round in the log" has "$W/install.yml" "done: deleted .*auto-cleanup.log"
+  check "  it never opts in to Xcode's own caches" hasnt "$W/install.yml" "xcode-caches"
   check "  undo checks that it is gone, like the other LaunchAgents" has "$W/install.yml" \
     "^ *for agent in memguard load-logger auto-cleanup; do$"
   check "CI runs on the two runners that the pages name" is "$(sed -n 's/^ *os: *//p' "$W/ci.yml")" "[macos-15, macos-latest]"
@@ -6059,7 +5731,7 @@ all="protected_config_variants config_parsing config_paths config_keys config_ex
   memguard_recheck memguard_groups test_change_args test_change_runs test_change_protection protection_after_build_slot test_change_slot_wait fast_test_plan dev_cleanup
   dev_cleanup_results dev_cleanup_simulators dev_cleanup_json dev_cleanup_delete dev_cleanup_ownership dev_cleanup_opt_in
   dev_cleanup_package_checkouts dev_cleanup_runs_no_repo_command cleanup_packages_and_logs cleanup_traces homebrew_paths
-  auto_cleanup_watch auto_cleanup_act auto_cleanup_recheck auto_cleanup_crash auto_cleanup_target auto_cleanup_gate
+  build_folder_marker auto_cleanup_folders auto_cleanup_sims auto_cleanup_xcode
   setup_and_undo setup_folders setup_safety setup_undo_checks setup_options setup_protect_existing setup_protect_unavailable
   setup_modes setup_auto_cleanup setup_shells log_rotation version_agrees dispatcher health_verdicts free_space_number health_and_logger help doc_links
   formula workflows

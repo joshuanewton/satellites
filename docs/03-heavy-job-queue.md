@@ -35,9 +35,9 @@ The queue has a floor, a ceiling, and a look at the Mac in between:
   `HEAVY_MIN_FREE_GB`; by default it is the STOP line of
   [`satellites health`](09-health-check-and-logging.md): 5% of the disk, at
   most 15 GB. The job waits, as it waits for memory, and its message says
-  disk. It holds no slot while it waits, so the
-  [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up)
-  can run meanwhile.
+  disk. It holds no slot while it waits. The
+  [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up),
+  if you opted in, runs meanwhile, and deletes sooner on a nearly full disk.
 - **Light jobs never queue.**
 - The rule only decides starts. It never stops or slows a running job; the
   [memory guard](06-memory-guard.md) stays the safety net.

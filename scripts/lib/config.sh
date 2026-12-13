@@ -27,8 +27,7 @@ BUILD_LOCK_SLOTS BUILD_LOCK_WAIT_MAX BUILD_LOCK_DIR TEST_WORKERS_MAX XCODEBUILD_
 HEAVY_MEM_DIVISOR HEAVY_MIN_FREE_GB HEAVY_WAIT_MAX HEAVY_DIR DERIVED_DATA_ROOT CLEANUP_DERIVED_ROOTS CLEANUP_RESULT_ROOTS \
 CLEANUP_REPOS CLEANUP_TRACE_ROOTS CLEANUP_TRACE_IDLE_DAYS \
 CLEANUP_DERIVED_IDLE_HOURS CLEANUP_SHARED_DERIVED_IDLE_HOURS CLEANUP_RESULTS_IDLE_DAYS CLEANUP_CLONE_IDLE_HOURS \
-CLEANUP_SIM_IDLE_DAYS CLEANUP_WORKTREE_IDLE_DAYS CLEANUP_BUDGET_SECS CLEANUP_AUTO_FREE_TARGET_GB \
-CLEANUP_AUTO_FLOOR_HOURS MEMGUARD_LIMIT_MB MEMGUARD_GROUP_MIN_MB \
+CLEANUP_SIM_IDLE_DAYS CLEANUP_WORKTREE_IDLE_DAYS CLEANUP_BUDGET_SECS MEMGUARD_LIMIT_MB MEMGUARD_GROUP_MIN_MB \
 MEMGUARD_COMP_MB MEMGUARD_INTERVAL MEMGUARD_COOLDOWN MEMGUARD_PROTECT_NAMES MEMGUARD_ALERT_CMD MEMGUARD_OFF_FILE \
 MEMGUARD_LOG HEALTH_WAIT_LOAD HEALTH_STOP_LOAD HEALTH_LOW_FREE_GB HEALTH_STOP_FREE_GB LOAD_LOG_THRESHOLD LOAD_LOG_FILE \
 ACTIVE_WORK_PROCESSES ACTIVE_WORK_BLOCK_ON_BOOTED TEST_CHANGE_WORKSPACE TEST_CHANGE_PROJECT TEST_CHANGE_SCHEME \
@@ -279,6 +278,78 @@ except OSError as e:
 except Exception:
     sys.exit(69)' "$1" 2>/dev/null
   case $? in 0) return 0 ;; 75) return 75 ;; *) return 69 ;; esac
+}
+
+# The shared build folder (DERIVED_DATA_ROOT, default ~/.derived), when Satellites made it: it
+# holds the file .satellites-root that setup or test-change wrote there (a real file whose first
+# line starts with "made by satellites "). Prints the folder; returns 1 for any other folder.
+sat_shared_root() {
+  local root line=""
+  root=$(sat_path DERIVED_DATA_ROOT "$HOME/.derived" 2>/dev/null) || return 1
+  [ -f "$root/.satellites-root" ] && [ ! -L "$root/.satellites-root" ] || return 1
+  IFS= read -r line <"$root/.satellites-root"
+  case $line in "made by satellites "*) printf '%s' "$root" ;; *) return 1 ;; esac
+}
+
+# The build folder of the current folder (a checkout), in the shared build folder:
+# <folder name>-<hash of the full path>. Prints it. A shared build folder that is not there
+# is made first, with its file .satellites-root (never in Xcode's own DerivedData).
+sat_checkout_build_folder() { # who
+  local shared key
+  shared=$(sat_path DERIVED_DATA_ROOT "$HOME/.derived") || return 64
+  key=$(pwd -P | shasum -a 256 | cut -c1-8)
+  if [ ! -d "$shared" ] && mkdir -p "$shared" && [ "$shared" != "$HOME/Library/Developer/Xcode/DerivedData" ]; then
+    echo "made by satellites $1; satellites cleanup may suggest deleting idle build folders in here" >"$shared/.satellites-root"
+  fi
+  printf '%s' "$shared/${PWD##*/}-$key"
+}
+
+# A build folder that Satellites hands to xcodebuild. The folder is made when it is missing.
+# While it is empty, it gets the origin file .satellites-build: everything that it holds later
+# was written after that, so the automatic cleanup may delete it whole (scripts/auto-cleanup).
+# A folder that holds something already never gets the file. A folder with the file is then
+# locked: a shared lock (flock) on the folder itself, on fd 20 of this shell, which every
+# command that this shell starts or becomes inherits. The cleanup deletes a folder only when
+# it gets that lock alone. While the cleanup holds it (it looks at the folder, or moves it
+# away), this waits, at most a minute.
+# Returns 0: the folder has the origin file and is locked. 1: it has none, or the lock could
+# not be taken; nothing is held, and the caller goes on without it.
+sat_build_folder() { # folder who
+  local n=0 rc
+  while [ "$n" -lt 120 ]; do
+    mkdir -p "$1" 2>/dev/null
+    [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    { exec 20<"$1"; } 2>/dev/null || return 1
+    python3 -c 'import errno, fcntl, os, stat, sys
+path, who = sys.argv[1:3]
+try:
+    fcntl.flock(20, fcntl.LOCK_SH | fcntl.LOCK_NB)
+except OSError as e:
+    sys.exit(75 if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN) else 69)
+there, held = os.stat(path), os.fstat(20)
+if (there.st_dev, there.st_ino) != (held.st_dev, held.st_ino):
+    sys.exit(75)  # the cleanup moved the folder away meanwhile: once more, with a new one
+if not os.listdir(path):
+    text = (f"made by satellites {who}: this build folder was empty when Satellites gave it to xcodebuild.\n"
+            "If you opt in to the automatic cleanup (satellites setup --auto-cleanup), it deletes this folder\n"
+            "when nothing in it changed for 72 hours. Keep nothing of your own in it.\n")
+    try:
+        fd = os.open(".satellites-build", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=20)
+        os.write(fd, text.encode())
+        os.close(fd)
+    except FileExistsError:
+        pass  # another build wrote it at the same moment
+fd = os.open(".satellites-build", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=20)
+ours = stat.S_ISREG(os.fstat(fd).st_mode) and os.read(fd, 64).startswith(b"made by satellites ")
+sys.exit(0 if ours else 1)' "$1" "$2" 2>/dev/null
+    rc=$?
+    [ "$rc" -ne 0 ] || return 0
+    exec 20<&-
+    [ "$rc" -eq 75 ] || return 1
+    n=$((n + 1))
+    sleep 0.5
+  done
+  return 1
 }
 
 sat_flock_ok() { # 0 when locks work here (python3 with fcntl.flock)

@@ -38,7 +38,7 @@ Agent CLIs let you deny shell commands. Deny these for every job:
   `simslim`, and the `satellites` commands that change the Mac (`setup`,
   `undo`, `cleanup`, `auto-cleanup`, `job-sim`, `simslim-guard`, `memguard`):
   the job runner uses those, not the agent. Agents keep `health`,
-  `capped-run`, `test-change` and `fast-test-plan`;
+  `capped-run`, `build-folder`, `test-change` and `fast-test-plan`;
 - `sudo`, `security`, `osascript`, `open`, `launchctl`, `defaults`, `ssh`;
 - other agent CLIs;
 - network tools, unless the job needs them.
@@ -122,7 +122,7 @@ your agent CLI's equivalent). Adjust the names.
   Never use, erase, reset or delete another simulator. Never run `simctl erase`,
   `simctl delete` or `simctl shutdown all`.
 - Before heavy work, run `satellites health`. On WAIT, wait (at most an hour). On LOW-DISK, go on and say so. On STOP or UNKNOWN, stop and say so.
-- Use the shared build folder: `-derivedDataPath ~/.derived/<checkout>`. Never run `clean`.
+- Use the build folder of your checkout: `-derivedDataPath "$(satellites build-folder)"`. Never run `clean`, and keep nothing of your own in that folder.
 - Run tests through a limit: `satellites capped-run --time 3600 --mem 12G -- xcodebuild ...`.
   The time limit counts a wait for a build slot: if builds queue for long on this Mac, raise `--time`.
 - For each change, run `satellites test-change --sim "$SIM_UDID" --scheme MyApp <hosted classes near the change>`.

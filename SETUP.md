@@ -177,13 +177,28 @@ Then ask about each option on its own. Show `--dry-run` first, and run
   `~/.zprofile` and `~/.zshrc`. For agents that run `bash -lc`, and for any
   other shell, it prints the line to add; show it to the person. New
   terminals and agent sessions pick the lock up.
-- `--auto-cleanup`: the automatic cleanup, one more LaunchAgent. Every 15
-  minutes it looks for idle build folders and leftover job simulators. It
-  starts in watch mode: it writes to
-  `~/Library/Logs/satellites/auto-cleanup.log` what it would delete, and
-  deletes nothing. Do not switch it to act mode (`--apply-auto-cleanup`)
-  during this setup: act mode deletes for good, and the person switches it
-  on themselves, after they have read that log (step 9).
+- `--auto-cleanup`: the automatic cleanup, one more LaunchAgent. It has no
+  trial mode: every hour, from its first round, it deletes for good. The dry
+  run prints what the person opts in to, in a line that starts with
+  `opt-in`. Read that line to the person word for word, and run setup with
+  this option only after a clear "yes" to it:
+
+  > Satellites deletes by itself, with no Trash and no undo: build folders
+  > that it made, when nothing in them changed for 72 hours (6 when the disk
+  > is nearly full), old test results in them, and simulators that its jobs
+  > left behind. All of it can be made again. It touches nothing else.
+
+  `satellites auto-cleanup` shows at any time what a round would delete, and
+  deletes nothing. Never run it with `--apply` yourself.
+- `--xcode-caches`: a second opt-in, only with or after `--auto-cleanup`. Ask
+  for it on its own, with the words of its `opt-in` line, and only if the
+  person wants Xcode's own build folders cleared too:
+
+  > Also clear Xcode's own caches, as Delete Derived Data does: idle folders
+  > in Xcode's DerivedData, and shut-down test clones. A file that you saved
+  > in them goes with them.
+
+  `satellites setup --no-xcode-caches` takes it back.
 - `--time-machine`: Time Machine skips Xcode build output (DerivedData,
   `~/.derived`, parallel-test clones). This uses `tmutil addexclusion`, only
   for a folder that setup's safety check says is safe: never the home folder
@@ -275,7 +290,7 @@ End with one table. One row for each change that you made:
 | Homebrew: installed satellites | `brew uninstall satellites` |
 | Homebrew: installed simslim | `brew uninstall simslim` |
 | Config `~/.config/satellites/config`, protects: <UDIDs> | kept by undo; the person deletes the file if they no longer want it |
-| LaunchAgents memguard (observe), load-logger, and auto-cleanup (watch mode) if the person asked for it | `satellites undo`, then `satellites undo --apply` |
+| LaunchAgents memguard (observe), load-logger, and auto-cleanup (with or without Xcode's caches) if the person opted in | `satellites undo`, then `satellites undo --apply` |
 | Build lock in `~/.local/share/satellites/bin`, PATH block in `~/.zshenv`, `~/.zprofile` and `~/.zshrc` | `satellites undo --apply` |
 | Time Machine skips build output | `satellites undo --apply` |
 | Spotlight folders (the person added them) | remove them in System Settings |
@@ -286,11 +301,12 @@ Leave out the rows for steps that did not happen. Then give the next steps:
 - After about a week, read `~/Library/Logs/satellites/memguard.log`. If every
   line is right, run `satellites setup --apply-memguard`. Later runs of setup
   keep that mode, and `satellites setup --observe-memguard` switches back.
-- If the automatic cleanup is installed: after a few days, read
-  `~/Library/Logs/satellites/auto-cleanup.log`. If every `would-delete` line
-  is right, run `satellites setup --apply-auto-cleanup`. From then on it
-  deletes those items for good. `satellites setup --watch-auto-cleanup`
-  switches back.
+- If the automatic cleanup is installed: it cleans only build folders that
+  Satellites made, so tell agents to build with `-derivedDataPath
+  "$(satellites build-folder)"` or with `satellites test-change`.
+  `~/Library/Logs/satellites/auto-cleanup.log` has a line for each item that
+  it deleted, and `satellites auto-cleanup` shows what the next round would
+  delete.
 - Run `satellites cleanup` when the disk fills up: it lists what could go,
   with a delete command for each item that it can prove is safe, and deletes
   nothing itself. A folder goes to the Trash, and the space comes free when

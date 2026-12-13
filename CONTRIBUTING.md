@@ -44,10 +44,13 @@ email address as a commit's author are fine.
   before the delete that the item is not in use, and must never touch a
   protected simulator. A folder that a person deletes with a command is never
   removed: it is moved to the user's Trash (`satlib.move_to_trash`), so a
-  wrong choice can be undone. The one exception is the automatic cleanup in
-  act mode (`scripts/auto-cleanup`), which a person must switch on: it
-  removes a build folder for good, after the report's checks and through a
-  quarantine folder, as its `--help` says. Do not add a second exception.
+  wrong choice can be undone. The one exception is the automatic cleanup
+  (`scripts/auto-cleanup`), which a person must opt in to: it removes for
+  good a build folder that Satellites made (the folder holds the
+  `.satellites-build` file that Satellites wrote while it was empty), and
+  never judges a folder by its contents, as its `--help` says. Do not add a
+  second exception, and do not add a check that guesses from a folder's
+  contents whether it may go.
 - A process group is signalled only while it is proven to be the one that a
   wrapper started and registered (`satlib.end_groups` checks this right before
   each signal). A wrapper reaps its command only after it has removed the

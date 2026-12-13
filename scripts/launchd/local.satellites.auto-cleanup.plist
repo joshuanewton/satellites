@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  The automatic cleanup: one round of auto-cleanup every 15 minutes.
-  `satellites setup` installs it only when you ask for it (setup's option
-  auto-cleanup), to ~/Library/LaunchAgents, and fills in the placeholders,
-  among them the path of your config file. The mode argument is dry-run (watch
-  mode: it logs what it would delete, and deletes nothing) unless you switched
-  it to act mode with setup's option apply-auto-cleanup.
+  The automatic cleanup: one round of auto-cleanup every hour, with its option
+  apply: it deletes, for good, what Satellites made and nobody uses anymore
+  (satellites auto-cleanup, with its option help, says what). `satellites
+  setup` installs it only when you ask for it (setup's option auto-cleanup),
+  to ~/Library/LaunchAgents, and fills in the placeholders, among them the
+  path of your config file. The mode argument is no-xcode-caches unless you
+  also opted in to Xcode's own caches (setup's option xcode-caches).
   Remove: `satellites undo` (or launchctl bootout gui/$(id -u)/local.satellites.auto-cleanup).
   ProcessType Background and LowPriorityIO: a round reads every file of the
-  build folders, and must not slow down what you do. It runs only while no
-  build and no test runs, so nothing is lost when launchd holds it back.
+  build folders that it looks at, and must not slow down what you do.
 -->
 <plist version="1.0">
 <dict>
@@ -18,9 +18,10 @@
   <key>ProgramArguments</key>
   <array>
     <string>__SCRIPTS__/auto-cleanup</string>
+    <string>--apply</string>
     <string>--__MODE__</string>
   </array>
-  <key>StartInterval</key><integer>900</integer>
+  <key>StartInterval</key><integer>3600</integer>
   <key>ProcessType</key><string>Background</string>
   <key>LowPriorityIO</key><true/>
   <key>EnvironmentVariables</key>

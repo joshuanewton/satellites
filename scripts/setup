@@ -4,7 +4,7 @@
 #
 #   satellites setup [--dry-run] [--protect UDID[,UDID...]] [--agents LIST | --no-agents]
 #                    [--apply-memguard | --observe-memguard] [--build-lock] [--time-machine]
-#                    [--auto-cleanup] [--apply-auto-cleanup | --watch-auto-cleanup]
+#                    [--auto-cleanup] [--xcode-caches | --no-xcode-caches]
 #   satellites setup --protect-existing [--dry-run | --apply]   (in any order)
 #   satellites status
 #   satellites undo [--dry-run | --apply]
@@ -45,18 +45,23 @@
 #     shell's variables);
 #   - --auto-cleanup: installs one more LaunchAgent, the automatic cleanup
 #     (auto-cleanup). Setup never installs it unless you ask for it, with this
-#     option or by its name in --agents. Every 15 minutes it runs one round:
-#     it deletes idle build folders, leftover job simulators and old
-#     recordings in the folders that you list, the items
-#     that `satellites cleanup` shows with a would-delete line (see:
-#     satellites auto-cleanup --help). It starts in watch mode: it logs what
-#     it would delete, and deletes nothing. --apply-auto-cleanup switches it
-#     to act mode, in which it deletes for good. Setup refuses that until a
-#     round in watch mode has finished (read its log first:
-#     ~/Library/Logs/satellites/auto-cleanup.log), and under the rule of
-#     memguard's acting mode. --watch-auto-cleanup switches it back. A later
-#     setup keeps its mode. Without this LaunchAgent nothing is cleaned by
-#     itself: `satellites cleanup` only reports, when you run it;
+#     option or by its name in --agents, and then it says what you opt in to:
+#     "Satellites deletes by itself, with no Trash and no undo: build folders
+#     that it made, when nothing in them changed for 72 hours (6 when the disk
+#     is nearly full), old test results in them, and simulators that its jobs
+#     left behind. All of it can be made again. It touches nothing else."
+#     Every hour it runs one round with --apply (see: satellites auto-cleanup
+#     --help). There is no watch mode: `satellites auto-cleanup` shows at any
+#     time what a round would delete. It is installed under the rule of
+#     memguard's acting mode: the config file must hold every protected
+#     simulator;
+#   - --xcode-caches: a second opt-in, only for an automatic cleanup that is
+#     installed or asked for in the same call. Setup says: "Also clear
+#     Xcode's own caches, as Delete Derived Data does: idle folders in
+#     Xcode's DerivedData, and shut-down test clones. A file that you saved
+#     in them goes with them." --no-xcode-caches takes it back. A later setup
+#     keeps what you chose. Without the automatic cleanup nothing is cleaned
+#     by itself: `satellites cleanup` only reports, when you run it;
 #   - --build-lock: a small "xcodebuild" in ~/.local/share/satellites/bin (it
 #     runs the build lock, or /usr/bin/xcodebuild if Satellites is gone). If
 #     your shell is zsh, a marked block puts that folder first in PATH in
@@ -94,7 +99,7 @@
 #   simulators that job-sim left behind. For memguard and the automatic
 #   cleanup it shows the mode of the job that is loaded (the arguments that
 #   launchctl shows for it), and says when the file on disk holds another
-#   mode. For the automatic cleanup it also shows how its last round ended.
+#   mode. For the automatic cleanup it also shows the last line of its log.
 # undo shows what it would remove; undo --apply removes only what the
 #   manifest lists, one file at a time, and only if it is unchanged: the
 #   LaunchAgents (it stops each job first, even when its file is gone, and
@@ -115,9 +120,9 @@
 # Exit codes: 0 done; 1 a step failed; 64 bad options (also options that
 # exclude each other: --no-agents with --agents, with --apply-memguard or
 # --observe-memguard, or with an option of the automatic cleanup;
-# --apply-memguard with --observe-memguard; --apply-auto-cleanup with
-# --watch-auto-cleanup; an empty list for --protect or --agents) or an
-# unsafe path.
+# --apply-memguard with --observe-memguard; --xcode-caches with
+# --no-xcode-caches, or without the automatic cleanup; an empty list for
+# --protect or --agents) or an unsafe path.
 
 sat_here=$0
 while [ -L "$sat_here" ]; do
@@ -302,10 +307,13 @@ gui_session() {
 }
 
 agent_file() { echo "$LA_DIR/local.satellites.$1.plist"; }
-mode_of() { # plist -> apply or dry-run
-  if grep -q '<string>--apply</string>' "$1" 2>/dev/null; then echo apply; else echo dry-run; fi
+mode_of() { # plist -> apply or dry-run; for the automatic cleanup: xcode-caches or no-xcode-caches
+  if grep -q '<string>--xcode-caches</string>' "$1" 2>/dev/null; then echo xcode-caches
+  elif grep -q '<string>--no-xcode-caches</string>' "$1" 2>/dev/null; then echo no-xcode-caches
+  elif grep -q '<string>--apply</string>' "$1" 2>/dev/null; then echo apply
+  else echo dry-run; fi
 }
-installed_mode() { # agent -> apply / dry-run, or nothing when setup did not install it
+installed_mode() { # agent -> its mode (mode_of), or nothing when setup did not install it
   local f
   f=$(agent_file "$1")
   [ -f "$f" ] && manifest_get agent "$f" >/dev/null || return 0
@@ -313,30 +321,30 @@ installed_mode() { # agent -> apply / dry-run, or nothing when setup did not ins
 }
 # The mode that a loaded job runs in, from the arguments that `launchctl print` shows for it
 # (launchd keeps the arguments from the time it loaded the job; the file on disk may be newer).
-loaded_mode() { # the output of launchctl print -> apply or dry-run; nothing when it shows no such argument
+loaded_mode() { # the output of launchctl print -> a mode as mode_of names it; nothing when it shows no such argument
   printf '%s\n' "$1" | awk '
     /^[[:space:]]*arguments = \{/ { on = 1; next }
     on && /^[[:space:]]*\}/ { exit }
-    on { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); if ($0 == "--apply") a = 1; if ($0 == "--dry-run") d = 1 }
-    END { if (a) print "apply"; else if (d) print "dry-run" }'
+    on { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); if ($0 == "--apply") a = 1; if ($0 == "--dry-run") d = 1
+         if ($0 == "--xcode-caches") x = 1; if ($0 == "--no-xcode-caches") n = 1 }
+    END { if (x) print "xcode-caches"; else if (n) print "no-xcode-caches"; else if (a) print "apply"; else if (d) print "dry-run" }'
 }
 mode_words() { # agent mode
   case $1:$2 in
     memguard:apply) echo "acts: stops runaway job work" ;;
     memguard:*) echo "observe mode: logs, stops nothing" ;;
-    auto-cleanup:apply) echo "act mode: deletes idle build folders and leftover job simulators" ;;
-    auto-cleanup:*) echo "watch mode: logs what it would delete, deletes nothing" ;;
+    auto-cleanup:xcode-caches) echo "deletes the build folders that Satellites made, leftover job simulators, and Xcode's own caches" ;;
+    auto-cleanup:*) echo "deletes the build folders that Satellites made and leftover job simulators" ;;
     *) echo "logs what runs when the Mac is busy" ;;
   esac
 }
 two_modes() { case $1 in memguard | auto-cleanup) return 0 ;; esac; return 1; } # agent -> 0 when it has two modes
-# The automatic cleanup keeps its state in a folder of its own: how its last round ended, and one
-# record for each build folder that still waits in a quarantine folder.
-AUTO_STATE=$SAT_STATE/auto-cleanup
-quarantined() { find "$AUTO_STATE/moved" -type f -name '[0-9]*' 2>/dev/null | wc -l | tr -d ' '; }
+# What setup says when you opt in to the automatic cleanup, and to Xcode's own caches for it.
+OPT_IN="Satellites deletes by itself, with no Trash and no undo: build folders that it made, when nothing in them changed for 72 hours (6 when the disk is nearly full), old test results in them, and simulators that its jobs left behind. All of it can be made again. It touches nothing else."
+OPT_IN_XCODE="Also clear Xcode's own caches, as Delete Derived Data does: idle folders in Xcode's DerivedData, and shut-down test clones. A file that you saved in them goes with them."
 
 status() {
-  local a f loaded code out mode runs n
+  local a f loaded code out mode runs line
   [ $# -eq 0 ] || die "unknown option $1 (status takes none; see --help)"
   sat_load_config
   say "Satellites $VERSION in $ROOT"
@@ -374,21 +382,16 @@ status() {
         say "agent $a: installed, $loaded, $(mode_words "$a" "$runs") (the loaded job; its file says: $(mode_words "$a" "$mode"). They differ: run satellites setup again to load the file)"
       fi
     elif [ "$a" = auto-cleanup ]; then
-      say "agent $a: not installed (opt in: satellites setup --auto-cleanup; it starts in watch mode and deletes nothing)"
+      say "agent $a: not installed (opt in: satellites setup --auto-cleanup; it then deletes by itself, with no Trash and no undo)"
     else
       say "agent $a: not installed"
     fi
   done
-  if [ -f "$(agent_file auto-cleanup)" ] || [ -e "$AUTO_STATE/last-run" ]; then
-    if [ -f "$AUTO_STATE/last-run" ] && [ ! -L "$AUTO_STATE/last-run" ]; then
-      say "auto-cleanup last run: $(head -1 "$AUTO_STATE/last-run")"
-    else
-      say "auto-cleanup last run: none yet (its log: $LOG_DIR/auto-cleanup.log)"
-    fi
-    [ ! -e "$CONFIG_DIR/auto-cleanup-off" ] ||
-      say "auto-cleanup: paused by $CONFIG_DIR/auto-cleanup-off (it deletes nothing while that file exists)"
-    n=$(quarantined)
-    [ "$n" -eq 0 ] || say "auto-cleanup: $n folder(s) wait in a quarantine folder (its log names each one: $LOG_DIR/auto-cleanup.log)"
+  # The automatic cleanup: the last line of its log, which is the last line of its last round.
+  f=$LOG_DIR/auto-cleanup.log
+  if [ -f "$(agent_file auto-cleanup)" ] && [ -f "$f" ] && [ ! -L "$f" ]; then
+    line=$(tail -1 "$f")
+    case $line in '' | '#'*) ;; *) say "auto-cleanup log: $line" ;; esac
   fi
   if grep -q "$SHIM_MARK" "$SHIM" 2>/dev/null; then
     say "build lock:   installed in $SHIM_DIR; first xcodebuild in PATH: $(command -v xcodebuild)"
@@ -658,7 +661,7 @@ sys.exit(0 if not why else 4 if isinstance(why, satlib.Unproven) else 3)' "$SCRI
 
 setup() {
   local protect_list="" agents="" agents_given=0 mg_flag="" build_lock=0 tm=0 a mode cur u name why derived f zdot state
-  local no_agents=0 agents_listed=0 protect_given=0 kinds line ac_opt=0 ac_flag=""
+  local no_agents=0 agents_listed=0 protect_given=0 kinds line ac_opt=0 xc_flag="" acts
   local tm_broken="" verdict rc n
   local -a tm_paths=() tm_verdicts=()
   while [ $# -gt 0 ]; do
@@ -678,11 +681,9 @@ setup() {
         [ -z "$mg_flag" ] || [ "$mg_flag" = "$a" ] || die "--apply-memguard and --observe-memguard exclude each other"
         mg_flag=$a; shift ;;
       --auto-cleanup) ac_opt=1; shift ;;
-      --apply-auto-cleanup | --watch-auto-cleanup)
-        a=apply
-        [ "$1" = --apply-auto-cleanup ] || a=dry-run
-        [ -z "$ac_flag" ] || [ "$ac_flag" = "$a" ] || die "--apply-auto-cleanup and --watch-auto-cleanup exclude each other"
-        ac_flag=$a ac_opt=1; shift ;;
+      --xcode-caches | --no-xcode-caches)
+        [ -z "$xc_flag" ] || [ "$xc_flag" = "${1#--}" ] || die "--xcode-caches and --no-xcode-caches exclude each other"
+        xc_flag=${1#--}; shift ;;
       --build-lock) build_lock=1; shift ;;
       --time-machine) tm=1; shift ;;
       *) die "unknown option $1 (see: satellites setup --help)" ;;
@@ -693,8 +694,8 @@ setup() {
   if [ "$no_agents" -eq 1 ] && [ -n "$mg_flag" ]; then
     die "--no-agents and $([ "$mg_flag" = apply ] && echo --apply-memguard || echo --observe-memguard) exclude each other: memguard is a LaunchAgent"
   fi
-  [ "$no_agents" -eq 0 ] || [ "$ac_opt" -eq 0 ] ||
-    die "--no-agents and the options of the automatic cleanup (--auto-cleanup, --apply-auto-cleanup, --watch-auto-cleanup) exclude each other: it is a LaunchAgent"
+  [ "$no_agents" -eq 0 ] || { [ "$ac_opt" -eq 0 ] && [ -z "$xc_flag" ]; } ||
+    die "--no-agents and the options of the automatic cleanup (--auto-cleanup, --xcode-caches, --no-xcode-caches) exclude each other: it is a LaunchAgent"
   [ "$no_agents" -eq 0 ] || agents=""
   for a in $agents; do
     case " $ALL_AGENTS " in *" $a "*) ;; *) die "unknown LaunchAgent '$a' (choose from: $ALL_AGENTS)" ;; esac
@@ -710,6 +711,11 @@ setup() {
   fi
   [ -z "$mg_flag" ] || case " $agents " in *" memguard "*) ;; *) agents="$agents memguard" ;; esac
   [ "$ac_opt" -eq 0 ] || case " $agents " in *" auto-cleanup "*) ;; *) agents="$agents auto-cleanup" ;; esac
+  # Xcode's own caches are a second opt-in, for an automatic cleanup that is installed or asked for here.
+  [ -z "$xc_flag" ] || case " $agents " in
+    *" auto-cleanup "*) ;;
+    *) die "--$xc_flag is an option of the automatic cleanup, which is not installed: add --auto-cleanup, and read what it deletes" ;;
+  esac
   # Check every UDID before anything changes.
   set -f
   # shellcheck disable=SC2046 # split on commas and spaces on purpose; globbing is off
@@ -785,17 +791,14 @@ setup() {
     cur=$(installed_mode "$a")
     case $a in
       memguard) mode=${mg_flag:-${cur:-dry-run}} ;;
-      auto-cleanup) mode=${ac_flag:-${cur:-dry-run}} ;;
+      auto-cleanup) mode=${xc_flag:-${cur:-no-xcode-caches}} ;;
       *) mode=dry-run ;;
     esac
-    if [ "$mode" = apply ] && ! why=$(protections_saved "$([ "$DRY" -eq 0 ] || printf '%s' "$protect_list" | tr ',' ' ')"); then
-      step FAILED "LaunchAgent local.satellites.$a in acting mode refused: $why"
-      continue
-    fi
-    # The automatic cleanup starts in watch mode. It switches to act mode only when a round in watch
-    # mode has finished: then its log says what it would delete.
-    if [ "$a" = auto-cleanup ] && [ "$mode" = apply ] && [ "$cur" != apply ] && [ ! -s "$AUTO_STATE/watch-run" ]; then
-      step FAILED "LaunchAgent local.satellites.auto-cleanup in act mode refused: no round in watch mode has finished yet, so there is no log of what it would delete. Install it in watch mode first (satellites setup --auto-cleanup), or run one round by hand (satellites auto-cleanup). Read $LOG_DIR/auto-cleanup.log, then run this again"
+    # An agent that stops or deletes must see every protected simulator in the config file.
+    acts=0
+    case $a:$mode in memguard:apply | auto-cleanup:*) acts=1 ;; esac
+    if [ "$acts" -eq 1 ] && ! why=$(protections_saved "$([ "$DRY" -eq 0 ] || printf '%s' "$protect_list" | tr ',' ' ')"); then
+      step FAILED "LaunchAgent local.satellites.$a$([ "$a" != memguard ] || echo ' in acting mode') refused: $why"
       continue
     fi
     if two_modes "$a" && [ "$DRY" -eq 0 ] && ! why=$(env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
@@ -807,6 +810,11 @@ setup() {
       step change "$a: $(mode_words "$a" "$cur") -> $(mode_words "$a" "$mode")"
     elif [ -z "$cur" ] && [ "$mode" = apply ]; then
       step change "$a: new, $(mode_words "$a" "$mode")"
+    fi
+    # The automatic cleanup deletes from its first round: setup says in so many words what you opt in to.
+    if [ "$a" = auto-cleanup ]; then
+      { [ "$ac_opt" -eq 0 ] && [ -n "$cur" ]; } || step opt-in "$OPT_IN"
+      { [ "$xc_flag" != xcode-caches ] && { [ "$mode" != xcode-caches ] || [ -n "$cur" ]; }; } || step opt-in "$OPT_IN_XCODE"
     fi
     run_step "LaunchAgent local.satellites.$a ($(mode_words "$a" "$mode")${cur:+; was installed})" install_agent "$a" "$mode"
   done
@@ -977,7 +985,7 @@ undo_dir() { # folder
 }
 
 undo() {
-  local apply=0 asked_dry_run=0 f label why a n
+  local apply=0 asked_dry_run=0 f label why a
   for a in "$@"; do
     case $a in
       --apply) apply=1 ;;
@@ -1013,10 +1021,6 @@ undo() {
     fi
     run_step "remove the folder $f that setup made, if it is empty (rmdir)" undo_dir "$f"
   done < <(manifest_paths dir | sort -r)
-  # What the automatic cleanup had moved, and not yet removed, stays where it is once its LaunchAgent is gone.
-  n=$(quarantined)
-  [ "$n" -eq 0 ] || [ -e "$(agent_file auto-cleanup)" ] ||
-    step note "the automatic cleanup left $n folder(s) in a quarantine folder (.satellites-quarantine in a build-folder root), and nothing removes them now. $LOG_DIR/auto-cleanup.log names each one: look at them, then delete them by hand"
   say ""
   say "Kept: $SAT_CONFIG (your protected simulators), the logs in $LOG_DIR, the state in $SAT_STATE, your build"
   say "folders, and every folder that is not empty. Undo never deletes a folder that still holds something; delete what you"

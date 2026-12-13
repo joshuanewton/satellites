@@ -82,7 +82,8 @@ These examples come from one setup with many agents
    can go, each with its `satellites job-sim delete` command, and reports
    test clones and booted leftovers. It deletes nothing. The
    [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up),
-   if you opt in, runs that command for each leftover that is shut down and
+   if you opt in, runs that command every hour for each leftover whose
+   job-sim has ended; the command deletes the ones that are shut down and
    idle.
 
 ## Pitfalls

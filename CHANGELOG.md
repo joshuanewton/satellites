@@ -9,30 +9,30 @@ All notable changes to this project are listed here. The format follows
 ### Added
 
 - **Your disk can stay clear by itself.** `satellites setup --auto-cleanup`
-  installs an automatic cleanup that runs a round every 15 minutes. It
-  deletes idle build folders in the folders that you opted into, and
-  simulators that `job-sim` left behind: the items that `satellites cleanup`
-  shows with a `would-delete` line, checked again right before each delete.
-  It is off until you opt in
+  installs an automatic cleanup that runs every hour. It deletes, for good,
+  build folders that Satellites itself made, when nothing in them changed
+  for 72 hours (6 when the disk is nearly full), old test results in them,
+  and simulators that `job-sim` left behind. It is off until you opt in, and
+  setup says in one line what you opt in to
   ([how it works](https://github.com/joshuanewton/satellites/blob/main/docs/07-storage-cleanup.md#keep-your-disk-from-filling-up)).
-- **It starts in watch mode, and deletes nothing.** Each round logs what it
-  would delete and how much space that would free
-  (`~/Library/Logs/satellites/auto-cleanup.log`). After a round in watch mode
-  has finished, `satellites setup --apply-auto-cleanup` switches it to act
-  mode. `--watch-auto-cleanup` switches back, and `satellites undo` removes
-  it.
-- **Low disk space shortens the wait.** While less than the free-space
-  target is free (`CLEANUP_AUTO_FREE_TARGET_GB`; by default the LOW-DISK line
-  of `satellites health`), it deletes the longest idle items sooner, but
-  never one that was used in the last 6 hours (`CLEANUP_AUTO_FLOOR_HOURS`).
-- **It never runs while a build or a test runs or holds a slot,** and it
-  deletes nothing in a round in which a check cannot run. A build folder is
-  renamed into a quarantine folder in its root, checked once more and then
-  removed; a round that dies halfway is finished by the next one.
-- **You can see what it did.** `satellites status` shows the mode and the
-  last run of the automatic cleanup, and `satellites health` shows its last
-  run in one line. `satellites auto-cleanup` runs one round by hand: in watch
-  mode, unless you add `--apply`.
+- **It deletes by origin, never by the look of a folder.** Satellites puts a
+  `.satellites-build` file into a build folder that it gets while the folder
+  is empty: in `test-change`, in the new `satellites build-folder`, and in
+  the `xcodebuild` of the build lock for a folder directly in `~/.derived`.
+  Only such a folder is ever deleted. While a build of Satellites runs in
+  it, the folder is locked, and the cleanup keeps it.
+- **`satellites build-folder` prints the build folder of a checkout,** for
+  `xcodebuild -derivedDataPath "$(satellites build-folder)"`. Tell your
+  agents to use it: a build folder that they name themselves is never
+  cleaned automatically.
+- **Xcode's own caches are a second opt-in.** `satellites setup
+  --xcode-caches` adds the idle folders in Xcode's DerivedData and the
+  shut-down test clones, as "Delete Derived Data" does; `--no-xcode-caches`
+  takes it back.
+- **You can see what it does.** `satellites auto-cleanup` shows what a round
+  would delete and deletes nothing, its log has a line for each deleted
+  item, `satellites status` shows the last line of that log, and
+  `satellites undo --apply` removes it.
 - **No heavy job starts on a nearly full disk.** `heavy-slot` waits, as it
   waits for memory, while less than `HEAVY_MIN_FREE_GB` is free (by default
   the STOP line of `satellites health`), and its message says disk. It holds
@@ -41,16 +41,17 @@ All notable changes to this project are listed here. The format follows
 - **Build folders that hold only downloaded packages and logs are cleaned
   too.** A build folder with nothing but Xcode's `SourcePackages` and `Logs`
   was kept as "not Xcode DerivedData". In a folder that you opted into, the
-  report and the automatic cleanup now treat it like any idle build folder,
-  with the same checks (in use, edits in package checkouts).
+  report now treats it like any idle build folder, with the same checks (in
+  use, edits in package checkouts).
 - **Old Instruments recordings can go too.** List the folder where you keep
-  them in `CLEANUP_TRACE_ROOTS` (none by default). The report and the
-  automatic cleanup then offer each recording that `xctrace` wrote there (a
-  `.trace` document, a raw `instruments*.ktrace` file) once it is idle 7
-  days (`CLEANUP_TRACE_IDLE_DAYS`). The temp folders stay untouched unless
-  you list one.
-- The install check in CI also installs the automatic cleanup in watch mode
-  on a real Mac, checks that it loads, and removes it again.
+  them in `CLEANUP_TRACE_ROOTS` (none by default). The report then offers
+  each recording that `xctrace` wrote there (a `.trace` document, a raw
+  `instruments*.ktrace` file) once it is idle 7 days
+  (`CLEANUP_TRACE_IDLE_DAYS`). The temp folders stay untouched unless you
+  list one.
+- The install check in CI also installs the automatic cleanup on a real
+  Mac, lets launchd run one round of it, reads its log, and removes it
+  again.
 
 ## [0.1.1] - 2026-12-12
 

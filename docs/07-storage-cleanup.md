@@ -23,7 +23,8 @@ exact command that deletes that one item. You look at the item, then run the
 command yourself. Every other item gets a line that says why it is kept
 (`keep`) or left to you (`report`). The report has no `--apply`. Nothing is
 deleted by itself, unless you opt in to the
-[automatic cleanup](#keep-your-disk-from-filling-up).
+[automatic cleanup](#keep-your-disk-from-filling-up), which has rules of its
+own.
 
 **A folder goes to your Trash, never straight to deletion.** The command for
 a folder is `satellites cleanup delete <path> --apply`. It runs all the
@@ -182,57 +183,70 @@ or empty the Trash in a screen-sharing session.
 
 The report needs a person to read it. On a Mac that builds all day with
 nobody at the screen, the **automatic cleanup**
-([`auto-cleanup`](../scripts/auto-cleanup)) deletes old build folders, old
-recordings and leftover job simulators by itself, in a round every 15
-minutes. It is off until you opt in, and it starts in watch mode, in which
-it deletes nothing:
+([`auto-cleanup`](../scripts/auto-cleanup)) deletes by itself, in a round
+every hour. It is off until you opt in:
 
 ```sh
-satellites setup --auto-cleanup          # opt in: watch mode, it only logs
-satellites setup --apply-auto-cleanup    # later: act mode, it deletes
-satellites setup --watch-auto-cleanup    # back to watch mode
+satellites auto-cleanup                  # what a round would delete now; it deletes nothing
+satellites setup --auto-cleanup          # opt in: from now on it deletes, every hour
+satellites setup --xcode-caches          # a second opt-in: Xcode's own caches too
+satellites setup --no-xcode-caches       # take the second one back
+satellites undo --apply                  # remove it
 ```
 
-- **It deletes only what the report offers,** and only three kinds of items:
-  build folders in the folders that you opted into, Instruments recordings
-  in the folders that you list in `CLEANUP_TRACE_ROOTS`, and simulators that
-  `job-sim` created and left behind. The checks above decide, and they run
-  again right before each delete. Test results, test clones and worktrees
-  are never deleted automatically.
-- **Watch mode shows you first.** Each round writes one line to
-  `~/Library/Logs/satellites/auto-cleanup.log` for each item that it would
-  delete, with its size, and a last line with the space that this would
-  free. Read that log for a few days. Setup switches to act mode only after
-  a round in watch mode has finished.
-- **Act mode deletes for good.** A build folder does not go to the Trash,
-  which would free no space. It is renamed into a quarantine folder in its
-  own root (`.satellites-quarantine`) and checked once more there: nothing
-  uses it, and nothing in it changed meanwhile. Then it is removed;
-  otherwise it is put back. If a round dies halfway, the next round finishes
-  the delete. A recording goes the same way. A simulator is deleted with
-  `satellites job-sim delete`.
-- **Low disk space shortens the wait.** While less than the free-space
-  target is free (`CLEANUP_AUTO_FREE_TARGET_GB`; by default the LOW-DISK
-  line of [`satellites health`](09-health-check-and-logging.md)), a round
-  also deletes items that were idle for a shorter time than usual: the
-  longest idle first, and only as many as the gap to the target needs. It
-  never deletes an item that was used in the last 6 hours
-  (`CLEANUP_AUTO_FLOOR_HOURS`; 1 hour or more).
-- **It stays out of the way of work.** A round does nothing while a build or
-  a test runs or holds a slot: it asks the
-  [active-work gate](#check-nothing-is-running-before-you-clean-up) and
-  looks at the build slots and the heavy slots, again before each delete. A
-  [heavy job that waits for disk space](03-heavy-job-queue.md#how-it-works)
-  holds no slot, so a round can run then. It ends after about 15 minutes. A
-  round first tries every check; if one cannot run, it deletes nothing, and
-  its log says why.
-- **You can see it, and stop it.** `satellites status` shows its mode and
-  its last run. `touch ~/.config/satellites/auto-cleanup-off` stops every
-  delete at once, and `satellites undo --apply` removes it.
+Setup says what you opt in to, in these words: "Satellites deletes by
+itself, with no Trash and no undo: build folders that it made, when nothing
+in them changed for 72 hours (6 when the disk is nearly full), old test
+results in them, and simulators that its jobs left behind. All of it can be
+made again. It touches nothing else."
+
+- **It deletes by origin, never by the look of a folder.** Satellites writes
+  a file `.satellites-build` into a build folder only while that folder is
+  empty, at the moment it gives the folder to `xcodebuild`. Three commands
+  do that: `satellites test-change`, `satellites build-folder` (it prints
+  the build folder of a checkout, for `-derivedDataPath`), and the
+  `xcodebuild` of the [build lock](04-build-lock.md), for a
+  `-derivedDataPath` directly in the shared build folder that setup made
+  (`~/.derived`). Everything in such a folder was written after that, so
+  nothing in it has to be recognized, and all of it goes.
+- **What a round deletes.** A build folder with that file, directly in
+  `~/.derived` (`DERIVED_DATA_ROOT`), in which nothing changed for 72 hours.
+  In such a folder that stays: test results (`Logs/Test/*.xcresult`) and
+  complete `test-change` run folders in which nothing changed for 3 days.
+  And simulators that a `job-sim` job left behind: each one is given to
+  `satellites job-sim delete`, whose checks decide (above).
+- **A nearly full disk shortens the wait.** While less is free than the
+  LOW-DISK line of [`satellites health`](09-health-check-and-logging.md),
+  build folders in which nothing changed for 6 hours go too: the oldest
+  first, and only until enough is free again.
+- **In use means locked.** `test-change`, and `xcodebuild` through the build
+  lock, hold a lock on their build folder while they run. A round deletes a
+  folder only when it gets that lock alone. It asks nothing else: no
+  process list, no gate, so a busy Mac does not stop it.
+- **Xcode's own caches are a second opt-in.** Setup says: "Also clear
+  Xcode's own caches, as Delete Derived Data does: idle folders in Xcode's
+  DerivedData, and shut-down test clones. A file that you saved in them goes
+  with them." Then a round also deletes every folder directly in
+  `~/Library/Developer/Xcode/DerivedData` in which nothing changed for 72
+  hours, and every clone in Xcode's testing set that is shut down and idle
+  for 6 hours (`xcrun simctl --set testing delete`). It never deletes a
+  booted clone, or one that `PROTECTED_SIMS` names.
+- **What it never touches.** A folder without the `.satellites-build` file
+  (also in `~/.derived`), a symlink, anything on another disk, a folder that
+  holds an Xcode archive, simulators without a job-sim record, worktrees,
+  recordings and the Trash. No setting adds a folder to it.
+- **How a folder goes.** One rename in its own folder, to a hidden name
+  (`.satellites-deleting-<16 hex digits>`), then the removal, which follows
+  no symlink and leaves no disk. There is no Trash and no undo. If a round
+  dies halfway, the next one removes what is left under that name.
+- **You can see it.** Each round appends to
+  `~/Library/Logs/satellites/auto-cleanup.log`: one line for each item that
+  it deleted, with its size, and a last line. `satellites status` shows that
+  last line.
 
 `satellites auto-cleanup --help` has every rule, and the
-[known limits](15-known-limits.md#limits-of-the-tools) say what its checks
-cannot see.
+[known limits](15-known-limits.md#limits-of-the-tools) say what it does not
+protect: above all, a file that you save inside a build folder.
 
 ### Check nothing is running before you clean up
 
@@ -306,9 +320,10 @@ These examples come from one setup
 5. To watch for low free space, use
    [`satellites health`](09-health-check-and-logging.md), and run the report
    more often when it says LOW-DISK.
-6. To let Satellites delete old build folders, recordings and leftover job
-   simulators by itself, opt in: `satellites setup --auto-cleanup`
-   ([Keep your disk from filling up](#keep-your-disk-from-filling-up)).
+6. To let Satellites delete the build folders that it made, and leftover job
+   simulators, by itself, opt in: `satellites setup --auto-cleanup`
+   ([Keep your disk from filling up](#keep-your-disk-from-filling-up)). Then
+   tell your agents to build in `"$(satellites build-folder)"`.
 
 ## Pitfalls
 
@@ -321,8 +336,12 @@ These examples come from one setup
 - **A gate that never clears does no work.** If you wait for CLEAR before you
   delete, and it never comes, the gate is too strict for a Mac that never
   rests. Use the per-item checks of the report instead. The automatic cleanup
-  waits for that gate too: when its log shows only skipped rounds, your Mac
-  gives it no quiet moment.
+  does not wait for that gate: it keeps a build folder that is locked.
+- **A build folder that an agent names itself is never cleaned
+  automatically.** Only a folder that Satellites got while it was empty has
+  the `.satellites-build` file. Give agents `satellites build-folder`.
+- **Keep nothing of your own in a build folder.** The automatic cleanup
+  deletes such a folder whole.
 - **Keep the build folders out of Documents, Desktop, Downloads and cloud
   folders.** macOS keeps background jobs out of those, so the automatic
   cleanup could not read them.
