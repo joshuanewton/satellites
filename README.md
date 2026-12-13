@@ -46,16 +46,16 @@ can keep working in parallel.
 | 🩺 | **Know if your Mac has room** | You know whether your Mac can take more work. `satellites health` shows load, memory and disk, then one answer: `OK`, `WAIT`, `STOP`, `UNKNOWN` or `LOW-DISK`. ([09](docs/09-health-check-and-logging.md)) |
 | 📈 | **See what slowed your Mac** | You can see afterwards what slowed it down. `load-logger` (installed by `satellites setup`) records what was running when load or memory was high. ([09](docs/09-health-check-and-logging.md#see-what-slowed-your-mac-down)) |
 | ✅ | **Clean up safely** | You know that nothing is running before you clean up. `satellites active-work-gate` tells you whether a build or test is running right now. ([07](docs/07-storage-cleanup.md#check-nothing-is-running-before-you-clean-up)) |
-| 💾 | **Smaller backups** | Your backups stay small. `satellites setup --time-machine` leaves build output out of Time Machine. ([08](docs/08-spotlight-and-time-machine.md#keep-backups-small)) |
+| 💾 | **49 GB out of each backup** | On one Mac that runs agents, build output held 49 GB on the day we measured. Time Machine skips it. `satellites setup --time-machine` leaves build output out of Time Machine. ([08](docs/08-spotlight-and-time-machine.md#keep-backups-small)) |
 
 **Guides** on how to set up the Mac around the tools. You follow these pages
 yourself; Satellites does not change these settings.
 
 | | What you get | How it works |
 |---|---|---|
-| 🔍 | **Spotlight off your builds** | Spotlight no longer takes CPU from your builds. Each build writes thousands of files, and Spotlight indexes every one while the build runs. Exclude the build folders, or turn indexing off on a Mac that only runs agents. ([08](docs/08-spotlight-and-time-machine.md#give-your-builds-more-cpu)) |
+| 🔍 | **Spotlight off your builds** | Spotlight no longer takes CPU from your builds: on that Mac, about 860,000 build files that it does not index. Each build writes thousands of files, and Spotlight indexes every one while the build runs. Exclude the build folders, or turn indexing off on a Mac that only runs agents. ([08](docs/08-spotlight-and-time-machine.md#give-your-builds-more-cpu)) |
 | ☁️ | **Build files out of iCloud** | Your build files stay out of cloud sync. iCloud Drive and similar tools upload every build file if the project is in a synced folder. Keep projects in a plain folder. ([08](docs/08-spotlight-and-time-machine.md#keep-build-files-out-of-the-cloud)) |
-| 📁 | **Faster repeat builds** | Repeat builds are faster and use less disk space. Give each checkout one build folder and use it for every build. A new folder for every run means a full build each time, and gigabytes that nobody deletes. ([04](docs/04-build-lock.md#speed-up-repeat-builds-and-save-disk-space)) |
+| 📁 | **Rebuilds in 12 s, not 86 s** | In one measured app, a one-file change rebuilt in 12 s in the checkout's own build folder. A new folder meant a full 86 s build and 6.7 GB more on disk. Give each checkout one build folder and use it for every build. A new folder for every run means a full build each time, and gigabytes that nobody deletes. ([04](docs/04-build-lock.md#speed-up-repeat-builds-and-save-disk-space)) |
 | 🖥️ | **Run a Mac headless** | Your Mac keeps working with no one at the screen. Set sleep, crash dialogs, the screen saver and restarts so that they do not stop the work. ([12](docs/12-headless-mac.md)) |
 | 🤖 | **Keep your chat free** | Your chat stays free while your agents work. Start each agent job in the background, on its own copy of the code, with rules for what it may run. The page has a brief to give your agents. ([11](docs/11-background-agents.md)) |
 | 🔬 | **Profile with Instruments CLI** | Find out from the terminal why your iOS app is slow in the Simulator, and compare before and after a fix. An agent records your app in the iOS Simulator with Instruments (`xctrace`) and reports numbers before and after a fix. ([10](docs/10-instruments-cli.md)) |
@@ -169,12 +169,14 @@ stop](docs/14-install-and-commands.md#what-each-script-may-delete-or-stop).
 
 The numbers on these pages come from the setup that Satellites grew out of,
 on two Macs. Read them as examples of what such limits do, not as benchmarks
-of these scripts. Both rows are from one app on a 64 GB Mac.
+of these scripts. All rows are from one app on a 64 GB Mac.
 
 | What was measured | Result | What made the difference |
 |---|---|---|
 | Memory of one booted simulator during the fast test plan (892 tests), read once | 10.6 GB stock, 5.9 GB slim | simslim had switched off the simulator services that the tests did not need. |
 | Time of one test run with 2 test workers | About 36 min for the full plan, about 5 min for the fast plan | The fast plan runs fewer tests: it leaves out the hosted UI classes. |
+| Build after a one-file change (one app, Simulator build, 18-core Mac) | 12 s in the same build folder; 86 s and 6.7 GB in a new one | Xcode reuses the earlier build output in the same folder. |
+| Build output on one Mac that runs agents, one day | 49 GB in about 860,000 files | What Time Machine and Spotlight skip once the build folders are excluded. |
 
 ## Safety
 
