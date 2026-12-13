@@ -5625,7 +5625,7 @@ test_setup_auto_cleanup() {
   check "  with no placeholder left" hasnt "$A" "__"
   check "  it runs the auto-cleanup script, with --apply, without Xcode's caches" is \
     "$(for o in 0 1 2; do /usr/bin/plutil -extract "ProgramArguments.$o" raw -o - "$A"; done | tr '\n' ' ')" "$S/auto-cleanup --apply --no-xcode-caches "
-  check "  and with nothing else" [ -z "$(/usr/bin/plutil -extract ProgramArguments.3 raw -o - "$A" 2>/dev/null)" ]
+  check "  and with nothing else" is "$(/usr/bin/plutil -extract ProgramArguments raw -o - "$A")" 3
   check "  with the config path" has "$A" "<string>$HOME/.config/satellites/config</string>"
   check "  every hour" is "$(/usr/bin/plutil -extract StartInterval raw -o - "$A")" 3600
   check "  it is loaded" has "$STUB_STATE/calls" "launchctl bootstrap gui/$(id -u) $A"
