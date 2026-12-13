@@ -14,8 +14,9 @@ builds also run.
 The queue has a floor, a ceiling, and a look at the Mac in between:
 
 - **Floor (`HEAVY_MIN`):** this many heavy jobs can always run, whatever the
-  readings say. When one ends, the next starts at once. The default is 1
-  below 32 GB of RAM, and 2 from there.
+  load and the memory readings say; only a nearly full disk holds them back
+  (see "Disk" below). When one ends, the next starts at once. The default
+  is 1 below 32 GB of RAM, and 2 from there.
 - **Ceiling (`HEAVY_MAX`):** at most this many heavy jobs run. The default is
   2 below 32 GB, 3 below 64 GB, and 4 from there
   ([Choose limits that fit your Mac](13-sizing-the-mac.md) says how to change
@@ -37,7 +38,7 @@ The queue has a floor, a ceiling, and a look at the Mac in between:
   `0` switches it off. The job waits, and its message names the free space,
   the line and this setting. It holds no slot while it waits, so the
   [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up)
-  can run meanwhile.
+  can run meanwhile; what that moves aside frees space a day later.
 - **Light jobs never queue.**
 - The rule only decides starts. It never stops or slows a running job; the
   [memory guard](06-memory-guard.md) stays the safety net.
@@ -126,8 +127,9 @@ failing test to each finding, and someone else runs the test.
   `HEAVY_WAIT_MAX` (6 h) with exit code 75: nothing ran, so start it again
   later.
 - **Waiting does not free disk space.** A job that waits for disk starts only
-  once someone deletes something: run `satellites cleanup`, or opt in to the
-  automatic cleanup. Below 10 GB free, a build is likely to fail halfway:
+  once someone deletes something: run `satellites cleanup`. The automatic
+  cleanup does not help in time, because what it moves aside frees space
+  only a day later. Below 10 GB free, a build is likely to fail halfway:
   set `HEAVY_MIN_FREE_GB` lower, or to `0`, only when your builds are small.
 - **heavy-slot needs python3**, because it takes its lock through Python's
   `fcntl` module. It checks this at start and exits 69 if it cannot lock. If

@@ -6,36 +6,51 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+After you update:
+
+1. **Heavy jobs now wait on a nearly full disk.** `heavy-slot` starts no job
+   while less than 10 GB is free on the disk of your home folder
+   (`HEAVY_MIN_FREE_GB`), on a disk of any size. A job that 0.1.1 started
+   there now waits, holds no slot, and exits 75 after `HEAVY_WAIT_MAX` (6 h).
+   Free space with `satellites cleanup`, or set `HEAVY_MIN_FREE_GB` lower;
+   `0` switches the line off.
+2. **The active-work gate says BUSY more often.** By default it now also
+   knows `swift-build`, `swift-frontend`, `clang` and `xctrace`. A script of
+   yours that waits for CLEAR waits while one of them runs.
+   `ACTIVE_WORK_PROCESSES="xcodebuild xctest XCTestAgent"` gives the list of
+   0.1.1.
+3. **A check that cannot run is exit 20, not 1,** in `job-sim delete` and in
+   `satellites cleanup delete`. A script that reads exit 1 as "refused" must
+   read 20 as "nothing is known, nothing was deleted".
+
 ### Added
 
 - **Your disk can stay clear by itself.** `satellites setup --auto-cleanup`
   installs an automatic cleanup that runs a round every 15 minutes. It
-  clears idle build folders in the folders that you opted into, old
-  Instruments recordings in the folders that you list, and simulators that
-  `job-sim` left behind: the items that pass the checks of `satellites
-  cleanup`, checked again right before each one. It is off until you opt in
+  clears idle Xcode build folders in the folders that you opted into, and
+  nothing else: a build folder that Xcode's own `info.plist` proves, that
+  holds nothing at its top that Xcode does not put there, and that passes
+  the checks of `satellites cleanup`, checked again right before the move.
+  Everything else that the report offers stays for the report. It is off
+  until you opt in
   ([how it works](https://github.com/joshuanewton/satellites/blob/main/docs/07-storage-cleanup.md#keep-your-disk-from-filling-up)).
 - **It starts in watch mode, and deletes nothing.** Each round logs where it
-  looks, what it would delete and how much space that would free
+  looks, what it would delete, what it leaves to the report and why, and
+  how much space that would free
   (`~/Library/Logs/satellites/auto-cleanup.log`). `satellites setup
   --apply-auto-cleanup` switches it to act mode once a round in watch mode
-  has looked at every folder, to its end, with the cleanup settings as they
-  are now. Act mode itself deletes only in such folders: after a change of
-  those settings, run `satellites auto-cleanup` once. `--watch-auto-cleanup`
-  switches back, and `satellites undo --apply` removes it.
-- **A wrong delete can be put back for 24 hours.** Act mode moves a build
-  folder or a recording into a quarantine folder in its root, and removes it
-  for good only after a grace time (`CLEANUP_AUTO_GRACE_HOURS`, 24), when
-  every check passes again. `satellites auto-cleanup --list` shows what
-  waits there, and `satellites auto-cleanup --restore <name>` puts one item
-  back. A simulator is deleted at once.
-- **Low disk space shortens the wait for build folders.** While less than
-  the free-space target is free (`CLEANUP_AUTO_FREE_TARGET_GB`; by default
-  the LOW-DISK line of `satellites health`), it takes the longest idle build
-  folders sooner, but never one that changed in the last 6 hours
-  (`CLEANUP_AUTO_FLOOR_HOURS`). What waits in quarantine counts toward the
-  target. Below the STOP line of `satellites health`, the oldest items in
-  quarantine go before their grace time is over.
+  has looked at every folder, to its end. That round stands for the folders
+  that it looked in, the cleanup settings, the protected simulators, the
+  config file and the version of Satellites. After a change of one of them,
+  act mode deletes nothing, and says what changed, until you run
+  `satellites auto-cleanup` once. `--watch-auto-cleanup` switches back, and
+  `satellites undo --apply` removes it.
+- **Nothing is gone for good before 24 hours are over.** Act mode moves a
+  build folder into a quarantine folder in its root, and removes it for good
+  only after the grace time (`CLEANUP_AUTO_GRACE_HOURS`, 24), however full
+  the disk is, when every check passes again. `satellites auto-cleanup
+  --list` shows what waits there, and until when, and `satellites
+  auto-cleanup --restore <name>` puts one folder back.
 - **It skips a round while it sees a build or a test run or hold a slot,**
   and it deletes nothing more in a round in which a check cannot run.
 - **You can see what it did.** `satellites status` shows the mode and the
@@ -43,25 +58,27 @@ All notable changes to this project are listed here. The format follows
   and `satellites health` shows its last run in one line. `satellites
   auto-cleanup` runs one round by hand: in watch mode, unless you add
   `--apply`. `satellites auto-cleanup --check` shows where a round looks,
-  and each folder of your settings that it does not look at.
+  each folder of your settings that it does not look at, and whether act
+  mode deletes there.
 - **No heavy job starts on a nearly full disk.** `heavy-slot` waits while
   less than `HEAVY_MIN_FREE_GB` is free: 10 GB by default, and `0` switches
   the line off. Its message names the free space and that setting. It holds
   no slot meanwhile. `satellites status` and `heavy-slot --status` show the
   free space against that line.
-- **Build folders that hold only downloaded packages and logs are cleaned
-  too.** A build folder with nothing but Xcode's `SourcePackages` and `Logs`
-  was kept as "not Xcode DerivedData". In a folder that you opted into, the
-  report and the automatic cleanup now treat it like any idle build folder,
-  with the same checks (in use, edits in package checkouts), as long as it
-  holds nothing next to them that Xcode did not write.
-- **Old Instruments recordings can go too.** List the folder where you keep
-  them in `CLEANUP_TRACE_ROOTS` (none by default). The report and the
-  automatic cleanup then offer each recording there (a `.trace` document,
-  also one that you saved in the Instruments app, and a raw
-  `instruments*.ktrace` file that starts as a kernel trace file does) once
-  nothing in it has changed for 7 days (`CLEANUP_TRACE_IDLE_DAYS`). The
-  temp folders stay untouched unless you list one.
+- **The report offers build folders that hold only downloaded packages and
+  logs.** A build folder with nothing but Xcode's `SourcePackages` and
+  `Logs` was kept as "not Xcode DerivedData". In a folder that you opted
+  into, the report now offers it like any idle build folder, with the same
+  checks (in use, edits in package checkouts), as long as it holds nothing
+  next to them that Xcode did not write. The automatic cleanup leaves such
+  a folder to the report.
+- **The report offers old Instruments recordings.** List the folder where
+  you keep them in `CLEANUP_TRACE_ROOTS` (none by default). The report then
+  offers each recording there (a `.trace` document, also one that you saved
+  in the Instruments app, and a raw `instruments*.ktrace` file that starts
+  as a kernel trace file does) once nothing in it has changed for 7 days
+  (`CLEANUP_TRACE_IDLE_DAYS`). The temp folders stay untouched unless you
+  list one. The automatic cleanup takes no recording.
 - The install check in CI also installs the automatic cleanup in watch mode
   on a real Mac, checks that it loads, and removes it again.
 
@@ -75,16 +92,21 @@ All notable changes to this project are listed here. The format follows
   file, a working folder and a path on a command line (also a relative one,
   or a symlink) keep every folder above them, whatever the letter case, the
   form of an accented letter, or `/System/Volumes/Data` in front of the
-  path is.
+  path is. A path that is not there yet, such as a file that a job will
+  write, keeps the deepest folder above it that is there. An item with a
+  control character in its path counts as in use.
 - **More counts as work of yours.** A build folder that holds a `.hg`, `.jj`
   or `.svn` folder is only reported, like one that holds a `.git`.
-- **The active-work gate knows more builds by default:** Xcode's build
-  service (`SWBBuildService`), `swift-build`, `swift-frontend` and `clang`,
-  next to `xcodebuild` and the test runners. `ACTIVE_WORK_PROCESSES` sets
-  another list.
-- **`job-sim delete` exits 20, not 1, when a check cannot run** (simctl,
-  lsof or ps fails): nothing was deleted, and nothing is known about the
-  simulator. A refusal is still exit 1.
+- **Nothing inside a protected simulator is offered.** The report refuses a
+  folder that you list inside the device folder of a protected simulator,
+  and keeps a folder that holds one. The device folder counts by where it
+  really is, also behind a symlink.
+- **The active-work gate knows more work by default:** `swift-build`,
+  `swift-frontend`, `clang` and `xctrace`, next to `xcodebuild` and the
+  test runners. `ACTIVE_WORK_PROCESSES` sets another list.
+- **`job-sim delete` and `cleanup delete` exit 20, not 1, when a check
+  cannot run** (simctl, lsof or ps fails): nothing was deleted, and nothing
+  is known about the item. A refusal is still exit 1.
 - A relative path in `CLEANUP_DERIVED_ROOTS` or `DERIVED_DATA_ROOT` now
   stops `satellites cleanup` before it looks at anything (exit 64).
 

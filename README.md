@@ -32,7 +32,7 @@ can keep working in parallel.
 | | What you get | How it works |
 |---|---|---|
 | 🚦 | **Stop your Mac freezing when many builds run** | `satellites heavy-slot -- <command>` puts builds and test runs in a queue. The first one or two slots are always open; beyond them, a job starts only while the load and memory readings leave room. No job starts while the disk is nearly full: it waits until space is free. ([03](docs/03-heavy-job-queue.md)) |
-| 🧹 | **Keep your disk from filling up** | `satellites cleanup` lists old build output (also build folders that hold only downloaded packages and logs), test results, Instruments recordings and leftover simulators, with sizes. It deletes nothing itself, and gives a delete command only for items that it can prove are safe, inside folders that you opted into. The automatic cleanup clears such build folders, recordings and simulators on a schedule. It is opt-in (`satellites setup --auto-cleanup`), and it starts in watch-only mode: it logs what it would delete, and deletes nothing until you switch it to act mode. Then a build folder or a recording first waits 24 hours in a quarantine folder, from which one command puts it back. ([07](docs/07-storage-cleanup.md)) |
+| 🧹 | **Keep your disk from filling up** | `satellites cleanup` lists old build output (also build folders that hold only downloaded packages and logs), test results, Instruments recordings and leftover simulators, with sizes. It deletes nothing itself, and gives a delete command only for items that it can prove are safe, inside folders that you opted into. The automatic cleanup clears idle Xcode build folders on a schedule, and nothing else. It is opt-in (`satellites setup --auto-cleanup`), and it starts in watch-only mode: it logs what it would delete, and deletes nothing until you switch it to act mode. Then a build folder always waits for the grace time (24 hours) in a quarantine folder first, from which one command puts it back. ([07](docs/07-storage-cleanup.md)) |
 | 🛡️ | **Stop runaway tests using all your RAM** | `memguard` (installed by `satellites setup`) watches memory and stops a runaway job that Satellites started. Until you switch it on, it only logs what it would stop. ([06](docs/06-memory-guard.md)) |
 | 🪶 | **Reduce simulator RAM** | With `--slim`, `job-sim` uses the optional tool [simslim](https://github.com/MobAI-App/simslim) to turn off the simulator services that tests do not need. ([01](docs/01-slim-simulators.md)) |
 | 📱 | **Give every test run its own simulator** | `satellites job-sim run <name> -- <command>` creates a new simulator for the job and deletes it afterwards, so test runs do not share state. ([02](docs/02-disposable-simulators.md)) |
@@ -186,11 +186,12 @@ what you listed for it. Everything else is reported.
 - **The automatic cleanup is off until you opt in, and starts in watch
   mode.** It logs what it would delete. Only after you switch it to act mode
   does it act, and only in the folders that a round in watch mode has looked
-  at. It moves an idle build folder or an old recording into a quarantine
-  folder, and removes it for good 24 hours later, after every check has
-  passed again; until then `satellites auto-cleanup --restore` puts it back.
-  A leftover job simulator is deleted at once. It skips a round while it
-  sees a build or a test run.
+  at. It takes idle Xcode build folders, and nothing else: recordings,
+  simulators and every other folder stay for the report. It moves a build
+  folder into a quarantine folder, and removes it for good only after the
+  grace time (24 hours), however full the disk is, and after every check
+  has passed again; until then `satellites auto-cleanup --restore` puts it
+  back. It skips a round while it sees a build or a test run.
   [The known limits](docs/15-known-limits.md#limits-of-the-tools) say what
   its checks cannot see.
 - **Your simulators are protected** by UDID (`PROTECTED_SIMS`). A malformed

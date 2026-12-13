@@ -26,11 +26,11 @@ space" in [docs/07-storage-cleanup.md](docs/07-storage-cleanup.md).
 5. The automatic cleanup is the person's choice. You may tell them about it
    (`satellites setup --auto-cleanup`: it starts in watch mode and deletes
    nothing). Never switch it to act mode (`--apply-auto-cleanup`) and never
-   run `satellites auto-cleanup --apply` yourself: act mode deletes
-   simulators at once, and build folders and recordings for good after 24
-   hours in a quarantine folder. You may run `satellites auto-cleanup --list`,
-   and `satellites auto-cleanup --restore <name>` when the person asks you
-   to put an item back.
+   run `satellites auto-cleanup --apply` yourself: act mode takes idle Xcode
+   build folders, and nothing else, and removes each one for good after a
+   grace time (24 hours) in a quarantine folder. You may run `satellites
+   auto-cleanup --list`, and `satellites auto-cleanup --restore <name>` when
+   the person asks you to put a build folder back.
 
 ## The person asked you to change Satellites itself
 

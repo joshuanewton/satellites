@@ -17,6 +17,7 @@
 - move_to_trash(): every folder that a person deletes with a Satellites command goes to the
   user's Trash. (Only auto-cleanup removes a folder for good, after a grace time in a
   quarantine folder; it has its own steps for that.)
+- protected_folders(): the device folders of the protected simulators, by where they really are.
 - broad_reason(), log_open(), rotate_stderr(): folders that are never a root;
   logs that are rotated only when Satellites made them.
 """
@@ -45,8 +46,8 @@ KEYS = frozenset("""
     HEAVY_MEM_DIVISOR HEAVY_MIN_FREE_GB HEAVY_WAIT_MAX HEAVY_DIR DERIVED_DATA_ROOT CLEANUP_DERIVED_ROOTS CLEANUP_RESULT_ROOTS
     CLEANUP_REPOS CLEANUP_TRACE_ROOTS CLEANUP_TRACE_IDLE_DAYS
     CLEANUP_DERIVED_IDLE_HOURS CLEANUP_SHARED_DERIVED_IDLE_HOURS CLEANUP_RESULTS_IDLE_DAYS CLEANUP_CLONE_IDLE_HOURS
-    CLEANUP_SIM_IDLE_DAYS CLEANUP_WORKTREE_IDLE_DAYS CLEANUP_BUDGET_SECS CLEANUP_AUTO_FREE_TARGET_GB
-    CLEANUP_AUTO_FLOOR_HOURS CLEANUP_AUTO_GRACE_HOURS MEMGUARD_LIMIT_MB MEMGUARD_GROUP_MIN_MB
+    CLEANUP_SIM_IDLE_DAYS CLEANUP_WORKTREE_IDLE_DAYS CLEANUP_BUDGET_SECS CLEANUP_AUTO_GRACE_HOURS
+    MEMGUARD_LIMIT_MB MEMGUARD_GROUP_MIN_MB
     MEMGUARD_COMP_MB MEMGUARD_INTERVAL MEMGUARD_COOLDOWN MEMGUARD_PROTECT_NAMES MEMGUARD_ALERT_CMD MEMGUARD_OFF_FILE
     MEMGUARD_LOG HEALTH_WAIT_LOAD HEALTH_STOP_LOAD HEALTH_LOW_FREE_GB HEALTH_STOP_FREE_GB LOAD_LOG_THRESHOLD LOAD_LOG_FILE
     ACTIVE_WORK_PROCESSES ACTIVE_WORK_BLOCK_ON_BOOTED TEST_CHANGE_WORKSPACE TEST_CHANGE_PROJECT TEST_CHANGE_SCHEME
@@ -1137,6 +1138,23 @@ def checkout_above(path):
     return None
 
 
+def protected_folders(udids):
+    """({the identity of the device folder of each of these simulators}, {those identities, and
+    the ones of every folder above each device folder}). A folder inside a protected simulator
+    has one of the first set among the folders above it; a folder that holds a protected
+    simulator is in the second set. Told by where the folders really are: a Devices folder
+    that is a symlink counts as the folder that it leads to."""
+    own, above = set(), set()
+    for udid in udids:
+        path = os.path.realpath(os.path.join(DEVICES, udid))
+        try:
+            own.add(identity(path))
+        except OSError:
+            continue  # a simulator without a device folder
+        above |= ids_above(path)
+    return own, above
+
+
 class Unproven(str):
     """A reason of broad_reason that is no answer about the folder: the check itself could not
     be made (a folder that cannot be read, or not in time). It proves nothing, for any folder."""
@@ -1292,6 +1310,9 @@ def ids_above(path):
     return ids
 
 
+# A character that lsof prints in a way that cannot be read back ("^G" for the byte 7): the files
+# that a process has open in a folder with such a character in its path are not found there.
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _LSOF_ESCAPE = re.compile(rb"\\(x[0-9a-fA-F]{2}|.)")
 _LSOF_PLAIN = {b"\\": b"\\", b"t": b"\t", b"n": b"\n", b"r": b"\r", b"b": b"\b", b"f": b"\f"}
 
@@ -1308,8 +1329,11 @@ class InUse:
     or names it or something inside it. That is told by identity (device and inode), not by the
     spelling of a path: every open file, and every argument that is a path (as it stands or
     after an "=", a relative one from the working folder of its process, a symlink by what it
-    leads to), counts for each folder above it. A command line that holds the path of the item
-    as text counts too, compared in one spelling (norm): that errs on the side of "in use".
+    leads to), counts for each folder above it. A path that is not there yet (a file that the
+    command will write) counts as the deepest folder above it that is there. A command line
+    that holds the path of the item as text counts too, compared in one spelling (norm): that
+    errs on the side of "in use". So does an item with a control character in its path: lsof
+    prints such a path in a way that cannot be read back, so nothing proves that item unused.
     `asked` is the path or the UDID that a delete command was asked for: the process that asks
     names it, and so may the shells that run that command. Only those words, "delete <asked>",
     are left out of the command lines of this process and of the processes that started it. Any
@@ -1366,13 +1390,14 @@ class InUse:
                     path = os.path.join(cwd.get(pid, ""), word)
                     if word and os.path.isabs(path) and path not in tried:
                         tried.add(path)
-                        if os.path.lexists(path):
-                            named.append(os.path.realpath(path))
+                        while not os.path.lexists(path):  # not there yet: the deepest folder above it that is ("/" is)
+                            path = os.path.dirname(path)
+                        named.append(os.path.realpath(path))
         self.commands = norm("\n".join(lines))
 
     def uses(self, paths, udid=None):
         for path in paths:
-            if norm(path) in self.commands:
+            if CONTROL.search(path) or norm(path) in self.commands:
                 return True
             try:
                 st = os.lstat(path)

@@ -80,40 +80,34 @@
 # only, `satellites cleanup` gives a would-delete line to each recording (a
 # .trace document, also one that you saved in the Instruments app; a raw
 # instruments*.ktrace file) in which nothing changed for so many days
-# (default 7), and the automatic cleanup (below) takes it. List no folder of
-# recordings that you want to keep. Nothing in the temp folders is deleted
+# (default 7). A person deletes it with the command of that line: the
+# automatic cleanup (below) takes no recording. List no folder of
+# recordings that you want to keep. Nothing in the temp folders is offered
 # unless you list one here.
 # CLEANUP_TRACE_ROOTS=
 # CLEANUP_TRACE_IDLE_DAYS=
 
 # How long an item must be idle before `satellites cleanup` gives it a
-# would-delete line, and before the automatic cleanup (below) deletes it: a
-# build folder in the folders above so many hours (default 72), a simulator
-# that job-sim created so many days (default 2).
+# would-delete line: a build folder in the folders above so many hours
+# (default 72; the automatic cleanup, below, waits as long before it takes
+# one), a simulator that job-sim created so many days (default 2).
 # CLEANUP_SHARED_DERIVED_IDLE_HOURS=
 # CLEANUP_SIM_IDLE_DAYS=
 
 # The automatic cleanup. It is off until you opt in (satellites setup
 # --auto-cleanup), and it starts in watch mode: it logs what it would delete,
 # and deletes nothing, until you switch it to act mode (satellites setup
-# --apply-auto-cleanup). Then it takes the build folders, the recordings and
-# the leftover job simulators that pass the checks of `satellites cleanup`.
-# After a change of one of the cleanup settings in this file, act mode
-# deletes nothing until a round in watch mode has run: satellites auto-cleanup
+# --apply-auto-cleanup). Then it takes idle Xcode build folders in the
+# folders above, and nothing else: recordings, simulators and every other
+# folder stay for `satellites cleanup`. After a change of one of the cleanup
+# settings or of PROTECTED_SIMS in this file, act mode deletes nothing until
+# a round in watch mode has run: satellites auto-cleanup
 #
-# Its grace time, in hours. Act mode moves a build folder or a recording
-# into a quarantine folder, and removes it for good only after so many
-# hours; until then `satellites auto-cleanup --restore` puts it back. (A
-# simulator is deleted at once.) Default 24; 1 or more.
+# Its grace time, in hours. Act mode moves a build folder into a quarantine
+# folder, and removes it for good only after so many hours, whatever the
+# free space is; until then `satellites auto-cleanup --restore` puts it
+# back. Default 24; 1 or more.
 # CLEANUP_AUTO_GRACE_HOURS=
-# Its free-space target, in GB. While less than this is free on the disk, it
-# takes build folders sooner: the longest idle first, and only as many as
-# the gap to the target needs. Default: the LOW-DISK line of `satellites
-# health` (15% of the disk, at most 50 GB). 0 switches the target off.
-# CLEANUP_AUTO_FREE_TARGET_GB=
-# Its floor, in hours: it never takes an item that changed in the last so
-# many hours, also when the disk is nearly full. Default 6; 1 or more.
-# CLEANUP_AUTO_FLOOR_HOURS=
 
 # memguard: a command (an absolute path, or with "~/") that gets one argument,
 # the alert text. Use it to send yourself a push message or an email. More

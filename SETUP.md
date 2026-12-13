@@ -178,14 +178,16 @@ Then ask about each option on its own. Show `--dry-run` first, and run
   other shell, it prints the line to add; show it to the person. New
   terminals and agent sessions pick the lock up.
 - `--auto-cleanup`: the automatic cleanup, one more LaunchAgent. Every 15
-  minutes it looks for idle build folders, for old Instruments recordings in
-  the folders that the person lists (none by default), and for leftover job
-  simulators. It starts in watch mode: it writes to
+  minutes it looks for idle Xcode build folders, and for nothing else:
+  recordings, simulators and every other folder stay for `satellites
+  cleanup`. It starts in watch mode: it writes to
   `~/Library/Logs/satellites/auto-cleanup.log` what it would delete, and
   deletes nothing. Do not switch it to act mode (`--apply-auto-cleanup`)
-  during this setup. Act mode removes those items: a build folder or a
-  recording after 24 hours in a quarantine folder, a simulator at once. The
-  person switches it on themselves, after they have read that log (step 9).
+  during this setup. Act mode moves those build folders into a quarantine
+  folder, and removes each one for good after the grace time there (24
+  hours), never sooner.
+  The person switches it on themselves, after they have read that log
+  (step 9).
 - `--time-machine`: Time Machine skips Xcode build output (DerivedData,
   `~/.derived`, parallel-test clones). This uses `tmutil addexclusion`, only
   for a folder that setup's safety check says is safe: never the home folder
@@ -291,13 +293,15 @@ Leave out the rows for steps that did not happen. Then give the next steps:
 - If the automatic cleanup is installed: after a few days, read
   `~/Library/Logs/satellites/auto-cleanup.log`. If every `would-delete` line
   is right, run `satellites setup --apply-auto-cleanup`. From then on it
-  takes those items. A build folder or a recording waits 24 hours in a
-  quarantine folder before it is removed for good: `satellites auto-cleanup
-  --list` shows what waits there, and `satellites auto-cleanup --restore
-  <name>` puts one item back. A leftover job simulator is deleted at once.
+  takes those build folders, and nothing else. Each one always waits for
+  the grace time (24 hours) in a quarantine folder before it is removed for
+  good: `satellites auto-cleanup --list` shows what waits there, and until
+  when, and `satellites auto-cleanup --restore <name>` puts one folder back.
   `satellites setup --watch-auto-cleanup` switches back. After a change of
-  a cleanup setting, act mode deletes nothing until one round in watch mode
-  has run: `satellites auto-cleanup`.
+  a cleanup setting or of the protected simulators, and after an update of
+  Satellites, act mode deletes nothing until one round in watch mode has
+  run: `satellites auto-cleanup`. Keep the cleanup settings in the config
+  file: the LaunchAgent does not see the variables of the shell.
 - Run `satellites cleanup` when the disk fills up: it lists what could go,
   with a delete command for each item that it can prove is safe, and deletes
   nothing itself. A folder goes to the Trash, and the space comes free when

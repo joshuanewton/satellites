@@ -86,13 +86,16 @@ without that line. To update, run `git -C ~/satellites pull` and then
 - `--apply-memguard` / `--observe-memguard`: switch memguard on, or back to
   observe mode.
 - `--auto-cleanup`: the automatic cleanup, a third LaunchAgent, which setup
-  never installs unless you ask for it. It starts in watch mode: it logs
-  what it would delete, and deletes nothing
+  never installs unless you ask for it. It takes idle Xcode build folders,
+  and nothing else. It starts in watch mode: it logs what it would delete,
+  and deletes nothing
   ([Keep your disk from filling up](07-storage-cleanup.md#keep-your-disk-from-filling-up)).
 - `--apply-auto-cleanup` / `--watch-auto-cleanup`: switch the automatic
   cleanup to act mode, or back to watch mode. Setup refuses act mode until a
-  round in watch mode has looked at every folder, to its end, with the
-  cleanup settings as they are now.
+  round in watch mode has looked at every folder, to its end, with what the
+  LaunchAgent will run with: the cleanup settings in the config file, the
+  protected simulators and this version. When they differ, it names the
+  setting, with both values.
 - `--dry-run`: show every step, change nothing.
 
 ## What setup changes, and what it keeps
@@ -149,8 +152,8 @@ limit and no memory limit. What the limits do not cover is in the
 | [capped-run](../scripts/capped-run) | time and memory limit for one command and the registered process groups of its job | its own job's process groups |
 | [health-check](../scripts/health-check) | read-only report with an OK / WAIT / STOP / UNKNOWN / LOW-DISK verdict | no |
 | [load-logger](../scripts/load-logger) | logs what runs when the Mac is busy | no |
-| [active-work-gate](../scripts/active-work-gate) | says if builds or tests run right now, by the names of their processes (`xcodebuild`, the test runners, Xcode's build service, `swift-build`, the compilers) | no |
-| [auto-cleanup](../scripts/auto-cleanup) | the automatic cleanup: one round takes the idle build folders, old recordings and leftover job simulators that pass the report's checks; `--list` and `--restore` show and put back what it took; a LaunchAgent only when you opt in | only with `--apply` (act mode), only where a round in watch mode has looked, and not while it sees a build or a test run or hold a slot. A build folder or a recording waits 24 hours in a quarantine folder before it is removed for good; a simulator is deleted at once. Watch mode by default: it logs what it would delete |
+| [active-work-gate](../scripts/active-work-gate) | says if builds or tests run right now, by the names of their processes (`xcodebuild`, the test runners, `swift-build`, the compilers, `xctrace`) | no |
+| [auto-cleanup](../scripts/auto-cleanup) | the automatic cleanup: one round takes the idle Xcode build folders that pass the report's checks, and nothing else; `--list` and `--restore` show and put back what it took; a LaunchAgent only when you opt in | only with `--apply` (act mode), only where a round in watch mode has looked, and not while it sees a build or a test run or hold a slot. A build folder always waits for the grace time (24 hours) in a quarantine folder before it is removed for good. Watch mode by default: it logs what it would delete |
 | [dev-cleanup](../scripts/dev-cleanup) | lists idle build output, finished test runs, Instruments recordings in the folders that you list, and job simulators that Satellites made, each with the command to delete it by hand; reports the rest; `--json` for agents | the report: no, never; `delete <path> --apply`: one listed folder or recording, checked again, moved to the Trash |
 | [fast-test-plan](../scripts/fast-test-plan) | generates and checks the fast test plan (experimental) | rewrites only a fast plan that it made |
 | [test-change](../scripts/test-change) | the test check for each change (experimental) | no; it prints the size of old results |

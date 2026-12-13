@@ -71,7 +71,8 @@ To change a value, set it in `~/.config/satellites/config`. Use
    ([Free up disk space](07-storage-cleanup.md#example-numbers)). Keep free
    space above the LOW-DISK line of `satellites health`; the
    [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up),
-   in act mode, aims for that line.
+   in act mode, clears build folders that were idle for 3 days, a day
+   after it has moved them aside.
 6. After a change of Mac, run your normal load for about 10 days. The Mac is
    large enough if swap stays near 0 most of the time, the load stays under
    about 40 (or your own line), and memguard's log stays quiet.

@@ -11,8 +11,8 @@ line and, below it, the command that deletes that one item by hand. Every
 other item gets a line that says why it is kept ("keep") or left to you
 ("report"). The checks behind a would-delete line are in
 docs/07-storage-cleanup.md. The automatic cleanup, if you opt in to it, runs
-these checks and takes such build folders, recordings and simulators by
-itself (see: satellites auto-cleanup --help).
+these checks, and takes by itself only the build folders that Xcode's own
+info.plist proves (see: satellites auto-cleanup --help).
 
   --only     only these categories (see below)
   --json     one JSON object instead of the text, for agents (see below)
@@ -89,6 +89,10 @@ Categories (with the setting for the idle time, and its default):
                 no command that a repository's own settings name: where
                 they name one that cannot be switched off (a filter), git
                 is not run, and the report says so.
+Never offered, in any category: what lies inside the device folder of a
+protected simulator (PROTECTED_SIMS), and a folder that holds such a device
+folder. A folder that you list there is refused. The device folder counts by
+where it really is: a Devices folder that is a symlink changes nothing.
 Idle means that nothing in the item changed for that long. For every file
 and folder inside, the newer of two dates counts: the date of its content,
 and the date of its entry, which a move, a copy and an unpacked archive
@@ -96,11 +100,15 @@ renew. So an old item that arrived today is new. Reading is no change.
 An item in use is kept: a process has a file open inside it, runs in it, or
 names it (or something inside it) on its command line. This is told by the
 file itself, not by the spelling of its path: a relative path, a symlink or
-another letter case changes nothing. That holds for the processes that
-started the command too: `cleanup delete` leaves out only its own words,
-"delete PATH", where they stand in its own command line and in those of the
-shells that run it. So the report and the delete agree. If that cannot be
-read (ps or lsof fails), the run stops (exit 20). A run ends after about
+another letter case changes nothing. A path that is not there yet (a file
+that the command will write) counts as the deepest folder above it that is
+there. All of that holds for the processes that started the command too:
+`cleanup delete` leaves out only its own words, "delete PATH", where they
+stand in its own command line and in those of the shells that run it. So
+the report and the delete agree. An item with a control character in its
+path (a tab, a line break) counts as in use: lsof cannot say what is open
+in it. If the processes cannot be read (ps or lsof fails), the report stops
+and delete moves nothing (exit 20). A run ends after about
 CLEANUP_BUDGET_SECS (900) seconds.
 
 --json prints one object:
@@ -120,8 +128,9 @@ runs every check again before it acts. Every other item has why_not, and its
 delete_command is null.
 
 Exit codes: 0 done; 1 delete refused or failed (nothing was moved);
-20 stopped (see the last line); 64 bad options (also --apply without delete)
-or bad settings.
+20 a check could not run (ps or lsof fails, simctl cannot list the simulators):
+the report stopped (see its last line), or delete moved nothing; 64 bad
+options (also --apply without delete) or bad settings.
 """
 
 from __future__ import annotations
@@ -317,6 +326,16 @@ def downloads_and_logs(path, names):
     return True
 
 
+def xcode_info(path):
+    """True when the folder holds the info.plist that Xcode writes at the top of a build folder:
+    one that names the workspace or the project of the build (WorkspacePath)."""
+    try:
+        with open(os.path.join(path, "info.plist"), "rb") as f:
+            return isinstance(plistlib.load(f).get("WorkspacePath"), str)
+    except (OSError, ValueError, AttributeError, plistlib.InvalidFileException):
+        return False
+
+
 def derived_markers(path):
     """None when the folder is Xcode DerivedData (exact names), else why it is left alone."""
     name = os.path.basename(path)
@@ -328,13 +347,8 @@ def derived_markers(path):
         return "holds source code (.git or the folder of another repository, Package.swift or an Xcode project); never deleted"
     if name in XCODE_CACHES:
         return f"has only the name of an Xcode cache folder, and a name proves nothing{HELD}"
-    if "info.plist" in names:
-        try:
-            with open(os.path.join(path, "info.plist"), "rb") as f:
-                if isinstance(plistlib.load(f).get("WorkspacePath"), str):
-                    return None
-        except (OSError, ValueError, AttributeError, plistlib.InvalidFileException):
-            pass
+    if "info.plist" in names and xcode_info(path):
+        return None
     if "Build" in names and "Intermediates.noindex" in os.listdir(os.path.join(path, "Build")):
         return None
     if downloads_and_logs(path, names):
@@ -343,8 +357,11 @@ def derived_markers(path):
             "the SourcePackages and Logs that Xcode keeps)")
 
 
-def ownership(item, checkouts):
+def ownership(item, checkouts, also=None):
     """For the walk of a would-delete candidate: why an entry inside `item` makes it report-only.
+    also(item, rel, name, lstat), when given, is called for every entry that the walk reads
+    (rel: its path from the top of the item): the automatic cleanup looks at the same entries
+    with it, without a second walk. What it answers changes nothing here.
     The folders in a SourcePackages/checkouts folder are Swift package checkouts. The walk only
     gathers them in `checkouts`: git says afterwards whether each one is as git made it
     (Reporter.unclean_checkout). The .git at the top of a checkout is the checkout's own, and no
@@ -353,6 +370,8 @@ def ownership(item, checkouts):
     tool (.hg, .jj, .svn), anywhere."""
     def inspect(folder, name, st):
         rel = os.path.relpath(os.path.join(folder, name), item)
+        if also is not None:
+            also(item, rel, name, st)
         above = rel.lower().split(os.sep)[:-1]  # the folders between the item and this entry
         at = next((i for i in range(len(above) - 1) if above[i:i + 2] == ["sourcepackages", "checkouts"]), None)
         if at is not None and len(above) == at + 2 and stat.S_ISDIR(st.st_mode):
@@ -462,7 +481,9 @@ class Reporter:
         self.last_change = None
         self.deadline = time.monotonic() + satlib.number("CLEANUP_BUDGET_SECS", 900, minimum=1)
         self.inuse = None
+        self.also = None  # auto-cleanup: its own look at each entry of a would-delete candidate (see ownership)
         self.never = satlib.never_ids()  # the home folder, every folder above it, the broad folders
+        self.protected = satlib.protected_folders(PROTECTED)  # the device folders of the protected simulators
 
     def left(self, cap):
         """Seconds for the next subprocess: at most cap, at least 5."""
@@ -494,7 +515,7 @@ class Reporter:
         suggested (see satlib.quiet_since)."""
         self.last_change = None
         real, checkouts = os.path.realpath(path), []
-        inspect = None if not folder else ownership(real, checkouts) if owned else archives
+        inspect = None if not folder else ownership(real, checkouts, self.also) if owned else archives
         why, self.last_change = satlib.quiet_since(path, seconds, max_depth, tick=self.check_budget, inspect=inspect)
         return why or self.unclean_checkout(real, checkouts)
 
@@ -594,6 +615,9 @@ class Reporter:
         if os.path.lexists(os.path.join(real, ".git")):
             self.emit("refused", cat, real, "a git checkout", **facts)
             return None
+        if satlib.ids_above(real) & self.protected[0]:
+            self.emit("refused", cat, real, "inside the folder of a protected simulator", **facts)
+            return None
         return real
 
     def folder_children(self, cat, root, idle_s, pattern="*", depth=1, is_file=False, markers=None,
@@ -634,6 +658,9 @@ class Reporter:
                         continue
                     if st.st_dev != root_dev:
                         self.emit("keep", cat, path, "on another disk", **facts)
+                        continue
+                    if (st.st_dev, st.st_ino) in self.protected[1]:
+                        self.emit("keep", cat, path, "holds the folder of a protected simulator; never deleted", **facts)
                         continue
                     not_ours = markers(path) if markers else None
                     # A report needs no full walk: two levels are enough to see recent use.
@@ -1079,10 +1106,11 @@ def traces(c, roots, idle, only=None):
 def delete(path, apply):
     """dev-cleanup delete: move one item that the report lists with a would-delete line to the
     Trash: a folder, or a raw Instruments recording (a file). It runs the report's own checks
-    again, for that one path, and moves it only if every one of them passes."""
-    def refuse(why):
+    again, for that one path, and moves it only if every one of them passes. -> the exit code:
+    0 moved (or, without apply, it would be); 1 refused; 20 a check could not run."""
+    def refuse(why, code=1):
         print(f"{ME}: refusing {path}: {why}. Nothing was moved or deleted.", file=sys.stderr)
-        return 1
+        return code
 
     idle = settings()
     if not os.path.isabs(path) or os.path.realpath(path) != path:
@@ -1098,7 +1126,7 @@ def delete(path, apply):
         results(c, roots, idle["CLEANUP_RESULTS_IDLE_DAYS"] * 24 * HOUR, only=path)
         traces(c, roots, idle, only=path)
     except Stop as e:
-        return refuse(f"the in-use check failed ({e})")
+        return refuse(f"the in-use check failed ({e})", 20)  # no answer about this item: a check could not run
     except Budget:
         return refuse("the time budget ran out before the checks ended")
     mine = [i for i in c.items if i["path_or_udid"] == path]

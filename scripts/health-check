@@ -22,10 +22,9 @@
 #   HEALTH_WAIT_LOAD      1-minute load for WAIT (default: number of CPU cores)
 #   HEALTH_STOP_LOAD      1-minute load for STOP (default: 3 x cores)
 #   HEALTH_LOW_FREE_GB    free disk for LOW-DISK (default: 15% of the disk, at most 50)
-#   HEALTH_STOP_FREE_GB   free disk for STOP (default: 5% of the disk, at most 15). Below
-#                         it the automatic cleanup, in act mode, removes what waits in
-#                         quarantine before its grace time is over. (heavy-slot has a
-#                         line of its own: HEAVY_MIN_FREE_GB.)
+#   HEALTH_STOP_FREE_GB   free disk for STOP (default: 5% of the disk, at most 15).
+#                         (heavy-slot has a line of its own: HEAVY_MIN_FREE_GB. The
+#                         automatic cleanup reads neither of the two lines.)
 #   BUILD_LOCK_DIR        to show who holds the build slots
 #   Memory: WAIT when compressed memory is above a quarter of RAM, or the
 #   kernel's memory pressure level is "warning". STOP when compressed memory

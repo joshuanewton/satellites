@@ -46,21 +46,23 @@
 #   - --auto-cleanup: installs one more LaunchAgent, the automatic cleanup
 #     (auto-cleanup). Setup never installs it unless you ask for it, with this
 #     option or by its name in --agents. Every 15 minutes it runs one round:
-#     it looks for idle build folders, old Instruments recordings in the
-#     folders that you list, and leftover job simulators, with the checks of
-#     `satellites cleanup` (see: satellites auto-cleanup --help). It starts
-#     in watch mode: it logs what it would delete, and deletes nothing.
-#     --apply-auto-cleanup switches it
-#     to act mode: it then moves those build folders and recordings into a
-#     quarantine folder, removes them for good after a grace time (24 h;
-#     until then `satellites auto-cleanup --restore` puts one back), and
-#     deletes those simulators at once. Setup refuses that switch until a
-#     round in watch mode has looked at every folder, to its end, with the
-#     settings as they are now (read its log first:
-#     ~/Library/Logs/satellites/auto-cleanup.log), and under the rule of
-#     memguard's acting mode. --watch-auto-cleanup switches it back. A later
-#     setup keeps its mode. Without this LaunchAgent nothing is cleaned by
-#     itself: `satellites cleanup` only reports, when you run it;
+#     it looks for idle Xcode build folders, and for nothing else, with the
+#     checks of `satellites cleanup` (see: satellites auto-cleanup --help).
+#     It starts in watch mode: it logs what it would delete, and deletes
+#     nothing. --apply-auto-cleanup switches it to act mode: it then moves
+#     those build folders into a quarantine folder, and removes them for
+#     good only after the grace time (24 h, whatever the free space is;
+#     until then `satellites auto-cleanup --restore` puts one back). Setup
+#     refuses that switch until a round in watch mode has looked at every
+#     folder, to its end, with what the LaunchAgent will run with: the
+#     settings in the config file (the LaunchAgent does not see the
+#     variables of your shell), the protected simulators and this version.
+#     When they differ, setup names the setting, with both values (read
+#     the log of that round first:
+#     ~/Library/Logs/satellites/auto-cleanup.log). It also refuses under
+#     the rule of memguard's acting mode. --watch-auto-cleanup switches it
+#     back. A later setup keeps its mode. Without this LaunchAgent nothing
+#     is cleaned by itself: `satellites cleanup` only reports, when you run it;
 #   - --build-lock: a small "xcodebuild" in ~/.local/share/satellites/bin (it
 #     runs the build lock, or /usr/bin/xcodebuild if Satellites is gone). If
 #     your shell is zsh, a marked block puts that folder first in PATH in
@@ -331,7 +333,7 @@ mode_words() { # agent mode
   case $1:$2 in
     memguard:apply) echo "acts: stops runaway job work" ;;
     memguard:*) echo "observe mode: logs, stops nothing" ;;
-    auto-cleanup:apply) echo "act mode: moves idle build folders and old recordings into quarantine, removes them for good after the grace time, and deletes leftover job simulators" ;;
+    auto-cleanup:apply) echo "act mode: moves idle Xcode build folders into quarantine, and removes them for good after the grace time" ;;
     auto-cleanup:*) echo "watch mode: logs what it would delete, deletes nothing" ;;
     *) echo "logs what runs when the Mac is busy" ;;
   esac
@@ -341,6 +343,10 @@ two_modes() { case $1 in memguard | auto-cleanup) return 0 ;; esac; return 1; } 
 # record for each item that waits in a quarantine folder.
 AUTO_STATE=$SAT_STATE/auto-cleanup
 quarantined() { find "$AUTO_STATE/moved" -type f -name '[0-9]*' 2>/dev/null | wc -l | tr -d ' '; }
+# Its commands, as setup prints them: with the full path of this install's satellites command, as
+# the automatic cleanup prints them itself, so that they run from a clone that is not in PATH.
+SAT_CMD=satellites
+[ ! -x "$ROOT/bin/satellites" ] || SAT_CMD=$(printf '%q' "$ROOT/bin/satellites") # quoted where its path needs it
 
 status() {
   local a f loaded code out mode runs n
@@ -395,7 +401,7 @@ status() {
     [ ! -e "$CONFIG_DIR/auto-cleanup-off" ] ||
       say "auto-cleanup: paused by $CONFIG_DIR/auto-cleanup-off (it deletes nothing while that file exists)"
     n=$(quarantined)
-    [ "$n" -eq 0 ] || say "auto-cleanup: $n item(s) wait in quarantine (satellites auto-cleanup --list names each one; --restore NAME puts one back)"
+    [ "$n" -eq 0 ] || say "auto-cleanup: $n item(s) wait in quarantine ($SAT_CMD auto-cleanup --list names each one; --restore NAME puts one back)"
   fi
   if grep -q "$SHIM_MARK" "$SHIM" 2>/dev/null; then
     say "build lock:   installed in $SHIM_DIR; first xcodebuild in PATH: $(command -v xcodebuild)"
@@ -808,10 +814,12 @@ setup() {
       continue
     fi
     # The automatic cleanup starts in watch mode. It switches to act mode only when a round in watch
-    # mode has looked at every folder, to its end, with the settings as they are now: then its log
-    # says what act mode would delete. (A round in act mode asks the same for each folder.)
-    if [ "$a" = auto-cleanup ] && [ "$mode" = apply ] && [ "$cur" != apply ] && why=$(printf '%s\n' "$why" | grep '^no round in watch mode'); then
-      step FAILED "LaunchAgent local.satellites.auto-cleanup in act mode refused: $why. Install it in watch mode first (satellites setup --auto-cleanup), or run one round by hand (satellites auto-cleanup). Read $LOG_DIR/auto-cleanup.log, then run this again"
+    # mode has looked at every folder, to its end, with what the LaunchAgent will run with (the check
+    # above ran as the LaunchAgent does): then its log says what act mode would delete. The check
+    # names what differs, with the value of that round and the value of the LaunchAgent. (A round in
+    # act mode asks the same.)
+    if [ "$a" = auto-cleanup ] && [ "$mode" = apply ] && [ "$cur" != apply ] && why=$(printf '%s\n' "$why" | grep '^act mode deletes nothing'); then
+      step FAILED "LaunchAgent local.satellites.auto-cleanup in act mode refused: $why. The LaunchAgent reads its settings from $SAT_CONFIG, not from the variables of your shell: a round in watch mode counts when it ran with the same settings, so keep the settings of the cleanup in that file. Then let one round in watch mode run (install it in watch mode: $SAT_CMD setup --auto-cleanup; or by hand: $SAT_CMD auto-cleanup), read $LOG_DIR/auto-cleanup.log, and run this again"
       continue
     fi
     if [ -n "$cur" ] && [ "$cur" != "$mode" ]; then
@@ -1027,7 +1035,7 @@ undo() {
   # What the automatic cleanup had moved, and not yet removed, stays where it is once its LaunchAgent is gone.
   n=$(quarantined)
   if [ "$n" -ne 0 ] && [ ! -e "$(agent_file auto-cleanup)" ]; then
-    step note "the automatic cleanup left $n item(s) in quarantine, and nothing removes them now. Put one back with: satellites auto-cleanup --restore NAME. To remove one for good, delete it where it is, by hand, after a look. They are:"
+    step note "the automatic cleanup left $n item(s) in quarantine, and nothing removes them now. Put one back with: $SAT_CMD auto-cleanup --restore NAME. To remove one for good, delete it where it is, by hand, after a look. They are:"
     "$SCRIPTS/auto-cleanup" --list 2>&1 | sed 's/^/        /'
   fi
   say ""

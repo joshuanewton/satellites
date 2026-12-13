@@ -73,9 +73,9 @@ cleanup (`auto-cleanup`) as a LaunchAgent, in either mode, and `setup
   `satellites status`.
 - **A job simulator can stay behind** when its job is killed, and `job-sim
   delete` refuses it until it has been idle for 2 days
-  ([what to do](02-disposable-simulators.md#how-it-works)). The automatic
-  cleanup deletes it then, at once and for good, but only when it is shut
-  down: nothing shuts a booted leftover down for you.
+  ([what to do](02-disposable-simulators.md#how-it-works)). Nothing deletes
+  it for you, and nothing shuts a booted leftover down: the automatic
+  cleanup takes no simulator.
 - **The cleanup checks can miss work of yours.** A folder that `satellites
   cleanup` offers can still hold work that its checks do not recognize: a
   bare repository, a file that you put there by hand, or, in a Swift package
@@ -83,15 +83,28 @@ cleanup (`auto-cleanup`) as a LaunchAgent, in either mode, and `setup
   fetched) or pushed only to the checkout's own origin (that counts as
   saved, but in Xcode that origin is a copy inside the same build folder).
   That is one reason a delete by hand goes to the Trash. The automatic
-  cleanup uses the same checks. What it takes in act mode can be put back
-  for 24 hours (`satellites auto-cleanup --restore`), and is gone after
-  that: opt in only for folders that hold build output and nothing else.
-- **Nothing is cleaned automatically until you opt in**, and then only build
-  folders, recordings in the folders that you list, and leftover job
-  simulators
-  ([how](07-storage-cleanup.md#keep-your-disk-from-filling-up)). Test
-  results, test clones, worktrees and the folders of agent jobs stay for the
-  report.
+  cleanup runs the same checks, and takes less: only a build folder that
+  Xcode's own `info.plist` proves, with nothing at its top that Xcode does
+  not put there. Deeper inside such a folder, among the files that Xcode
+  wrote (in `Build`, `Index.noindex` and `SourcePackages`), it cannot tell
+  a file of yours from Xcode's. What it takes in act mode can be put back
+  during the grace time (24 hours; `satellites auto-cleanup --restore`),
+  and can be gone for good after that: opt in only for folders that hold
+  build output and nothing else.
+- **Nothing is cleaned automatically until you opt in**, and then only idle
+  Xcode build folders
+  ([how](07-storage-cleanup.md#keep-your-disk-from-filling-up)). Build
+  folders that hold only packages and logs, recordings, leftover job
+  simulators, test results, test clones, worktrees and the folders of agent
+  jobs stay for the report.
+- **The automatic cleanup knows a build folder by the names at its top.** It
+  takes one that holds only names of a fixed list there: `info.plist`,
+  `Build`, `Index.noindex`, `Logs`, `SourcePackages`, `TextIndex`, Xcode's
+  cache folders and a few more (`satellites auto-cleanup --help` has the
+  list). That list was written from Xcode's folders as they are known, not
+  checked against every Xcode: one that puts another file or folder there
+  makes the automatic cleanup leave those build folders to the report, and
+  its `left` lines name the entry.
 - **Recordings are known by what Instruments writes.** A `.trace` document
   counts with `form.template` or a `.run` folder at its top, whether
   `xctrace` wrote it or you saved it in the Instruments app. A raw recording
@@ -105,26 +118,35 @@ cleanup (`auto-cleanup`) as a LaunchAgent, in either mode, and `setup
 - **The automatic cleanup waits for a quiet Mac.** It skips a round while a
   build or a test runs or holds a slot, so on a Mac that never rests it does
   nothing: its log shows each skipped round. It knows that work by the names
-  of its processes (`xcodebuild`, the test runners, Xcode's build service,
-  `swift-build` and the compilers) and by the slots: a build by another
-  tool is not seen.
+  of its processes (`xcodebuild`, the test runners, `swift-build`, the
+  compilers and `xctrace`) and by the slots: a build by another tool is not
+  seen. Xcode's own build service is not among those names, because Xcode
+  keeps it alive while it is idle: a build inside Xcode is seen while its
+  compilers run.
 - **In use is what leaves a trace.** For one item, the cleanup sees a
   process of your own user that has a file of the item open, runs in it, or
-  names it on its command line. A build without such a trace that starts in
+  names it on its command line. It does not see what a process of another
+  user, or of root, has open. A build without such a trace that starts in
   the seconds between the last check and the move finds its build folder
   gone, and builds from zero; the folder waits in quarantine. An item that
   a tool only reads now and then counts as idle: idle means unchanged.
 - **Deletes can free less than their sizes say.** APFS clones share blocks,
   and a local snapshot of Time Machine keeps deleted files for up to a day.
-  What waits in quarantine frees nothing until its grace time is over.
-  Below its free-space target, the automatic cleanup then takes build
-  folders down to its floor and gains little. Its last line shows the free
-  space before and after; `CLEANUP_AUTO_FREE_TARGET_GB=0` switches the
-  target off.
-- **Act mode rests after a change of its settings.** It deletes nothing in
-  a folder until a round in watch mode has looked there, to its end, with
-  the cleanup settings as they are now. The LaunchAgent in act mode runs no
-  such round: run `satellites auto-cleanup` once after each change.
+  The last line of a round shows the free space before and after.
+- **The automatic cleanup does not rescue a disk that is full now.** What it
+  moves into quarantine frees nothing until its grace time is over, however
+  little space is free. Free space by hand with `satellites cleanup`. A
+  heavy job that waits for disk space gives up after 6 hours
+  ([the queue](03-heavy-job-queue.md#how-it-works)).
+- **Act mode rests after a change, and nothing alerts you.** It deletes
+  nothing until a round in watch mode has looked at each folder, to its
+  end, with the cleanup settings, the protected simulators, the config file
+  and the version of Satellites as they are now. The LaunchAgent in act
+  mode runs no such round: run `satellites auto-cleanup` once after a
+  change of a cleanup setting or of `PROTECTED_SIMS`, and after every
+  update of Satellites. Until then the last line of each round, which
+  `satellites status` shows, says what changed. The verdict of `satellites
+  health` does not change, also when every round is skipped for days.
 - **`setup --time-machine` does not look for your edits in Swift package
   checkouts.** It treats the checkouts that Xcode fetched as build output.
   Keep work that you want in the backup out of build folders.
@@ -168,49 +190,81 @@ changed by hand.
   whatever is at that path, and the moved folder stays excluded. Check both
   with `tmutil isexcluded <folder>`.
 - **An item that stays in a quarantine folder.** The automatic cleanup
-  removes an item from `<root>/.satellites-quarantine` only while it has its
-  own record of the move, and only when every check passes again. An item
-  stays there while a process uses it, when something in it changed after
-  the move, when a file in it cannot be removed (a locked file, a folder
-  without write permission), when its root is no longer opted in, and while
-  the automatic cleanup is in watch mode, paused or removed. `satellites
-  status` counts those items, and `satellites auto-cleanup --list` says
-  where each one is: put it back with `--restore`, or delete it there by
-  hand. If you delete `~/.cache/satellites`, the records are gone: move the
-  items back by hand.
-- **A removal that stops halfway.** A locked file, the time limit or a
-  crash leaves the rest of an item in quarantine, and that round's last
-  line can say "nothing was deleted". The next round goes on; `--list`
-  marks the item as no longer whole.
+  removes a build folder from `<root>/.satellites-quarantine` only while it
+  has its own record of the move, and only when every check passes again.
+  A folder waits there while a process uses it, while its root is not opted
+  in, and while the automatic cleanup is in watch mode, paused or removed.
+  It stays there for good when something in it changed after the move, when
+  it is not the folder that was moved, and when its removal began and did
+  not end. `satellites status` counts those folders, and `satellites
+  auto-cleanup --list` says where each one is, and which ones are kept: put
+  one back with `--restore`, or delete it there by hand. If you delete
+  `~/.cache/satellites`, the records are gone: move the folders back by
+  hand.
+- **A removal that stops halfway.** A removal starts only after its record
+  says so, on the disk, and it is not cut by the time limit of the round or
+  by TERM. A file that cannot be removed (a locked file, a folder without
+  write permission), a kill, a crash or a power loss still stops it. launchd
+  kills a job that it stops after 20 seconds: at a logout, and when
+  `satellites setup` changes the mode, a removal that takes longer is cut.
+  What is left then stays in quarantine for good: the automatic cleanup
+  never goes on with it, because it could not tell what is new in it.
+  `--list` marks it, and `--restore` puts back what is left (exit 1: it is
+  not whole). Delete it there by hand when you do not want it back.
 - **A stop in the middle of one item.** The off file and the active-work
   gate are asked before each item, not during one: a move or a removal that
-  has begun goes on, a removal up to the round's time limit.
+  has begun goes on. A removal gets the round's time limit once more for
+  itself; one that still runs after that is stopped, and what is left
+  stays.
 - **A folder that is moved into an item during its removal** goes with it.
-- **A disk that comes back under another number.** An item in quarantine on
-  a disk that macOS attaches again under another device number is no longer
-  known as the item that was moved, and stays there. Move it back by hand.
-- **A power loss right after a move.** The record of a move is written to
-  the disk before the move, but its folder entry is not forced there. If
-  the record is lost, the item stays in quarantine without one: each round
-  names it, and nothing removes it. Move it back by hand.
+  One that is moved out of it at that moment can still lose what it holds.
+- **A root that is replaced, or a disk that comes back under another
+  number.** A folder in quarantine is known by its root's device and inode.
+  When another folder is at the root's path, or macOS attaches the disk
+  under another device number, nothing is removed and nothing is put back
+  there, and the record stays: each round, `--list` and `--restore` say so.
+  Move the folder back by hand, and delete the record that those lines name
+  once the folder is gone for good.
+- **A power loss during a round.** The record of a move, and the record
+  that a removal begins, are forced to the disk before the move or the
+  removal. After a power loss a build folder is at its path, or in
+  quarantine with its record; a removal that had begun is not taken up
+  again.
 - **A change of the settings during a round** counts from the next round.
 - **A round in watch mode that never reaches its end.** A round that its
   time limit cuts short does not count, so act mode deletes nothing. Raise
   `CLEANUP_BUDGET_SECS`, or list fewer folders.
 - **A name with a control character** (a tab, a line break). `lsof` prints
-  such a name in a way that cannot be read back, so the automatic cleanup
-  keeps the item.
+  such a name in a way that cannot be read back, so the item counts as in
+  use: the report and the automatic cleanup keep it.
+- **A command that starts at the moment of a move.** Right after a move the
+  automatic cleanup looks for a process that names the build folder's old
+  path, and puts the folder back when it finds one. A command that started
+  in that moment and names the folder only by a relative path is not found
+  then: the folder stays in quarantine, and the command finds it gone. So
+  does a job that takes a slot while a round reads a large build folder:
+  the gate is asked before those checks, not once more before the move.
+- **A disk that does not answer** (a network disk that is gone). `lsof` and
+  the look at a folder on it hang. The round then ends with exit 20 or at
+  its time limit, or waits for the disk; it deletes nothing meanwhile. Keep
+  the build-folder roots on local disks.
+- **A build-folder root on an external disk.** macOS may keep a background
+  job out of it, as it does for Documents: the log of the automatic cleanup
+  then says that it cannot read the folder. This is not verified.
+- **A log that fails right after a move or a removal.** That step is done,
+  and its line is missing: the round ends there with exit 1, and the folder
+  that was moved is in quarantine with its record.
 - **A disk that is completely full.** The automatic cleanup writes a record
-  before it moves an item, and a line to its log for each step. With no
-  space left for those, it moves nothing, and may not be able to run at
-  all: free some space by hand first. Below the STOP line of `satellites
-  health` it removes what waits in quarantine before the grace time is
-  over, so that it rarely comes to this.
-- **A clock that was wrong.** Idle time is read from the dates of the files.
-  After the Mac ran with a date in the past, what was written at that time
-  looks old, and the automatic cleanup can take it before its idle time is
-  over: a build folder or a recording, which then waits 24 hours in
-  quarantine, or a job simulator, which is deleted at once.
+  to the disk before it moves a build folder and before it removes one, and
+  a line to its log for each step. With no space left for those, it moves
+  and removes nothing, and may not be able to run at all: free some space
+  by hand first.
+- **A clock that was wrong, or that jumps.** Idle time is read from the
+  dates of the files. After the Mac ran with a date in the past, what was
+  written at that time looks old, and the automatic cleanup can move it
+  into quarantine before its idle time is over. The time before which a
+  folder in quarantine is not removed is a time of the clock too: a clock
+  that jumps forward ends the grace time early.
 - **A LaunchAgent whose file was deleted by hand.** `satellites status` reads
   the files, so it says "not installed" while the job still runs.
   `satellites undo --apply` stops the job.

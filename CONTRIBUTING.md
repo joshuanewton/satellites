@@ -46,9 +46,10 @@ email address as a commit's author are fine.
   removed: it is moved to the user's Trash (`satlib.move_to_trash`), so a
   wrong choice can be undone. The one exception is the automatic cleanup in
   act mode (`scripts/auto-cleanup`), which a person must switch on: it
-  removes a build folder or a recording for good, after the report's checks
-  and a grace time in a quarantine folder, from which `--restore` puts it
-  back, as its `--help` says. Do not add a second exception.
+  removes an Xcode build folder for good, after the report's checks and a
+  grace time in a quarantine folder that nothing shortens, from which
+  `--restore` puts it back, as its `--help` says. It takes no other kind of
+  item. Do not add a second exception, and do not widen this one.
 - A process group is signalled only while it is proven to be the one that a
   wrapper started and registered (`satlib.end_groups` checks this right before
   each signal). A wrapper reaps its command only after it has removed the
