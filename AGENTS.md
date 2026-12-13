@@ -41,7 +41,8 @@ xcodebuild build -scheme MyApp -derivedDataPath "$(satellites build-folder)"
 `satellites test-change` uses the same folder by itself. Satellites marks
 such a folder as its own while it is empty, and the automatic cleanup, if
 the person opted in, deletes it when nothing in it changed for 72 hours. A
-build folder that you name yourself is never cleaned, and fills the disk.
+build folder that you name yourself is not cleaned automatically, and fills
+the disk.
 Keep nothing of your own in a build folder: everything in it goes with it.
 
 ## The person asked you to change Satellites itself

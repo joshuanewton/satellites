@@ -17,16 +17,13 @@
 #     child that inherited the file have exited. xcodebuild runs with your own
 #     umask.
 #   - Nested xcodebuild calls do not wait again (BUILD_LOCK_HELD is exported).
-#   - A build folder (-derivedDataPath) directly in the shared build folder that
-#     setup or test-change made (DERIVED_DATA_ROOT, default ~/.derived, with
-#     its file .satellites-root) is made when it is missing. While it is
-#     empty, it gets the file .satellites-build: everything in it is then
-#     build output. If you opted in to the automatic cleanup (see: satellites
-#     auto-cleanup --help), it deletes such a folder when nothing in it
-#     changed for 72 hours. xcodebuild holds a lock on the folder (fd 20)
-#     while it runs: the cleanup keeps a locked folder. This holds for every
-#     call, also one that takes no slot. A folder that holds something
-#     already, and a folder anywhere else, gets no file and no lock.
+#   - A build folder (-derivedDataPath) that has the file .satellites-build of
+#     Satellites (`satellites build-folder` or test-change made it) is locked:
+#     xcodebuild holds a lock on the folder (fd 20) while it runs, and the
+#     automatic cleanup (see: satellites auto-cleanup --help) keeps a locked
+#     folder. This holds for every call, also one that takes no slot. The
+#     build lock makes no folder and writes no such file: a folder that you
+#     name yourself stays yours, and gets no lock.
 #   - If the lock cannot work at all (its folder cannot be made or written,
 #     python3 is missing, a part of Satellites is gone), xcodebuild runs
 #     without the lock, after one warning line: a broken lock must not stop
@@ -142,16 +139,9 @@ if [ "$is_test" -eq 1 ]; then
 fi
 [ ${#args[@]} -eq 0 ] || set -- "${args[@]}"
 
-# A build folder directly in the shared build folder that Satellites made: the origin file while
-# it is empty, and a lock that xcodebuild holds while it runs (sat_build_folder in config.sh).
-if [ -n "$dd" ]; then
-  case $dd in /*) ;; *) dd=$PWD/$dd ;; esac
-  dd=${dd%/}
-  case ${dd##*/} in
-    '' | .*) ;;
-    *) if shared=$(sat_shared_root) && [ "${dd%/*}" -ef "$shared" ]; then sat_build_folder "$dd" xcodebuild; fi ;;
-  esac
-fi
+# A build folder with the origin file of Satellites: a lock that xcodebuild holds while it runs
+# (sat_build_folder in config.sh). Nothing is made or written here, however the path is written.
+[ -z "$dd" ] || [ ! -f "$dd/.satellites-build" ] || sat_build_folder "$dd"
 
 if [ "$lock_on" -eq 0 ] || [ -n "${BUILD_LOCK_HELD:-}" ]; then
   exec "$REAL" "$@"

@@ -86,7 +86,8 @@
 # cleanup` gives a would-delete line to each recording that xctrace wrote (a
 # .trace document, a raw instruments*.ktrace file) and that nobody used for
 # so many days (default 7). Nothing in the temp folders is offered unless you
-# list one here. The automatic cleanup never deletes a recording.
+# list one here. The automatic cleanup looks for no recordings: one goes only
+# with a build folder that it deletes, if you keep it inside that folder.
 # CLEANUP_TRACE_ROOTS=
 # CLEANUP_TRACE_IDLE_DAYS=
 

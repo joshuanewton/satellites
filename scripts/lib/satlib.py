@@ -11,11 +11,13 @@
   still the same one (subtree_proofs, end_groups). A wrapper that cannot read
   the records stops what its command started instead (end_started).
 - write_sim_record() and friends: the simulators that job-sim created. Only
-  recorded simulators are ever slimmed or deleted.
+  recorded simulators are ever slimmed, or deleted by job-sim.
 - quiet_since(), InUse: the idle and in-use checks of dev-cleanup's report, also
   used by `job-sim delete`.
 - move_to_trash(): every folder that a person deletes with a Satellites command goes to the
-  user's Trash. (Only auto-cleanup removes a folder for good: one that Satellites made.)
+  user's Trash. (Only auto-cleanup removes a folder for good: one that Satellites made, or
+  on its second opt-in one of Xcode's caches.)
+- build_marked(), root_trouble(): the two files that prove which build folders Satellites made.
 - broad_reason(), log_open(), rotate_stderr(): folders that are never a root;
   logs that are rotated only when Satellites made them.
 """
@@ -212,11 +214,12 @@ def yes(key, default=False):
 
 
 def path_setting(key, default=""):
-    """A path setting with "~/" expanded; "" when unset and no default. Relative: exit 64."""
+    """A path setting with "~/" expanded and without a slash at its end; "" when unset and no
+    default. Relative: exit 64."""
     value = tilde((os.environ.get(key) or default).strip())
     if value and not os.path.isabs(value):
         bad_setting(f"{key} must be an absolute path (or start with ~/), not '{value}'")
-    return value
+    return value.rstrip("/") or value[:1]
 
 
 def path_list(key, default=""):
@@ -1167,6 +1170,93 @@ def broad_reason(path, never=None, seconds=None):
     return None
 
 
+# ---------------------------------------------------------------- build folders that Satellites made
+#
+# The automatic cleanup (scripts/auto-cleanup) deletes a build folder by its origin, which two
+# files prove: .satellites-root in the shared build folder (setup or test-change made that folder,
+# or setup adopted it), and .satellites-build in the build folder, written while it was empty
+# (sat_build_folder in config.sh). That file names its folder, by device and inode.
+
+BUILD_MARK, ROOT_MARK = ".satellites-build", ".satellites-root"
+
+
+def first_line(where, name):
+    """The first line of the real file `name` of this user in a folder (a path, or an open
+    folder); "" for a symlink, another kind of file, or a file that cannot be read."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(name, flags, dir_fd=where) if isinstance(where, int) else os.open(os.path.join(where, name), flags)
+    except OSError:
+        return ""
+    try:
+        st = os.fstat(fd)
+        ours = stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()
+        return os.read(fd, 200).split(b"\n")[0].decode("utf-8", "replace") if ours else ""
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+
+
+def build_mark(fd, who="[a-z-]+"):
+    """The first line of the origin file of an open build folder, as `who` writes it."""
+    st = os.fstat(fd)
+    return f"made by satellites {who}: build folder {st.st_dev}:{st.st_ino}"
+
+
+def build_marked(fd):
+    """True when an open folder holds its own origin file: the one that names this folder."""
+    return re.fullmatch(build_mark(fd), first_line(fd, BUILD_MARK)) is not None
+
+
+def write_build_mark(fd, who, note="It was empty when Satellites handed it to xcodebuild. The automatic cleanup, if you opt in (satellites\n"
+                     "setup --auto-cleanup), deletes it whole when nothing in it changed for 72 hours: keep nothing of your own in it.\n"):
+    """Write the origin file into an open folder. Raises OSError."""
+    text = f"{build_mark(fd, who)}\nThe line above names this folder, by device and inode: a copy of this file proves nothing.\n{note}"
+    mark = os.open(BUILD_MARK, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644, dir_fd=fd)
+    try:
+        os.ftruncate(mark, os.write(mark, text.encode()))  # never empty in between: another build may read it at this moment
+    finally:
+        os.close(mark)
+
+
+def side_way(path):
+    """Why a folder is not one that Satellites deletes in, or None: it must be a real folder of
+    this user, and no symlink may lead to it (the way to the home folder itself is yours).
+    Raises OSError when it cannot be read."""
+    path = os.path.normpath(path)
+    st, real = os.lstat(path), os.path.realpath(path)
+    plain = os.path.realpath(HOME) + path[len(HOME):] if (path + os.sep).startswith(HOME + os.sep) else path
+    if real != plain or not stat.S_ISDIR(st.st_mode):
+        return f"it is not a real folder, or a symlink leads to it ({real})"
+    return None if st.st_uid == os.getuid() else "it is not a folder of yours"
+
+
+def root_trouble(path, marked=True):
+    """Why the automatic cleanup deletes no build folder in a shared build folder
+    (DERIVED_DATA_ROOT), or None for one in which it does: a real folder of this user that no
+    symlink leads to (side_way), not in Xcode's own DerivedData, not a root that Satellites never
+    takes (never_ids), not a git checkout, and with the file .satellites-root of Satellites in
+    it. marked=False: without that file (setup asks so before it writes one)."""
+    xcode = os.path.realpath(os.path.join(HOME, "Library", "Developer", "Xcode", "DerivedData"))
+    try:
+        why = side_way(path)
+        if why:
+            return why
+        if (os.path.realpath(path) + os.sep).lower().startswith((xcode + os.sep).lower()):  # in any letter case
+            return "it is in Xcode's own DerivedData, which only the second opt-in clears (satellites setup --xcode-caches)"
+        if identity(path) in never_ids():
+            return "it is your home folder, a folder above it, or a broad folder"
+        if os.path.lexists(os.path.join(path, ".git")):
+            return "it is a git checkout"
+    except OSError as e:
+        return f"it cannot be read ({e.strerror})"
+    if marked and not first_line(path, ROOT_MARK).startswith("made by satellites "):
+        return (f"its {ROOT_MARK} file is not one that Satellites wrote" if os.path.lexists(os.path.join(path, ROOT_MARK))
+                else f"it has no {ROOT_MARK} file of Satellites (satellites setup --auto-cleanup adopts it)")
+    return None
+
+
 # ---------------------------------------------------------------- logs
 
 LOG_HEAD = "# Satellites log file. Satellites may move it to <name>.1 when it is large."
@@ -1281,6 +1371,8 @@ class InUse:
             pid = (line.split(None, 1) or [""])[0]
             lines.append(request.sub("delete", line) if pid.isdigit() and int(pid) in mine else line)
         self.open_files, self.commands = lsof.stdout.lower(), "\n".join(lines).lower()
+        # This process uses nothing that it looks at (the automatic cleanup holds its folders open).
+        self.open_files = re.sub(rf"(?m)^p{os.getpid()}\n(?:[^p\n].*\n)*", "", self.open_files + "\n")
 
     def uses(self, paths, udid=None):
         for path in (p.lower() for p in paths):

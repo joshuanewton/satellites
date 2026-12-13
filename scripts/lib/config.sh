@@ -160,12 +160,13 @@ sat_yesno() { # KEY default
   esac
 }
 
-# A path setting: prints it with "~/" expanded, or the default when unset.
-# A relative path is refused (message, return 64): use it as
+# A path setting: prints it with "~/" expanded and without a slash at its end ("/x/" names
+# the folder /x), or the default when unset. A relative path is refused (message, return 64):
 #   DIR=$(sat_path HEAVY_DIR "$SAT_STATE/heavy") || exit 64
 sat_path() { # KEY default
   local v=${!1:-$2}
   v=$(sat_tilde "$v")
+  while [ "${v%/}" != "$v" ] && [ -n "${v%/}" ]; do v=${v%/}; done
   case $v in
     /*) printf '%s' "$v" ;;
     *) echo "$SAT_ME: $1 must be an absolute path (or start with ~/), not '$v'. Nothing was done." >&2; return 64 ;;
@@ -280,68 +281,77 @@ except Exception:
   case $? in 0) return 0 ;; 75) return 75 ;; *) return 69 ;; esac
 }
 
-# The shared build folder (DERIVED_DATA_ROOT, default ~/.derived), when Satellites made it: it
-# holds the file .satellites-root that setup or test-change wrote there (a real file whose first
-# line starts with "made by satellites "). Prints the folder; returns 1 for any other folder.
-sat_shared_root() {
-  local root line=""
-  root=$(sat_path DERIVED_DATA_ROOT "$HOME/.derived" 2>/dev/null) || return 1
-  [ -f "$root/.satellites-root" ] && [ ! -L "$root/.satellites-root" ] || return 1
-  IFS= read -r line <"$root/.satellites-root"
-  case $line in "made by satellites "*) printf '%s' "$root" ;; *) return 1 ;; esac
+# Why the automatic cleanup deletes no build folder in a shared build folder, on stdout; nothing
+# for a folder in which it does (satlib.root_trouble). With "unmarked": without the look for the
+# file .satellites-root (asked before that file is written). With "plain": for a folder of Xcode,
+# only that it is a real folder of yours (satlib.side_way). Returns 1 when it cannot look.
+sat_root_trouble() { # folder [unmarked | plain]
+  python3 -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import satlib
+a = sys.argv[2:]
+print((satlib.side_way(a[0]) if a[1:] == ["plain"] else satlib.root_trouble(a[0], not a[1:])) or "", end="")' "$SAT_LIB" "$@"
 }
 
 # The build folder of the current folder (a checkout), in the shared build folder:
-# <folder name>-<hash of the full path>. Prints it. A shared build folder that is not there
-# is made first, with its file .satellites-root (never in Xcode's own DerivedData).
+# <folder name>-<hash of the full path>, both without symlinks; a name that starts with a dot
+# gets "_" in front (no cleanup looks at a hidden folder). Prints it. A shared build folder that
+# is not there is made first, with its file .satellites-root, unless it is a folder that the
+# cleanup takes for no shared build folder (Xcode's own DerivedData, a broad folder: sat_root_trouble).
 sat_checkout_build_folder() { # who
-  local shared key
+  local shared here name why
   shared=$(sat_path DERIVED_DATA_ROOT "$HOME/.derived") || return 64
-  key=$(pwd -P | shasum -a 256 | cut -c1-8)
-  if [ ! -d "$shared" ] && mkdir -p "$shared" && [ "$shared" != "$HOME/Library/Developer/Xcode/DerivedData" ]; then
+  if [ ! -d "$shared" ] && mkdir -p "$shared" && why=$(sat_root_trouble "$shared" unmarked) && [ -z "$why" ]; then
     echo "made by satellites $1; satellites cleanup may suggest deleting idle build folders in here" >"$shared/.satellites-root"
   fi
-  printf '%s' "$shared/${PWD##*/}-$key"
+  here=$(pwd -P) && name=${here##*/}
+  case $name in .*) name=_$name ;; esac
+  printf '%s' "$shared/$name-$(printf '%s\n' "$here" | shasum -a 256 | cut -c1-8)"
 }
 
-# A build folder that Satellites hands to xcodebuild. The folder is made when it is missing.
-# While it is empty, it gets the origin file .satellites-build: everything that it holds later
-# was written after that, so the automatic cleanup may delete it whole (scripts/auto-cleanup).
-# A folder that holds something already never gets the file. A folder with the file is then
-# locked: a shared lock (flock) on the folder itself, on fd 20 of this shell, which every
-# command that this shell starts or becomes inherits. The cleanup deletes a folder only when
-# it gets that lock alone. While the cleanup holds it (it looks at the folder, or moves it
-# away), this waits, at most a minute.
-# Returns 0: the folder has the origin file and is locked. 1: it has none, or the lock could
-# not be taken; nothing is held, and the caller goes on without it.
-sat_build_folder() { # folder who
+# A build folder that Satellites hands to xcodebuild, and its lock. With `who` (build-folder,
+# test-change) the folder is made when it is missing, and while it holds nothing it gets the
+# origin file .satellites-build, which names it (satlib.write_build_mark): everything that it
+# holds later was written after that, so the automatic cleanup may delete it whole
+# (scripts/auto-cleanup). A folder that holds something already never gets the file. Without
+# `who` (the xcodebuild of the build lock, a folder that test-change was given) nothing is made
+# or written: a folder that you name yourself stays yours.
+# A folder with its origin file is then locked: a shared lock (flock) on the folder itself, on
+# fd 20 of this shell, which every command that this shell starts or becomes inherits. The
+# cleanup deletes a folder only when it gets that lock alone; while it holds the lock (it looks
+# at the folder, or moves it away), this waits, at most a minute. The file also gets the date
+# of now: the folder counts as just used, also after a caller that drops the lock (build-folder).
+# Returns 0: its origin file is there, and it is locked. 1: it has none. 75: no lock in that
+# minute. With 1 and 75 nothing is held, and the caller goes on all the same.
+sat_build_folder() { # folder [who]
   local n=0 rc
   while [ "$n" -lt 120 ]; do
-    mkdir -p "$1" 2>/dev/null
+    [ -z "${2:-}" ] || mkdir -p "$1" 2>/dev/null
     [ -d "$1" ] && [ ! -L "$1" ] || return 1
     { exec 20<"$1"; } 2>/dev/null || return 1
-    python3 -c 'import errno, fcntl, os, stat, sys
-path, who = sys.argv[1:3]
+    python3 -c 'import errno, fcntl, os, sys
+sys.path.insert(0, sys.argv[1])
+import satlib
+path, who = sys.argv[2:4]
 try:
     fcntl.flock(20, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    there, held = os.lstat(path), os.fstat(20)
 except OSError as e:
-    sys.exit(75 if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN) else 69)
-there, held = os.stat(path), os.fstat(20)
+    sys.exit(75 if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.ENOENT) else 69)
 if (there.st_dev, there.st_ino) != (held.st_dev, held.st_ino):
     sys.exit(75)  # the cleanup moved the folder away meanwhile: once more, with a new one
-if not os.listdir(path):
-    text = (f"made by satellites {who}: this build folder was empty when Satellites gave it to xcodebuild.\n"
-            "If you opt in to the automatic cleanup (satellites setup --auto-cleanup), it deletes this folder\n"
-            "when nothing in it changed for 72 hours. Keep nothing of your own in it.\n")
+# Empty, or with nothing but an origin file that is not its own (a write that died): written now.
+if who and not satlib.build_marked(20) and set(os.listdir(20)) <= {satlib.BUILD_MARK}:
     try:
-        fd = os.open(".satellites-build", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=20)
-        os.write(fd, text.encode())
-        os.close(fd)
-    except FileExistsError:
-        pass  # another build wrote it at the same moment
-fd = os.open(".satellites-build", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=20)
-ours = stat.S_ISREG(os.fstat(fd).st_mode) and os.read(fd, 64).startswith(b"made by satellites ")
-sys.exit(0 if ours else 1)' "$1" "$2" 2>/dev/null
+        satlib.write_build_mark(20, who)
+    except FileNotFoundError:
+        sys.exit(75)  # two builds made the file at the same moment, and macOS failed one of them: once more
+if not satlib.build_marked(20):
+    sys.exit(1)
+try:
+    os.utime(satlib.BUILD_MARK, dir_fd=20)
+except OSError:
+    pass' "$SAT_LIB" "$1" "${2:-}" 2>/dev/null
     rc=$?
     [ "$rc" -ne 0 ] || return 0
     exec 20<&-
@@ -349,7 +359,7 @@ sys.exit(0 if ours else 1)' "$1" "$2" 2>/dev/null
     n=$((n + 1))
     sleep 0.5
   done
-  return 1
+  return 75
 }
 
 sat_flock_ok() { # 0 when locks work here (python3 with fcntl.flock)

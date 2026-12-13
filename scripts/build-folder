@@ -11,12 +11,15 @@
 #
 # It makes the folder when it is missing, and the shared build folder too,
 # with its file .satellites-root. While the build folder is empty, it gets the
-# file .satellites-build: everything in it is then build output. If you opted
-# in to the automatic cleanup (see: satellites auto-cleanup --help), it
-# deletes such a folder when nothing in it changed for 72 hours, so keep
-# nothing of your own in it. A folder that held something before Satellites
-# got it gets no such file, and is never deleted automatically: build-folder
-# prints its path all the same, and says so on stderr.
+# file .satellites-build, which names it: everything in it is then build
+# output. If you opted in to the automatic cleanup (see: satellites
+# auto-cleanup --help), it deletes such a folder when nothing in it changed
+# for 72 hours, so keep nothing of your own in it. Each call gives that file
+# the date of now: a folder that is handed out counts as just used.
+# When the automatic cleanup will not delete the folder, build-folder prints
+# its path all the same, and says why in one line on stderr: the folder held
+# something before Satellites got it (or is a copy of a build folder), or
+# nothing is cleaned in its shared build folder (the line names the reason).
 #
 # It takes no options, and deletes nothing.
 # Exit codes: 0 the path is printed; 1 the folder cannot be made; 64 an
@@ -33,8 +36,12 @@ if sat_wants_help "$@"; then sat_help "$sat_here"; exit 0; fi
 [ $# -eq 0 ] || { echo "build-folder: it takes no argument, not '$1' (see: build-folder --help)" >&2; exit 64; }
 sat_load_config
 DD=$(sat_checkout_build_folder build-folder) || exit 64
-if ! sat_build_folder "$DD" build-folder; then
-  [ -d "$DD" ] || { echo "build-folder: cannot make $DD" >&2; exit 1; }
-  echo "build-folder: $DD held files before Satellites got it, so the automatic cleanup never deletes it (satellites cleanup lists it)" >&2
-fi
+sat_build_folder "$DD" build-folder
+rc=$?
+[ -d "$DD" ] || { echo "build-folder: cannot make $DD" >&2; exit 1; }
+why=""
+[ "$rc" -ne 1 ] || why="it has no .satellites-build file that Satellites wrote for it (it held something before Satellites got it, or is a copy of a build folder, or not a real folder)"
+[ -n "$why" ] || { why=$(sat_root_trouble "${DD%/*}") && why=${why:+nothing in ${DD%/*} is cleaned: $why}; }
+[ -f "$HOME/Library/LaunchAgents/local.satellites.auto-cleanup.plist" ] || why=""  # quiet unless the cleanup is installed
+[ -z "$why" ] || echo "build-folder: the automatic cleanup will not delete $DD: $why. satellites cleanup lists it." >&2
 printf '%s\n' "$DD"

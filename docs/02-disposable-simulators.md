@@ -18,7 +18,9 @@ erases the one that you use by hand. Old simulators also fill the disk.
   `~/.cache/satellites/sims`: its UDID, its name, its job and the job-sim
   process that runs it. Satellites slims and deletes only recorded
   simulators, and never by name: a simulator with the prefix but no record is
-  only reported.
+  only reported. (Xcode's own test clones are another matter: the
+  [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up)
+  deletes them only on its second opt-in.)
 - **The newest iOS runtime** by default. `JOB_SIM_RUNTIME=oldest` picks the
   oldest, for the full test run on the oldest iOS that you support.
 - **Your own simulators are protected** by `PROTECTED_SIMS`. Every command

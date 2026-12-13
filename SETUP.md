@@ -184,19 +184,28 @@ Then ask about each option on its own. Show `--dry-run` first, and run
   this option only after a clear "yes" to it:
 
   > Satellites deletes by itself, with no Trash and no undo: build folders
-  > that it made, when nothing in them changed for 72 hours (6 when the disk
-  > is nearly full), old test results in them, and simulators that its jobs
-  > left behind. All of it can be made again. It touches nothing else.
+  > that it made (satellites build-folder, test-change), when nothing in them
+  > changed for 72 hours (6 when the disk is nearly full), and simulators
+  > that its jobs left behind. A file that you saved inside such a build
+  > folder goes with it. It deletes nothing else, unless you also opt in to
+  > Xcode's own caches (--xcode-caches).
 
-  `satellites auto-cleanup` shows at any time what a round would delete, and
-  deletes nothing. Never run it with `--apply` yourself.
+  If `~/.derived` was there before, the dry run also has a line that starts
+  with `would   adopt`: setup then makes that folder the one in which the
+  cleanup deletes. If it prints a `note` line that the automatic cleanup
+  will delete nothing in a folder, read that line to the person too.
+  `satellites auto-cleanup` shows at any time what the next round would
+  delete, and deletes nothing. Never run it with `--apply` yourself.
+  `satellites setup --no-auto-cleanup` switches it off again, and removes
+  nothing else.
 - `--xcode-caches`: a second opt-in, only with or after `--auto-cleanup`. Ask
   for it on its own, with the words of its `opt-in` line, and only if the
   person wants Xcode's own build folders cleared too:
 
-  > Also clear Xcode's own caches, as Delete Derived Data does: idle folders
-  > in Xcode's DerivedData, and shut-down test clones. A file that you saved
-  > in them goes with them.
+  > Also clear Xcode's own caches, as Delete Derived Data does: every folder
+  > in Xcode's DerivedData in which nothing changed for 72 hours, also one
+  > that you named yourself, and shut-down test clones that were idle 6
+  > hours. A file that you saved in them goes with them.
 
   `satellites setup --no-xcode-caches` takes it back.
 - `--time-machine`: Time Machine skips Xcode build output (DerivedData,
@@ -290,7 +299,7 @@ End with one table. One row for each change that you made:
 | Homebrew: installed satellites | `brew uninstall satellites` |
 | Homebrew: installed simslim | `brew uninstall simslim` |
 | Config `~/.config/satellites/config`, protects: <UDIDs> | kept by undo; the person deletes the file if they no longer want it |
-| LaunchAgents memguard (observe), load-logger, and auto-cleanup (with or without Xcode's caches) if the person opted in | `satellites undo`, then `satellites undo --apply` |
+| LaunchAgents memguard (observe), load-logger, and auto-cleanup (with or without Xcode's caches) if the person opted in | `satellites undo`, then `satellites undo --apply`; the automatic cleanup alone: `satellites setup --no-auto-cleanup` |
 | Build lock in `~/.local/share/satellites/bin`, PATH block in `~/.zshenv`, `~/.zprofile` and `~/.zshrc` | `satellites undo --apply` |
 | Time Machine skips build output | `satellites undo --apply` |
 | Spotlight folders (the person added them) | remove them in System Settings |
@@ -301,9 +310,10 @@ Leave out the rows for steps that did not happen. Then give the next steps:
 - After about a week, read `~/Library/Logs/satellites/memguard.log`. If every
   line is right, run `satellites setup --apply-memguard`. Later runs of setup
   keep that mode, and `satellites setup --observe-memguard` switches back.
-- If the automatic cleanup is installed: it cleans only build folders that
-  Satellites made, so tell agents to build with `-derivedDataPath
-  "$(satellites build-folder)"` or with `satellites test-change`.
+- If the automatic cleanup is installed: without the second opt-in it
+  cleans only build folders that Satellites made, so tell agents to build
+  with `-derivedDataPath "$(satellites build-folder)"` or with `satellites
+  test-change`.
   `~/Library/Logs/satellites/auto-cleanup.log` has a line for each item that
   it deleted, and `satellites auto-cleanup` shows what the next round would
   delete.

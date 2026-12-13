@@ -18,7 +18,7 @@
 Rules:
   - job-sim records every simulator it creates (UDID, name, job, and the
     job-sim process that runs it) in ~/.cache/satellites/sims. Only a recorded
-    simulator is ever slimmed or deleted by Satellites; a simulator
+    simulator is ever slimmed, or deleted by job-sim; a simulator
     with the prefix but no record is only reported.
   - The simulator gets the newest available iOS runtime (or JOB_SIM_RUNTIME).
   - Its name starts with JOB_SIM_PREFIX and ends with a random part, so no two
@@ -322,7 +322,7 @@ def look(udid, owner_ok):
     simulator, owner_ok), and the simulator, if it exists, still has the recorded name."""
     rec = satlib.read_sim_record(udid)
     if rec is None:
-        return "job-sim has no record of it (Satellites deletes only the simulators it created)", None, None
+        return "job-sim has no record of it (it deletes only the simulators that it created)", None, None
     if not owner_ok:
         if satlib.owner_alive(rec):
             return f"its job still runs (job-sim pid {rec.get('owner_pid')})", rec, None

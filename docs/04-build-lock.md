@@ -41,13 +41,15 @@ folder per worktree. `test-change` does this for you, and
 [`satellites cleanup`](07-storage-cleanup.md) lists the folders that have
 gone idle.
 
-Satellites marks such a folder as its own (a `.satellites-build` file) while
-the folder is empty: in `satellites build-folder`, in `test-change`, and in
-the `xcodebuild` of the build lock for a `-derivedDataPath` directly in
-`~/.derived`. `xcodebuild` then holds a lock on the folder while it runs
-(descriptor 20). The
+Satellites marks such a folder as its own (a `.satellites-build` file, which
+names the folder) while the folder is empty: in `satellites build-folder`
+and in `test-change`. Each call gives that file the date of now, so a folder
+that is handed out counts as just used. With the build lock, `xcodebuild`
+also holds a lock on a marked folder while it runs (descriptor 20), and
+`test-change` holds one until it ends. The
 [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up),
-if you opt in, deletes only marked folders, and never a locked one.
+if you opt in, deletes a marked folder only when it gets that lock alone. A
+folder that you name yourself gets no mark and no lock.
 
 ## Example numbers
 

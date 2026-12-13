@@ -187,62 +187,80 @@ nobody at the screen, the **automatic cleanup**
 every hour. It is off until you opt in:
 
 ```sh
-satellites auto-cleanup                  # what a round would delete now; it deletes nothing
+satellites auto-cleanup                  # what the next round would delete; it deletes nothing
 satellites setup --auto-cleanup          # opt in: from now on it deletes, every hour
 satellites setup --xcode-caches          # a second opt-in: Xcode's own caches too
 satellites setup --no-xcode-caches       # take the second one back
-satellites undo --apply                  # remove it
+satellites setup --no-auto-cleanup       # switch it off: removes this one LaunchAgent, nothing else
 ```
 
 Setup says what you opt in to, in these words: "Satellites deletes by
-itself, with no Trash and no undo: build folders that it made, when nothing
-in them changed for 72 hours (6 when the disk is nearly full), old test
-results in them, and simulators that its jobs left behind. All of it can be
-made again. It touches nothing else."
+itself, with no Trash and no undo: build folders that it made (satellites
+build-folder, test-change), when nothing in them changed for 72 hours (6
+when the disk is nearly full), and simulators that its jobs left behind. A
+file that you saved inside such a build folder goes with it. It deletes
+nothing else, unless you also opt in to Xcode's own caches
+(--xcode-caches)."
 
-- **It deletes by origin, never by the look of a folder.** Satellites writes
+- **It deletes by origin, not by the look of a folder.** Satellites writes
   a file `.satellites-build` into a build folder only while that folder is
-  empty, at the moment it gives the folder to `xcodebuild`. Three commands
-  do that: `satellites test-change`, `satellites build-folder` (it prints
-  the build folder of a checkout, for `-derivedDataPath`), and the
-  `xcodebuild` of the [build lock](04-build-lock.md), for a
-  `-derivedDataPath` directly in the shared build folder that setup made
-  (`~/.derived`). Everything in such a folder was written after that, so
-  nothing in it has to be recognized, and all of it goes.
-- **What a round deletes.** A build folder with that file, directly in
-  `~/.derived` (`DERIVED_DATA_ROOT`), in which nothing changed for 72 hours.
-  In such a folder that stays: test results (`Logs/Test/*.xcresult`) and
-  complete `test-change` run folders in which nothing changed for 3 days.
-  And simulators that a `job-sim` job left behind: each one is given to
-  `satellites job-sim delete`, whose checks decide (above).
+  empty, at the moment it hands the folder to `xcodebuild`. Two commands do
+  that: `satellites test-change` and `satellites build-folder` (it prints
+  the build folder of a checkout, for `-derivedDataPath`). The file names
+  its folder, so a copy of it in another folder proves nothing. Everything
+  in a marked folder was written after the mark, so nothing in it has to be
+  recognized, and all of it goes.
+- **What a round deletes.** Whole folders only: a build folder with that
+  file, directly in `~/.derived` (`DERIVED_DATA_ROOT`), in which nothing
+  changed for 72 hours. And simulators that a `job-sim` job left behind:
+  each one is given to `satellites job-sim delete`, whose checks decide
+  (above).
 - **A nearly full disk shortens the wait.** While less is free than the
   LOW-DISK line of [`satellites health`](09-health-check-and-logging.md),
   build folders in which nothing changed for 6 hours go too: the oldest
   first, and only until enough is free again.
 - **In use means locked.** `test-change`, and `xcodebuild` through the build
-  lock, hold a lock on their build folder while they run. A round deletes a
-  folder only when it gets that lock alone. It asks nothing else: no
-  process list, no gate, so a busy Mac does not stop it.
+  lock, hold a lock on their build folder while they run, and `satellites
+  build-folder` gives the folder's file the date of now, so a folder that
+  is handed out counts as just used. A round deletes a folder only when it
+  gets that lock alone. It asks nothing else of such a folder: no process
+  list, no gate, so a busy Mac does not stop it.
 - **Xcode's own caches are a second opt-in.** Setup says: "Also clear
-  Xcode's own caches, as Delete Derived Data does: idle folders in Xcode's
-  DerivedData, and shut-down test clones. A file that you saved in them goes
-  with them." Then a round also deletes every folder directly in
-  `~/Library/Developer/Xcode/DerivedData` in which nothing changed for 72
-  hours, and every clone in Xcode's testing set that is shut down and idle
-  for 6 hours (`xcrun simctl --set testing delete`). It never deletes a
-  booted clone, or one that `PROTECTED_SIMS` names.
-- **What it never touches.** A folder without the `.satellites-build` file
-  (also in `~/.derived`), a symlink, anything on another disk, a folder that
-  holds an Xcode archive, simulators without a job-sim record, worktrees,
-  recordings and the Trash. No setting adds a folder to it.
+  Xcode's own caches, as Delete Derived Data does: every folder in Xcode's
+  DerivedData in which nothing changed for 72 hours, also one that you
+  named yourself, and shut-down test clones that were idle 6 hours. A file
+  that you saved in them goes with them." Then a round also deletes those
+  folders in `~/Library/Developer/Xcode/DerivedData`, unless a process has
+  a file open in one, and the clones in Xcode's testing set that are shut
+  down, idle for 6 hours and named as Xcode names a clone ("Clone 1 of
+  ..."), with `xcrun simctl --set testing delete`. It keeps a booted
+  clone, and one that `PROTECTED_SIMS` names.
+- **What it keeps.** A symlink, anything on another disk, a hidden folder,
+  an Xcode archive and a folder that holds one. Without the second opt-in
+  also every folder without its own `.satellites-build` file (also in
+  `~/.derived`), and every simulator without a job-sim record. It does not
+  look for worktrees or recordings, and it does not look in the Trash; what
+  you keep inside a build folder goes with that folder. No setting adds a
+  folder to it.
+- **Where it deletes nothing, it says so.** The shared build folder must be
+  one that Satellites made, or that `setup --auto-cleanup` adopted (a
+  `.satellites-root` file in it): a real folder of yours that no symlink
+  leads to, not in Xcode's DerivedData, not a git checkout, not a broad
+  folder. For any other one, setup and `satellites status` say in one line
+  that nothing will be cleaned there, and why, and `satellites
+  build-folder` says so for each folder that it prints. On the second
+  opt-in they say the same of a folder of Xcode that a symlink leads to. A
+  round with `--apply` also deletes nothing while there is no config file.
 - **How a folder goes.** One rename in its own folder, to a hidden name
   (`.satellites-deleting-<16 hex digits>`), then the removal, which follows
   no symlink and leaves no disk. There is no Trash and no undo. If a round
-  dies halfway, the next one removes what is left under that name.
-- **You can see it.** Each round appends to
+  dies halfway, the next one removes what is left under that name, as long
+  as the folder's `.satellites-build` file, which goes last, is in it.
+- **You can see it.** `satellites auto-cleanup` shows what the next round
+  of the installed cleanup would delete. Each round appends to
   `~/Library/Logs/satellites/auto-cleanup.log`: one line for each item that
-  it deleted, with its size, and a last line. `satellites status` shows that
-  last line.
+  it deleted, with its size, one for each part that failed, and a last
+  line. `satellites status` shows that last line.
 
 `satellites auto-cleanup --help` has every rule, and the
 [known limits](15-known-limits.md#limits-of-the-tools) say what it does not
@@ -337,9 +355,10 @@ These examples come from one setup
   delete, and it never comes, the gate is too strict for a Mac that never
   rests. Use the per-item checks of the report instead. The automatic cleanup
   does not wait for that gate: it keeps a build folder that is locked.
-- **A build folder that an agent names itself is never cleaned
-  automatically.** Only a folder that Satellites got while it was empty has
-  the `.satellites-build` file. Give agents `satellites build-folder`.
+- **A build folder that an agent names itself is not cleaned
+  automatically** (the second opt-in clears one in Xcode's DerivedData).
+  Only a folder that Satellites got while it was empty has the
+  `.satellites-build` file. Give agents `satellites build-folder`.
 - **Keep nothing of your own in a build folder.** The automatic cleanup
   deletes such a folder whole.
 - **Keep the build folders out of Documents, Desktop, Downloads and cloud
