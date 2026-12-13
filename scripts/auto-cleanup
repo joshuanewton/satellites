@@ -18,7 +18,9 @@ unknown, and the round is the one of the file). A protection only adds: PROTECTE
 shell counts in such a round too (the LaunchAgent itself never sees it), and where your shell
 names another config file or state folder than the LaunchAgent's (SATELLITES_CONFIG,
 SATELLITES_STATE_DIR), the first line says so, and --apply deletes nothing (exit 64). The last
-line of a round without --apply prints the command that runs the same round with --apply.
+line of a round without --apply prints the command that runs the same round with --apply. In
+such a shell it prints none, and says why: a command with the LaunchAgent's config file would
+not keep a simulator that only the config file of your shell protects.
 
 A round deletes whole folders, by their origin and not by what they hold:
   - build folders that Satellites made: folders directly in the shared build folder
@@ -70,8 +72,10 @@ round failed), and reads the date once more, right before it moves the folder aw
 under the path that the kernel gives for the open folder, which is the one that lsof prints:
 how DERIVED_DATA_ROOT is written does not matter. An argument of a process is read without
 "//" and "/./", also inside quotes, and a relative one counts from the folder that the process
-works in. A folder whose name lsof prints in another form (a backslash, a tab, what it takes
-for unprintable) stays: lsof could never show a file in it.
+works in. An operator of a shell (; & | > < or a parenthesis) ends an argument like a space,
+and starts the next one: "ls <folder>;" names the folder. A folder whose name lsof prints in
+another form (a backslash, a tab, what it takes for unprintable) stays: lsof could never show
+a file in it.
 
 Kept in every round: a symlink, anything on another disk than its folder, a folder of another
 user, a folder whose name starts with a dot, an Xcode archive (a folder named *.xcarchive or
@@ -586,7 +590,9 @@ class Round:
         finally:
             os.close(root_fd)
 
-    def run(self, xcode, protected, again):
+    def run(self, xcode, protected, then):
+        """One round. then: what the last line of a round without --apply ends with: the command that runs the same round
+        with --apply, or why it prints none."""
         root = satlib.path_setting("DERIVED_DATA_ROOT", "~/.derived")  # as it is written: root_trouble refuses a ".."
         parts = [("build folders that Satellites made", lambda: self.roots(root, IDLE, OURS, satlib.build_marked)),
                  ("simulators that jobs left behind", lambda: self.sims(protected))]
@@ -603,7 +609,7 @@ class Round:
         n = f"{self.items} item{'' if self.items == 1 else 's'}" + ("" if self.apply or not self.maybe else f" ({self.maybe} of them only while the disk "
                                                                     "is nearly full)") + f", {self.size / GB:.1f} GB by size"
         free = f"{free_bytes(satlib.HOME) / GB:.1f} GB free." + (f' {self.failed} failed (see the lines above that start with "failed").' if self.failed else "")
-        self.say(f"done: deleted {n}; {free}" if self.apply else f"done: would delete {n}; {free} Nothing was deleted. This deletes it: {again}")
+        self.say(f"done: deleted {n}; {free}" if self.apply else f"done: would delete {n}; {free} Nothing was deleted. {then}")
 
 
 def log_trouble():
@@ -659,8 +665,9 @@ def main(argv):
                   if os.environ.get(k) and re.match("SATELLITES_|DERIVED_DATA_ROOT|HEALTH_LOW_FREE_GB|PROTECTED_SIMS|CLEANUP_SIM_IDLE_DAYS|JOB_SIM_", k))
     again = [f"{k}={shlex.quote(os.environ[k])}" for k in mine] + [shlex.quote(satlib.satellites_command()), "auto-cleanup --apply"]
     job = None if how or "--check" in argv else satlib.cleanup_agent()
+    instead = None  # what the last line of a round without --apply says in the place of that command, where it would drop a protection
     if job:  # the round of the LaunchAgent that is installed, shown or run now: its option, and the settings that it sees. A protection only adds:
-        # PROTECTED_SIMS of this shell counts as well, and a shell with another config file or state folder gets no round that deletes.
+        # PROTECTED_SIMS of this shell counts as well, and a shell with another config file or state folder gets no round that deletes, and no command for one.
         keep, mine = [k for k in mine if k == "PROTECTED_SIMS"], [k for k in mine if k in satlib.KEYS and k != "PROTECTED_SIMS"]
         was = {"SATELLITES_CONFIG": satlib.CONFIG, "SATELLITES_STATE_DIR": satlib.STATE}
         for key in satlib.KEYS.union(was).intersection(os.environ) - {"PROTECTED_SIMS"}:
@@ -678,7 +685,14 @@ def main(argv):
               f" (it runs with {job[0]}{job[2]})" + (f"; left out: {', '.join(mine)} of this shell, which the LaunchAgent does not see" if mine else "")
               + ("; PROTECTED_SIMS of this shell counts as well, here only: the LaunchAgent does not see it" if keep else "")
               + (f"; {gap}: this is the LaunchAgent's round, and --apply is refused in this shell" if differ else ""), flush=True)
-        again = [f"{k}={shlex.quote(now[k])}" for k in keep + differ] + again[-2:]
+        again = [f"{k}={shlex.quote(now[k])}" for k in keep] + again[-2:]
+        if differ:  # a command for this round would name the LaunchAgent's files in the place of the ones of this shell, and so drop what only those protect
+            what = {"SATELLITES_CONFIG": ("config file", "does not keep a simulator that only the config file of this shell protects"),
+                    "SATELLITES_STATE_DIR": ("state folder", "goes by its records of job simulators, not by the ones of this shell")}
+            instead = (f"This shell names another {' and '.join(what[k][0] for k in differ)} than the LaunchAgent's, so no command is printed for this "
+                       f"round: it is the LaunchAgent's, and {', and '.join(what[k][1] for k in differ)}."
+                       + (f" To have the LaunchAgent keep such a simulator, add it to PROTECTED_SIMS in its config file ({satlib.CONFIG})."
+                          if "SATELLITES_CONFIG" in differ else ""))
     satlib.rotate_stderr("auto-cleanup")  # before the settings: a bad one writes a line on every start
     satlib.load_config()
     protected = satlib.protected_sims()  # a list that cannot be read stops the round here (exit 64)
@@ -709,7 +723,7 @@ def main(argv):
             log = -1  # a full disk takes no line (say counts them): the round runs, as its deletes are what frees the space
     round_ = Round(apply, log)
     how = [job[0]] if job else how or ["--no-xcode-caches"]
-    round_.run("--xcode-caches" in how, protected, " ".join(again + ([] if job else how)))
+    round_.run("--xcode-caches" in how, protected, instead or "This deletes it: " + " ".join(again + ([] if job else how)))
     if round_.unwritten:
         print(f"{ME}: {round_.unwritten} line(s) of this round could not be written to the log {LOG}", file=sys.stderr)
     return 1 if round_.unwritten or round_.failed else 0

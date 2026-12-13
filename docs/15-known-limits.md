@@ -269,6 +269,10 @@ changed by hand.
   makes no simulator then. A `SATELLITES_STATE_DIR` outside your home
   folder must be a path without any symlink (so not one in `/tmp`).
   `simslim-guard` still reads a record through such a symlink.
+- **A state folder under `/tmp` or `/var` is refused.** macOS makes those
+  two names symlinks (to `/private/tmp` and `/private/var`), and job-sim
+  keeps no record through a symlink: with such a `SATELLITES_STATE_DIR`,
+  `job-sim run` makes no simulator. Name the folder by its real path.
 - **A record of job-sim that is not text** fails that part of a round, and
   stops `satellites cleanup` and `job-sim list` with an error: remove it.
 - **The preview has no line for a folder that it will never delete**, such
@@ -287,11 +291,16 @@ changed by hand.
 - **A round without an option for Xcode's caches reads the LaunchAgent's
   files.** While the cleanup is installed, `satellites auto-cleanup` uses
   the config file and the state folder that the LaunchAgent's file names.
-  When your shell names other ones, its first line says so, and `--apply`
-  deletes nothing.
+  When your shell names other ones, its first line says so, its last line
+  prints no command, and `--apply` deletes nothing.
 - **`PROTECTED_SIMS` of your shell protects only in rounds that you start
   there.** The LaunchAgent reads its config file alone: save a protection
   with `satellites setup --protect <UDID>`.
+- **The preview leaves out what only your shell protects.** Its first
+  line calls the list the LaunchAgent's next round, but a simulator that
+  only `PROTECTED_SIMS` of your shell names is not in it, and `satellites
+  status` shows it as protected. The LaunchAgent's own round does not
+  keep it.
 - **A LaunchAgent that was not loaded again after its config path
   changed.** The preview reads the paths in the LaunchAgent's file; the
   job that launchd still has loaded reads the old ones until `satellites
@@ -301,6 +310,16 @@ changed by hand.
   with. A setup with a config file in another folder has no record of the
   cleanup: it leaves it alone, and its `--auto-cleanup` and
   `--no-auto-cleanup` fail with a line that says so.
+- **A first setup with a second config file next to the first one** (a
+  `SATELLITES_CONFIG` in the same folder that is not there yet) stops the
+  automatic cleanup, as if its own config file were gone. That file is
+  intact: opt in again with it (`satellites setup --auto-cleanup`).
+- **The opt-in holds for the path of the config file, also when a symlink
+  is at that path** (a config profile that you switch). A plain setup
+  through a symlink to the config file writes the symlink's path into the
+  LaunchAgent. Once the symlink leads to another file, the hourly round
+  reads that file, with its protected simulators, and nothing asks for a
+  new opt-in.
 - **A shared build folder that is not there yet**, or that is a file or a
   symlink to nothing, gets no line from setup and status that nothing will
   be cleaned in it: `satellites build-folder` says so once it is there.
@@ -358,8 +377,13 @@ changed by hand.
   `PROTECTED_SIMS`, it is kept, but the active-work gate stays UNCERTAIN.
 - **A shared build folder behind a symlink, or inside Xcode's DerivedData,
   which setup makes.** Setup's line says that `satellites cleanup` may
-  suggest deletes in it, but setup writes no `.satellites-root` file there,
-  so nothing in it is cleaned.
+  suggest deletes in it, but setup writes no `.satellites-root` file there:
+  the report suggests none, and no round cleans it as a shared build
+  folder. One inside Xcode's DerivedData still goes with the second
+  opt-in, with the whole folder that holds it.
+- **A build folder in Xcode's DerivedData that is a symlink.** `satellites
+  build-folder` says that the second opt-in deletes it, but every round
+  keeps a symlink.
 - **A setup that adopts the shared build folder has no note for the other
   folders** in which nothing is cleaned (the simulators or Xcode's folders
   behind a symlink): `satellites status` has those lines.

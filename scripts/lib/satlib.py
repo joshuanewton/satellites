@@ -1457,19 +1457,26 @@ def kernel_path(where):
         return None
 
 
+# The operators of a shell: ; & | && || > < and parentheses. One ends a word of a command line like a space, and
+# starts the next one.
+SHELL_OPS = ";&|<>()"
+
+
 def _names(line, cwd, path):
     """True when a word of a command line names the path or something in it: an absolute word as it is, any other one
     as a path from the folder that its process works in (cwd; None when lsof does not show that folder: such a word is
     not read). Both are read without "//", "/./" and "..". A word starts after a space, "=" or a quote (in the words
-    that a shell was given, sh -c, a path can stand in quotes), and after a line break, which ps prints as \\012. It is
-    read up to the next space, and once more with what follows it: a name can hold spaces."""
+    that a shell was given, sh -c, a path can stand in quotes), after an operator of a shell (SHELL_OPS: "ls path;"
+    names the path like "ls path ;", and so does "cat<path"), and after a line break, which ps prints as \\012. It is
+    read up to the next operator or space, up to the next space, and once more with what follows it: a name can hold
+    such a character, or spaces."""
     line = line.replace("\\012", " ")
-    for m in re.finditer(r"""[\s='"](?=[^\s='"-])""", line):
+    for m in re.finditer(rf"""[\s='"{SHELL_OPS}](?=[^\s='"-])""", line):
         rest = line[m.end():m.end() + 1024]
         base = os.sep if rest.startswith(os.sep) else cwd
-        for word in (rest.split(None, 1)[0], rest) if base else ():
+        for word in (re.split(rf"[\s{SHELL_OPS}]", rest, maxsplit=1)[0] or rest, rest.split(None, 1)[0], rest) if base else ():
             named = os.path.normpath(os.path.join(base, word.lstrip(os.sep)))
-            if named.startswith(path) and named[len(path):len(path) + 1] in ("", "/", " ", '"', "'"):
+            if named.startswith(path) and named[len(path):len(path) + 1] in ("", "/", " ", '"', "'", *SHELL_OPS):
                 return True
     return False
 

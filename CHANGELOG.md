@@ -59,7 +59,8 @@ All notable changes to this project are listed here. The format follows
   auto-cleanup --apply` runs that same round, with the LaunchAgent's config
   file and option. A protection only adds: `PROTECTED_SIMS` of your shell
   counts in that round too, and a shell that names another config file or
-  state folder gets no round that deletes. Its log has a line for each
+  state folder gets no round that deletes, and no command for one: the
+  preview's last line says why instead. Its log has a line for each
   deleted item and for each part that failed (also a folder that it could
   not open or read), and a round with a failed part ends with exit 1.
   `satellites status` shows the last line of that log, names the file that

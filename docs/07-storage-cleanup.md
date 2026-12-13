@@ -252,7 +252,9 @@ you also opt in to Xcode's own caches (--xcode-caches)."
   stays. It asks under the path that the kernel gives for the folder, so
   the way `DERIVED_DATA_ROOT` is written does not matter. It reads an
   argument of a process without `//` and `/./`, also inside quotes, and a
-  relative one as a path from the folder that the process works in. A
+  relative one as a path from the folder that the process works in. An
+  operator of a shell (`;`, `&`, `|`, `>`, `<`, a parenthesis) ends an
+  argument like a space, so `ls <folder>;` names the folder too. A
   folder whose name `lsof` prints in another form (a backslash, a tab)
   stays as well: `lsof` could not show a file in it.
   Right before it moves the folder away, it reads the date once more: a
@@ -318,7 +320,9 @@ you also opt in to Xcode's own caches (--xcode-caches)."
   your shell. A protection only adds: `PROTECTED_SIMS` of your shell counts
   in such a round too, and in a shell that names another config file or
   state folder than the LaunchAgent's, the first line says so, and
-  `--apply` deletes nothing. Each round appends to
+  `--apply` deletes nothing. The last line prints no command there, and
+  says why: one with the LaunchAgent's config file would not keep what
+  only the config file of your shell protects. Each round appends to
   `~/Library/Logs/satellites/auto-cleanup.log`: one line for each item that
   it deleted, with its size, one for each part that failed (a look that
   could not be made, as at a folder of yours that it cannot open or read;

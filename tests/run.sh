@@ -4311,10 +4311,11 @@ sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
 # In use, by identity. A round asks for a folder under the path that the kernel gives for it, which
 # is the one that lsof prints for what is open in it: the answer does not depend on how the shared
 # build folder is written. A folder whose name lsof prints in another form is kept, and a relative
-# argument of a process counts from the folder that the process works in.
+# argument of a process counts from the folder that the process works in, also where an operator
+# of a shell ends it or starts it.
 test_auto_cleanup_in_use() {
   new_env auto_cleanup_in_use
-  local R=$HOME/.derived D holder w1 w2 n nfc nfd tab
+  local R=$HOME/.derived D holder w1 w2 n nfc nfd tab words
   nfc=$(printf 'Caf\303\251') nfd=$(printf 'Cafe\314\201') tab=$(printf 'tab\tname') # one name in both Unicode forms; a name with a tab
   export HEALTH_LOW_FREE_GB=0
   config "# a round that deletes needs a config file\n"
@@ -4430,6 +4431,28 @@ xcodebuild build") &
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
   check "  once those processes have ended, the next round deletes the four folders" \
     test ! -e "$R/app-dot/Build" -a ! -e "$R/app-slash/Build" -a ! -e "$R/My App-quoted/Build" -a ! -e "$R/app-line/Build"
+  # An operator of a shell ends a word like a space, and starts the next one: ; & | && || > < and parentheses. A
+  # build folder that the words of a shell name right before or right after one of them is named: "ls op-semi;"
+  # names it like "cd op-space ;".
+  words='cd op-space ; ls op-semi; ls op-bg& ls op-and&&ls op-pipe|wc; ls op-or||(cd op-sub); cat op-out>/dev/null; cat op-in</dev/null'
+  words="$words; (op-paren/run); echo>op-into/log; cat<op-from/data; true;op-next/run; true&op-after/run; true&&op-then/run; true|op-filter/run; true||op-else/run"
+  mkbuilt "$R/op-space" && mkbuilt "$R/op-semi" && mkbuilt "$R/op-idle"
+  (cd "$R" && exec python3 -c 'import time; time.sleep(120)' sh -c "$words") &
+  w1=$!
+  n=0
+  until ps -o args= -p "$w1" 2>/dev/null | grep -q 'op-else' || [ "$n" -ge 100 ]; do sleep 0.1 && n=$((n + 1)); done
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "a build folder that the words of a shell name right before a ; (ls op-semi;): the round keeps it, like the one that is named with a space before the ;" \
+    test -f "$R/op-semi/Build/Products/app" -a -f "$R/op-space/Build/Products/app"
+  check "  it says why, for both" is "$(grep -c "^kept  *$R/op-\(semi\|space\) (a process has a file open in it, or names it)$" "$T/out")" 2
+  check "  the folder next to them, which nobody names, goes in that round" emptied "$R/op-idle"
+  for n in $(printf '%s\n' "$words" | grep -o 'op-[a-z]*'); do [ -d "$R/$n" ] || mkbuilt "$R/$n"; done
+  "$S/auto-cleanup" >"$T/out" 2>&1
+  check "  and so for every operator of a shell, right before the name or right after it (& && | || > < and parentheses): a round without --apply keeps each of the 17 folders, and names none" is \
+    "$(grep -c "^kept  *$R/op-[a-z]* (a process has a file open in it, or names it)$" "$T/out"):$(grep -c "^would-delete .* $R/op-" "$T/out")" "17:0"
+  kill "$w1" && wait "$w1" 2>/dev/null
+  "$S/auto-cleanup" >"$T/out" 2>&1
+  check "  once that process has ended, a round names all of them" is "$(grep -c "^would-delete .* $R/op-[a-z]* (build folder that Satellites made, idle " "$T/out")" 17
   unset HEALTH_LOW_FREE_GB
 }
 
@@ -4849,7 +4872,7 @@ sys.exit(ac.main(["--apply", "--xcode-caches"]))' >"$T/out" 2>&1
   # While the LaunchAgent of the automatic cleanup is installed, a round by hand without an option for Xcode's caches is
   # its round, with its config file. A protection only adds: the simulators that PROTECTED_SIMS of the shell names are
   # kept as well, a list that cannot be read stops the round, and a shell with another config file or state folder
-  # gets no round that deletes.
+  # gets no round that deletes, and no command for one.
   new_env auto_cleanup_protections
   C=$HOME/Library/Developer/XCTestDevices
   config "PROTECTED_SIMS=$PROT\n"
@@ -4882,9 +4905,12 @@ sys.exit(ac.main(["--apply", "--xcode-caches"]))' >"$T/out" 2>&1
     is "$?:$(grep -c "^would-delete  *job-sim-done-bbbbbb $JOB " "$T/out")" "0:1"
   check "  its first line says that the two differ, and that --apply is refused in this shell" has "$T/out" \
     "^satellites auto-cleanup: what the installed LaunchAgent would delete in its next round (.*); this shell differs from the LaunchAgent in SATELLITES_CONFIG (it reads $HOME/.config/satellites/config, and keeps its records in $HOME/.cache/satellites): this is the LaunchAgent's round, and --apply is refused in this shell$"
-  again=$(sed -n 's/^done: would delete .* Nothing was deleted\. This deletes it: //p' "$T/out")
-  check "  its last line prints the command for that round: with the config file of the LaunchAgent" is "$again" \
-    "SATELLITES_CONFIG=$HOME/.config/satellites/config $SAT_BIN auto-cleanup --apply"
+  # A command for that round would name the config file of the LaunchAgent in the place of the one of this shell, and
+  # so drop the protection that only this shell's file holds: the preview prints none, and says why in plain words.
+  check "  it prints no command: none with --apply, and none that names a config file or a state folder" \
+    hasnt "$T/out" "This deletes it\|auto-cleanup --apply\|SATELLITES_CONFIG=\|SATELLITES_STATE_DIR="
+  check "  its last line says in plain words why not, and how the LaunchAgent keeps such a simulator" is "$(sed -n 's/^done: would delete .* Nothing was deleted\. //p' "$T/out")" \
+    "This shell names another config file than the LaunchAgent's, so no command is printed for this round: it is the LaunchAgent's, and does not keep a simulator that only the config file of this shell protects. To have the LaunchAgent keep such a simulator, add it to PROTECTED_SIMS in its config file ($HOME/.config/satellites/config)."
   SATELLITES_CONFIG=$T/other-config "$S/auto-cleanup" --apply >"$T/out" 2>&1
   check "  --apply in that shell is refused (exit 64)" is "$?" 64
   check "    it says why, and what runs a round with the settings of this shell" has "$T/out" \
@@ -4893,11 +4919,17 @@ sys.exit(ac.main(["--apply", "--xcode-caches"]))' >"$T/out" 2>&1
   SATELLITES_STATE_DIR=$T/other-state "$S/auto-cleanup" --apply >"$T/out" 2>&1
   check "  and so in a shell with another state folder, where the records are (exit 64)" is "$?:$(grep -c "simctl delete $JOB\|testing delete $C1" "$STUB_STATE/calls")" "64:0"
   check "    its message names that variable" has "$T/out" "^satellites auto-cleanup: this shell differs from the LaunchAgent in SATELLITES_STATE_DIR ("
+  SATELLITES_STATE_DIR=$T/other-state "$S/auto-cleanup" >"$T/out" 2>&1
+  check "    the preview in that shell prints no command either" hasnt "$T/out" "This deletes it\|auto-cleanup --apply\|SATELLITES_CONFIG=\|SATELLITES_STATE_DIR="
+  check "    its last line says why not" is "$(sed -n 's/^done: would delete .* Nothing was deleted\. //p' "$T/out")" \
+    "This shell names another state folder than the LaunchAgent's, so no command is printed for this round: it is the LaunchAgent's, and goes by its records of job simulators, not by the ones of this shell."
   ln -s "$HOME/.config/satellites/config" "$T/config-link"
   SATELLITES_CONFIG=$T/config-link "$S/auto-cleanup" >"$T/out" 2>&1
   check "  the LaunchAgent's own config file under another name (a symlink to it) is the same file: the first line names no difference" hasnt "$T/out" "this shell differs"
-  (export SATELLITES_CONFIG=$T/other-config && eval "$again") >"$T/out" 2>&1
-  check "  the command that the preview printed runs the LaunchAgent's round from that shell (exit 0)" is "$?:$(grep -c "simctl delete $JOB\|testing delete $C1" "$STUB_STATE/calls")" "0:2"
+  again=$(sed -n 's/^done: would delete .* Nothing was deleted\. This deletes it: //p' "$T/out")
+  check "    no protection can differ there: its last line prints the command for that round, which names no config file" is "$again" "$SAT_BIN auto-cleanup --apply"
+  (export SATELLITES_CONFIG=$T/config-link && eval "$again") >"$T/out" 2>&1
+  check "    that command runs the LaunchAgent's round from that shell (exit 0)" is "$?:$(grep -c "simctl delete $JOB\|testing delete $C1" "$STUB_STATE/calls")" "0:2"
   unset HEALTH_LOW_FREE_GB
 }
 
