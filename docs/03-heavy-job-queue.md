@@ -1,4 +1,4 @@
-# Stop your Mac freezing when many builds run
+# No more freezes
 
 ## The problem
 
@@ -18,7 +18,7 @@ The queue has a floor, a ceiling, and a look at the Mac in between:
   below 32 GB of RAM, and 2 from there.
 - **Ceiling (`HEAVY_MAX`):** at most this many heavy jobs run. The default is
   2 below 32 GB, 3 below 64 GB, and 4 from there
-  ([Choose limits that fit your Mac](13-sizing-the-mac.md) says how to change
+  ([Size your Mac](13-sizing-the-mac.md) says how to change
   it).
 - **Between:** a waiting job takes a slot above the floor only while the Mac
   has room:
@@ -96,9 +96,9 @@ failing test to each finding, and someone else runs the test.
    slot, the processes that hold it, and the readings.
 3. Tune `HEAVY_MIN`, `HEAVY_MAX`, `HEAVY_GAP` and `HEAVY_MEM_DIVISOR` in
    `~/.config/satellites/config`.
-   [Choose limits that fit your Mac](13-sizing-the-mac.md) has the table by RAM.
+   [Size your Mac](13-sizing-the-mac.md) has the table by RAM.
 4. Raise the build slots together with the heavy slots
-   ([Stop builds competing for the CPU](04-build-lock.md)). In one example
+   ([Builds share the CPU](04-build-lock.md)). In one example
    with one build slot, 3-4 heavy jobs waited for the build lock for about a
    quarter of their time.
 

@@ -1,4 +1,4 @@
-# Stop runaway tests using all your RAM
+# Stop runaway tests
 
 ## The problem
 

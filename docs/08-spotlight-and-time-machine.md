@@ -1,4 +1,4 @@
-# Keep Spotlight, backups and cloud sync off your build files
+# Keep Spotlight, backups and cloud off your build files
 
 ## The problem
 
