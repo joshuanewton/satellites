@@ -46,8 +46,9 @@ email address as a commit's author are fine.
   removed: it is moved to the user's Trash (`satlib.move_to_trash`), so a
   wrong choice can be undone. The one exception is the automatic cleanup in
   act mode (`scripts/auto-cleanup`), which a person must switch on: it
-  removes a build folder for good, after the report's checks and through a
-  quarantine folder, as its `--help` says. Do not add a second exception.
+  removes a build folder or a recording for good, after the report's checks
+  and a grace time in a quarantine folder, from which `--restore` puts it
+  back, as its `--help` says. Do not add a second exception.
 - A process group is signalled only while it is proven to be the one that a
   wrapper started and registered (`satlib.end_groups` checks this right before
   each signal). A wrapper reaps its command only after it has removed the
@@ -55,7 +56,9 @@ email address as a commit's author are fine.
 - No network calls and no telemetry.
 - **Test with a fake `HOME`, stub commands and harmless processes only.** Never
   test a deleting or stopping change on a Mac with real work on it. The stubs
-  are in `tests/stubs`; add a case to `tests/run.sh`.
+  are in `tests/stubs`; add a case to `tests/run.sh`. One stub is for file
+  dates: no tool can set the entry date (ctime) of a file back, so in the
+  tests it reads as the content date, and `touch -t` makes a fixture old.
 
 ## Rules for pages
 

@@ -9,7 +9,8 @@ STUB_CREATE_HOOK=<command> runs that command with the new UDID right after a
 create (a test uses it to change things while job-sim runs).
 STUB_AFTER_LIST=<command> runs that command after each list of the devices
 has been printed (a test uses it to change a simulator between two looks).
-STUB_LIST_FAIL=1 makes every `simctl list` fail. A device with
+STUB_LIST_FAIL=1 makes every `simctl list` fail, and STUB_LIST_FAIL_IF=<file>
+does so while that file exists. A device with
 "isAvailable": false is listed like simctl lists a device whose runtime is
 gone: "(unavailable, ...)" in the text list, and not at all with "available".
 `xcresulttool get test-results summary` prints a summary: STUB_RESULT=pass (the
@@ -64,7 +65,7 @@ if args[:2] == ["--set", "testing"]:
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-26-0"
 
 if args[:1] == ["list"]:
-    if os.environ.get("STUB_LIST_FAIL"):
+    if os.environ.get("STUB_LIST_FAIL") or os.path.exists(os.environ.get("STUB_LIST_FAIL_IF") or os.devnull + "/no"):
         print("stub: list failed", file=sys.stderr)
         sys.exit(1)
     rest = args[1:]

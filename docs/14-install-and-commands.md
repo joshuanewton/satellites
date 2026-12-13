@@ -91,7 +91,8 @@ without that line. To update, run `git -C ~/satellites pull` and then
   ([Keep your disk from filling up](07-storage-cleanup.md#keep-your-disk-from-filling-up)).
 - `--apply-auto-cleanup` / `--watch-auto-cleanup`: switch the automatic
   cleanup to act mode, or back to watch mode. Setup refuses act mode until a
-  round in watch mode has finished.
+  round in watch mode has looked at every folder, to its end, with the
+  cleanup settings as they are now.
 - `--dry-run`: show every step, change nothing.
 
 ## What setup changes, and what it keeps
@@ -141,15 +142,15 @@ limit and no memory limit. What the limits do not cover is in the
 |---|---|---|
 | [setup](../scripts/setup) | `satellites setup`, `status`, `undo` | setup adds files and records them; undo removes those (`--apply` only) |
 | [simslim-guard](../scripts/simslim-guard) | lets only safe simslim commands through; slims only simulators that job-sim created | no |
-| [job-sim](../scripts/job-sim) | a disposable simulator per job, recorded, deleted after the job; `reap` lists what a killed job left | its own simulator at the end of its own run; `delete` is a dry run without `--apply`, and refuses a simulator that is not shut down, not idle or in use; `reap` only reports |
-| [heavy-slot](../scripts/heavy-slot) | runs a heavy job in a slot that opens by load and memory; no job starts on a nearly full disk | no |
+| [job-sim](../scripts/job-sim) | a disposable simulator per job, recorded, deleted after the job; `reap` lists what a killed job left | its own simulator at the end of its own run; `delete` is a dry run without `--apply`, refuses a simulator that is not shut down, not idle or in use (exit 1), and deletes nothing when a check cannot run (exit 20); `reap` only reports |
+| [heavy-slot](../scripts/heavy-slot) | runs a heavy job in a slot that opens by load and memory; no job starts while less than 10 GB of the disk are free (`HEAVY_MIN_FREE_GB`) | no |
 | [xcodebuild-lock](../scripts/xcodebuild-lock) | build slots for your user account; caps test workers (experimental) | no |
 | [memguard](../scripts/memguard) | stops runaway job work that a Satellites wrapper started | only with `--apply`; observes by default |
 | [capped-run](../scripts/capped-run) | time and memory limit for one command and the registered process groups of its job | its own job's process groups |
 | [health-check](../scripts/health-check) | read-only report with an OK / WAIT / STOP / UNKNOWN / LOW-DISK verdict | no |
 | [load-logger](../scripts/load-logger) | logs what runs when the Mac is busy | no |
-| [active-work-gate](../scripts/active-work-gate) | says if builds or tests run right now | no |
-| [auto-cleanup](../scripts/auto-cleanup) | the automatic cleanup: one round deletes the idle build folders, recordings and leftover job simulators that the report offers, after the same checks; a LaunchAgent only when you opt in | only with `--apply` (act mode), and never while a build or a test runs or holds a slot; watch mode by default: it logs what it would delete |
+| [active-work-gate](../scripts/active-work-gate) | says if builds or tests run right now, by the names of their processes (`xcodebuild`, the test runners, Xcode's build service, `swift-build`, the compilers) | no |
+| [auto-cleanup](../scripts/auto-cleanup) | the automatic cleanup: one round takes the idle build folders, old recordings and leftover job simulators that pass the report's checks; `--list` and `--restore` show and put back what it took; a LaunchAgent only when you opt in | only with `--apply` (act mode), only where a round in watch mode has looked, and not while it sees a build or a test run or hold a slot. A build folder or a recording waits 24 hours in a quarantine folder before it is removed for good; a simulator is deleted at once. Watch mode by default: it logs what it would delete |
 | [dev-cleanup](../scripts/dev-cleanup) | lists idle build output, finished test runs, Instruments recordings in the folders that you list, and job simulators that Satellites made, each with the command to delete it by hand; reports the rest; `--json` for agents | the report: no, never; `delete <path> --apply`: one listed folder or recording, checked again, moved to the Trash |
 | [fast-test-plan](../scripts/fast-test-plan) | generates and checks the fast test plan (experimental) | rewrites only a fast plan that it made |
 | [test-change](../scripts/test-change) | the test check for each change (experimental) | no; it prints the size of old results |

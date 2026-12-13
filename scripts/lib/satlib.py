@@ -15,7 +15,8 @@
 - quiet_since(), InUse: the idle and in-use checks of dev-cleanup's report, also
   used by `job-sim delete`.
 - move_to_trash(): every folder that a person deletes with a Satellites command goes to the
-  user's Trash. (Only auto-cleanup removes a folder for good; it has its own steps for that.)
+  user's Trash. (Only auto-cleanup removes a folder for good, after a grace time in a
+  quarantine folder; it has its own steps for that.)
 - broad_reason(), log_open(), rotate_stderr(): folders that are never a root;
   logs that are rotated only when Satellites made them.
 """
@@ -33,6 +34,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 
 UUID_RE = re.compile(r"^[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}$")
 # Every setting that may stand in the config file. config.sh holds the same list (SAT_KEYS).
@@ -44,7 +46,7 @@ KEYS = frozenset("""
     CLEANUP_REPOS CLEANUP_TRACE_ROOTS CLEANUP_TRACE_IDLE_DAYS
     CLEANUP_DERIVED_IDLE_HOURS CLEANUP_SHARED_DERIVED_IDLE_HOURS CLEANUP_RESULTS_IDLE_DAYS CLEANUP_CLONE_IDLE_HOURS
     CLEANUP_SIM_IDLE_DAYS CLEANUP_WORKTREE_IDLE_DAYS CLEANUP_BUDGET_SECS CLEANUP_AUTO_FREE_TARGET_GB
-    CLEANUP_AUTO_FLOOR_HOURS MEMGUARD_LIMIT_MB MEMGUARD_GROUP_MIN_MB
+    CLEANUP_AUTO_FLOOR_HOURS CLEANUP_AUTO_GRACE_HOURS MEMGUARD_LIMIT_MB MEMGUARD_GROUP_MIN_MB
     MEMGUARD_COMP_MB MEMGUARD_INTERVAL MEMGUARD_COOLDOWN MEMGUARD_PROTECT_NAMES MEMGUARD_ALERT_CMD MEMGUARD_OFF_FILE
     MEMGUARD_LOG HEALTH_WAIT_LOAD HEALTH_STOP_LOAD HEALTH_LOW_FREE_GB HEALTH_STOP_FREE_GB LOAD_LOG_THRESHOLD LOAD_LOG_FILE
     ACTIVE_WORK_PROCESSES ACTIVE_WORK_BLOCK_ON_BOOTED TEST_CHANGE_WORKSPACE TEST_CHANGE_PROJECT TEST_CHANGE_SCHEME
@@ -1254,54 +1256,152 @@ def own_line():
     return pids
 
 
+def changed(st):
+    """When a file or a folder last changed (st: what os.lstat says): the newer of the date of
+    its content (mtime) and the date of its entry (ctime). A move, a copy and an unpacked
+    archive keep the first and renew the second, and no tool can set that one back: an old item
+    that has just arrived is new."""
+    return max(st.st_mtime, st.st_ctime)
+
+
+def norm(text):
+    """A path, or a text that holds paths, in the one spelling in which two texts are compared:
+    composed letters (the Finder writes "é" as two characters, a shell as one), small letters,
+    and without the /System/Volumes/Data under which macOS shows the same folders once more."""
+    return unicodedata.normalize("NFC", text).replace("/System/Volumes/Data/", "/").lower()
+
+
+def add_ids(ids, seen, path):
+    """Add to `ids` the identity (device, inode) of a path and of every folder above it. A folder
+    that holds the path has its identity in that set, however the path spells it. `seen`: the
+    paths that this has looked at before."""
+    while path not in seen:
+        seen.add(path)
+        try:
+            st = os.stat(path)
+            ids.add((st.st_dev, st.st_ino))
+        except OSError:
+            pass  # gone, or not to be read: the folders above it still count
+        path = os.path.dirname(path)
+
+
+def ids_above(path):
+    """The identities of a folder and of every folder above it (see add_ids), by its real path."""
+    ids = set()
+    add_ids(ids, set(), os.path.realpath(path))
+    return ids
+
+
+_LSOF_ESCAPE = re.compile(rb"\\(x[0-9a-fA-F]{2}|.)")
+_LSOF_PLAIN = {b"\\": b"\\", b"t": b"\t", b"n": b"\n", b"r": b"\r", b"b": b"\b", b"f": b"\f"}
+
+
+def _lsof_byte(m):
+    """The byte that one escape of lsof stands for: \\\\, \\t, \\n, \\r, \\b, \\f or \\xNN."""
+    code = m.group(1)
+    return bytes([int(code[1:], 16)]) if len(code) == 3 else _LSOF_PLAIN.get(code, m.group(0))
+
+
 class InUse:
-    """One listing of every open file (lsof) and every command line (ps). `asked` is the path or
-    the UDID that a delete command was asked for: the process that asks names it, and so may
-    the shells that run that command. Only those words, "delete <asked>", are left out of the
-    command lines of this process and of the processes that started it. Any other mention
-    there counts, as it does in the report: a script that was given the folder as its own
-    argument uses it. Compared without regard to letter case (a disk that ignores case opens
-    one file under several spellings), so it errs on the side of "in use"."""
+    """One listing of every open file and every working folder (lsof) and of every command line
+    (ps). An item is in use when a process has it open, has a file open inside it, runs in it,
+    or names it or something inside it. That is told by identity (device and inode), not by the
+    spelling of a path: every open file, and every argument that is a path (as it stands or
+    after an "=", a relative one from the working folder of its process, a symlink by what it
+    leads to), counts for each folder above it. A command line that holds the path of the item
+    as text counts too, compared in one spelling (norm): that errs on the side of "in use".
+    `asked` is the path or the UDID that a delete command was asked for: the process that asks
+    names it, and so may the shells that run that command. Only those words, "delete <asked>",
+    are left out of the command lines of this process and of the processes that started it. Any
+    other mention there counts, as it does in the report: a script that was given the folder as
+    its own argument uses it."""
 
     def __init__(self, asked=None):
         try:
-            lsof = subprocess.run(["/usr/sbin/lsof", "-nP", "-w", "-Fpn"], capture_output=True, text=True,
-                                  errors="replace", timeout=120, env=UTF8_ENV)
+            lsof = subprocess.run(["/usr/sbin/lsof", "-nP", "-w", "-FpfDin"], capture_output=True, timeout=120, env=UTF8_ENV)
             ps = subprocess.run(["/bin/ps", "-Aww", "-o", "pid=,args="], capture_output=True, text=True,
                                 errors="replace", timeout=30, env=UTF8_ENV)
         except (subprocess.SubprocessError, OSError) as e:
             raise ScanFailed(f"process scan failed: {e}")
         # A listing that does not even show this process is incomplete.
-        if lsof.returncode != 0 or ps.returncode != 0 or f"\np{os.getpid()}\n" not in "\n" + lsof.stdout:
+        if lsof.returncode != 0 or ps.returncode != 0 or b"\np%d\n" % os.getpid() not in b"\n" + lsof.stdout:
             raise ScanFailed(f"process scan incomplete (lsof exit {lsof.returncode}, ps exit {ps.returncode})")
+        # own: the identity of each open file, as lsof says it. names: {device: [the folder that holds
+        # each of those files]}; under None: a path whose device or inode lsof does not say (a socket),
+        # and the paths that the command lines name. Only the paths on the disk of an item are
+        # looked at (uses): a disk that does not answer cannot hold up the check of another.
+        self.own, self.names, self.ids, cwd, pid, fd, dev, ino = set(), {}, {}, {}, "", b"", None, None
+        for raw in lsof.stdout.split(b"\n"):
+            kind, value = raw[:1], raw[1:]
+            if kind == b"p":
+                pid = value.decode()
+            elif kind == b"f":
+                fd, dev, ino = value, None, None
+            elif kind == b"D":
+                dev = int(value, 16)
+            elif kind == b"i" and value.isdigit():
+                ino = int(value)
+            elif kind == b"n" and value[:1] == b"/":
+                name = os.fsdecode(_LSOF_ESCAPE.sub(_lsof_byte, value))
+                if fd == b"cwd":
+                    cwd[pid] = name
+                if dev is None or ino is None:
+                    self.names.setdefault(None, []).append(name)
+                else:
+                    self.own.add((dev, ino))
+                    self.names.setdefault(dev, []).append(os.path.dirname(name))
         mine = own_line() if asked else set()
         # The request, as a shell shows it: after "delete", with quotes or a comma around it at most.
         request = re.compile(r"""delete[\s"',\\]+""" + re.escape(asked or "") + r"""(?=$|[\s"',\\\]])""", re.I)
-        lines = []
+        lines, named, tried = [], self.names.setdefault(None, []), set()
         for line in ps.stdout.splitlines():
             pid = (line.split(None, 1) or [""])[0]
-            lines.append(request.sub("delete", line) if pid.isdigit() and int(pid) in mine else line)
-        self.open_files, self.commands = lsof.stdout.lower(), "\n".join(lines).lower()
+            ours = pid.isdigit() and int(pid) in mine
+            lines.append(request.sub("delete", line) if ours else line)
+            args = (proc_args(int(pid)) if pid.isdigit() else None) or lines[-1].split()[1:]
+            for i, arg in enumerate(args):
+                if i == 0 or ours and arg == asked and args[i - 1] == "delete":
+                    continue  # the program itself (lsof lists its file), and the words of the request
+                for word in {arg, arg.partition("=")[2]}:
+                    path = os.path.join(cwd.get(pid, ""), word)
+                    if word and os.path.isabs(path) and path not in tried:
+                        tried.add(path)
+                        if os.path.lexists(path):
+                            named.append(os.path.realpath(path))
+        self.commands = norm("\n".join(lines))
 
     def uses(self, paths, udid=None):
-        for path in (p.lower() for p in paths):
-            if f"\nn{path}/" in self.open_files or f"\nn{path}\n" in self.open_files or path in self.commands:
+        for path in paths:
+            if norm(path) in self.commands:
+                return True
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue  # not there (an item's old path): only a command line can name it
+            if st.st_dev not in self.ids:
+                ids, seen = set(), set()
+                for name in self.names.get(st.st_dev, []) + self.names[None]:
+                    add_ids(ids, seen, name)
+                self.ids[st.st_dev] = ids
+            if (st.st_dev, st.st_ino) in self.own or (st.st_dev, st.st_ino) in self.ids[st.st_dev]:
                 return True
         return bool(udid) and udid.lower() in self.commands
 
 
-def quiet_since(path, seconds, max_depth=None, tick=None, inspect=None):
+def quiet_since(path, seconds, max_depth=None, tick=None, inspect=None, moved=False):
     """(why, last_change) for one item. why is None when nothing inside changed for `seconds`
-    and nothing inside is on another disk; else the first reason found. Never follows a
-    symlink. tick() runs every 200 folders (a time budget may raise there). inspect(folder,
-    name, lstat) may return a reason for one entry. last_change: the newest change seen.
-    Without max_depth every folder inside is read: only that proves an item idle. With
-    max_depth, folders below that depth are not read: a quick look for a report line, never
-    a reason to delete (what was not read may have changed)."""
+    and nothing inside is on another disk; else the first reason found. A change is the newer
+    of two dates (see changed). Never follows a symlink. tick() runs every 200 folders (a time
+    budget may raise there). inspect(folder, name, lstat) may return a reason for one entry.
+    last_change: the newest change seen. Without max_depth every folder inside is read: only
+    that proves an item idle. With max_depth, folders below that depth are not read: a quick
+    look for a report line, never a reason to delete (what was not read may have changed).
+    moved: the item is in a quarantine folder (auto-cleanup). The date of its own entry is
+    then the date of its move, and does not count; everything inside it counts as ever."""
     cutoff = time.time() - seconds
     top = os.lstat(path)
-    last = top.st_mtime
-    if top.st_mtime > cutoff:
+    last = top.st_mtime if moved else changed(top)
+    if last > cutoff:
         return "changed recently", last
     if not stat.S_ISDIR(top.st_mode):
         return None, last
@@ -1319,11 +1419,11 @@ def quiet_since(path, seconds, max_depth=None, tick=None, inspect=None):
                 st = os.lstat(os.path.join(root, name))
             except FileNotFoundError:
                 continue
-            last = max(last, st.st_mtime)
+            last = max(last, changed(st))
             why = inspect(root, name, st) if inspect is not None else None
             if why:
                 return why, last
-            if st.st_mtime > cutoff:
+            if changed(st) > cutoff:
                 return "changed recently", last
             if st.st_dev != top.st_dev:
                 return "holds another disk", last

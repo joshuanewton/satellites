@@ -19,9 +19,10 @@
 #   - After any heavy start, slots above HEAVY_MIN stay closed for HEAVY_GAP
 #     seconds. A new job needs about that long to show in the readings.
 #   - No slot opens, not even one up to HEAVY_MIN, while less than
-#     HEAVY_MIN_FREE_GB is free on the disk of your home folder: a build on a
-#     full disk fails halfway. The job waits, as it waits for memory, and holds
-#     no slot meanwhile. A free space that cannot be read counts as too little.
+#     HEAVY_MIN_FREE_GB (10) is free on the disk of your home folder: a build
+#     on a disk that is that full fails halfway. The job waits, and holds no
+#     slot meanwhile; its message names the free space and this setting. A
+#     free space that cannot be read counts as too little.
 #   The rule only decides starts. It never stops or slows a running command.
 #   Waiters are not served in strict order.
 #
@@ -43,9 +44,9 @@
 #   HEAVY_MAX          most slots at once (default: 2 below 32 GB, 3 below 64 GB, else 4)
 #   HEAVY_GAP          seconds between starts above HEAVY_MIN (default 600)
 #   HEAVY_MEM_DIVISOR  room while compressed memory <= RAM / this (default 4)
-#   HEAVY_MIN_FREE_GB  no heavy job starts while less than this many GB are free (default:
-#                      the STOP line of satellites health: HEALTH_STOP_FREE_GB, or 5% of
-#                      the disk, at most 15 GB); 0 switches it off
+#   HEAVY_MIN_FREE_GB  no heavy job starts while less than this many GB are free (default
+#                      10, whatever the size of the disk is and whatever the lines of
+#                      satellites health are); 0 switches it off
 #   HEAVY_WAIT_MAX     seconds to wait before giving up (default 21600 = 6 h)
 #   HEAVY_DIR          lock folder (default ~/.cache/satellites/heavy); absolute or ~/
 
@@ -75,23 +76,18 @@ for v in "$MIN" "$MAX" "$GAP" "$DIV" "$WAIT_MAX"; do
 done
 [ "$MAX" -ge 1 ] && [ "$DIV" -ge 1 ] || { echo "heavy-slot: HEAVY_MAX and HEAVY_MEM_DIVISOR must be 1 or more" >&2; exit 64; }
 [ "$MIN" -le "$MAX" ] || MIN=$MAX
-# The disk line: empty while it follows the disk size (health-check has the same rule).
-FREE_KEY=HEAVY_MIN_FREE_GB FREE_MIN=${HEAVY_MIN_FREE_GB:-}
-[ -n "$FREE_MIN" ] || FREE_KEY=HEALTH_STOP_FREE_GB FREE_MIN=${HEALTH_STOP_FREE_GB:-}
-[ -z "$FREE_MIN" ] || sat_isnum "$FREE_MIN" ||
-  { echo "heavy-slot: $FREE_KEY must be a whole number of GB, not '$FREE_MIN'" >&2; exit 64; }
+# The disk line, in GB: a low one, which a Mac with room to build does not reach.
+FREE_MIN=${HEAVY_MIN_FREE_GB:-10}
+sat_isnum "$FREE_MIN" || { echo "heavy-slot: HEAVY_MIN_FREE_GB must be a whole number of GB, not '$FREE_MIN'" >&2; exit 64; }
 
 DISK="not read"
 disk() { # -> 0 when enough of the disk is free for a heavy job to start. Sets DISK to the reading, in words.
-  local out total free line
+  local free
   if [ "$FREE_MIN" = 0 ]; then DISK="not checked"; return 0; fi
-  out=$(LC_ALL=C /bin/df -g "$HOME" 2>/dev/null | awk 'NR == 2 { print $2, $4 }')
-  total=${out% *} free=${out#* }
-  if ! sat_isnum "$total" || ! sat_isnum "$free"; then DISK="the free disk space could not be read"; return 1; fi
-  line=$FREE_MIN
-  if [ -z "$line" ]; then line=$((total * 5 / 100)); [ "$line" -le 15 ] || line=15; fi
-  DISK="$free GB free; heavy jobs start at $line GB or more"
-  [ "$free" -ge "$line" ]
+  free=$(LC_ALL=C /bin/df -g "$HOME" 2>/dev/null | awk 'NR == 2 { print $4 }')
+  if ! sat_isnum "$free"; then DISK="the free disk space could not be read"; return 1; fi
+  DISK="$free GB free; heavy jobs start at $FREE_MIN GB or more (HEAVY_MIN_FREE_GB)"
+  [ "$free" -ge "$FREE_MIN" ]
 }
 
 ROOM="not read"
@@ -183,7 +179,7 @@ status() { # read-only. A slot that was never used has no file: it is free, and 
   if room; then r=yes; else r=no; fi
   echo "room now: $r ($ROOM); seconds until the next start above slot $MIN: $(gap_left)"
   if [ "$FREE_MIN" = 0 ]; then
-    echo "disk now: not checked ($FREE_KEY=0)"
+    echo "disk now: not checked (HEAVY_MIN_FREE_GB=0)"
   else
     if disk; then r=yes; else r=no; fi
     echo "disk now: $r ($DISK)"
@@ -243,12 +239,12 @@ while :; do
   fi
   if [ "$said" -eq 0 ]; then
     if [ "$low" -eq 1 ]; then
-      echo "heavy-slot: waiting for free disk space ($DISK); waiting alone does not free it: satellites cleanup shows what you can delete" >&2
+      echo "heavy-slot: waiting for free disk space ($DISK). Waiting alone does not free it: satellites cleanup shows what you can delete. To start the job anyway, set HEAVY_MIN_FREE_GB lower (0 switches the line off) and run it again." >&2
     else
       room
       echo "heavy-slot: waiting for a heavy slot ($MIN always open, $MAX at most). Room: $ROOM" >&2
+      echo "heavy-slot: this is normal. Do not retry or bypass it. 'heavy-slot --status' shows the holders." >&2
     fi
-    echo "heavy-slot: this is normal. Do not retry or bypass it. 'heavy-slot --status' shows the holders." >&2
     said=1 last_said=$now
   elif [ $((now - last_said)) -ge 300 ]; then
     why=""

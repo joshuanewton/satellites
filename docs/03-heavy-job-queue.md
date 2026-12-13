@@ -32,10 +32,10 @@ The queue has a floor, a ceiling, and a look at the Mac in between:
   minutes, because a new job needs that long to show in the readings.
 - **Disk:** no heavy job starts while the disk is nearly full, not even within
   the floor, because a build on a full disk fails halfway. The line is
-  `HEAVY_MIN_FREE_GB`; by default it is the STOP line of
-  [`satellites health`](09-health-check-and-logging.md): 5% of the disk, at
-  most 15 GB. The job waits, as it waits for memory, and its message says
-  disk. It holds no slot while it waits, so the
+  `HEAVY_MIN_FREE_GB`: 10 GB by default, on a disk of any size, and apart
+  from the lines of [`satellites health`](09-health-check-and-logging.md);
+  `0` switches it off. The job waits, and its message names the free space,
+  the line and this setting. It holds no slot while it waits, so the
   [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up)
   can run meanwhile.
 - **Light jobs never queue.**
@@ -127,7 +127,8 @@ failing test to each finding, and someone else runs the test.
   later.
 - **Waiting does not free disk space.** A job that waits for disk starts only
   once someone deletes something: run `satellites cleanup`, or opt in to the
-  automatic cleanup. Do not set `HEAVY_MIN_FREE_GB=0` to hurry it.
+  automatic cleanup. Below 10 GB free, a build is likely to fail halfway:
+  set `HEAVY_MIN_FREE_GB` lower, or to `0`, only when your builds are small.
 - **heavy-slot needs python3**, because it takes its lock through Python's
   `fcntl` module. It checks this at start and exits 69 if it cannot lock. If
   it cannot make or write its lock folder, it says so and exits 73 at once.

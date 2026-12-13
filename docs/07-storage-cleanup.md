@@ -26,10 +26,10 @@ deleted by itself, unless you opt in to the
 [automatic cleanup](#keep-your-disk-from-filling-up).
 
 **A folder goes to your Trash, never straight to deletion.** The command for
-a folder is `satellites cleanup delete <path> --apply`. It runs all the
-checks again (see below), then renames the folder into `~/.Trash` on the same
-disk, under a new name (`<name> <date> <time>`), and prints that name and the
-command that puts the folder back. That command refuses while something is at
+a folder, or for a raw recording (a file), is `satellites cleanup delete
+<path> --apply`. It runs all the checks again (see below), then renames the
+item into `~/.Trash` on the same disk, under a new name (`<name> <date>
+<time>`), and prints that name and the command that puts the item back. That command refuses while something is at
 the old path again, because a build may have made it anew. If your home
 folder has no Trash yet, `--apply` makes `~/.Trash` first, for you only (mode
 700). If the Trash is not a folder of yours, or is on another disk than the
@@ -45,7 +45,7 @@ CoreSimulator knows. That cannot be undone, so it has the strictest checks
 | test-results | `test-change` run folders that test-change marked complete, in those build folders; idle 3 days. A run folder gets no line while its build folder has a `would-delete` line: it goes with that folder | run folders in any other build folder; `.xcresult` bundles in `CLEANUP_RESULT_ROOTS` |
 | simulators | simulators that `job-sim` created and recorded, by UDID, with the recorded name: shut down, idle 2 days, their job ended. The command is `satellites job-sim delete <UDID> --apply`, which checks all of that again; it never shuts a simulator down | simulators with the job-sim name prefix but no record; a booted leftover of a killed job (`satellites job-sim reap` lists it) |
 | test-clones | nothing | parallel-test clones in `XCTestDevices` (Xcode makes them) |
-| instruments | Instruments recordings that `xctrace` wrote (a `.trace` document, a raw `instruments*.ktrace` file) in the folders that you list in `CLEANUP_TRACE_ROOTS` (none by default); idle 7 days | raw `xctrace` recordings in the user temp folder (1-4 GB each), unless you list that folder |
+| instruments | Instruments recordings in the folders that you list in `CLEANUP_TRACE_ROOTS` (none by default): `.trace` documents, from `xctrace` or saved in the Instruments app, and raw `instruments*.ktrace` files; idle 7 days | raw recordings in the user temp folder (1-4 GB each), unless you list that folder; a file that only has the name of a raw recording |
 | worktrees | nothing | linked git worktrees of the repos in `CLEANUP_REPOS`, idle 14 days |
 
 The checks behind every `would-delete` line:
@@ -53,7 +53,9 @@ The checks behind every `would-delete` line:
 - **Only safe roots.** A root must be an absolute folder (a relative setting
   stops the run). It is never your home folder or a folder above it, never a
   broad folder (`Library`, `Documents`, `Desktop`, `Downloads`, `Developer`,
-  ...), and never a git checkout.
+  ...), and never a git checkout. The automatic cleanup also looks in no
+  folder inside the simulators' folders, and in no folder for recordings
+  inside a git checkout.
 - **Only direct children of the roots.** Real folders only: no symlinks,
   nothing on another disk than the root, and nothing that a symlink leads to
   outside the root.
@@ -63,17 +65,23 @@ The checks behind every `would-delete` line:
   Xcode keeps only the packages that it downloaded and its logs counts too:
   nothing at its top but `SourcePackages` (with Xcode's
   `workspace-state.json`, `checkouts` or `repositories`) and `Logs` (with
-  Xcode's `LogStoreManifest.plist`). A folder that has only the name of one
-  of Xcode's cache folders gets a `report` line.
-- **Only recordings that `xctrace` wrote.** In a folder that you list in
+  Xcode's `LogStoreManifest.plist`), and in those two only what Xcode writes
+  there. One file of yours next to them (a source file, your notes) keeps
+  the folder. A folder that has only the name of one of Xcode's cache
+  folders gets a `report` line.
+- **Only Instruments recordings.** In a folder that you list in
   `CLEANUP_TRACE_ROOTS`, a `.trace` document must hold the recording
-  template (`form.template`) or a run folder (`Trace1.run`) at its top, and a
-  raw recording must be a file named `instruments*.ktrace`. Such a folder is
-  never a build-folder root, or inside one. Nothing in the temp folders is
-  offered unless you list one.
+  template (`form.template`) or a run folder (`Trace1.run`) at its top. A
+  document that you saved in the Instruments app has them too, so list only
+  a folder whose recordings you can make again. A raw recording must be a
+  file named `instruments*.ktrace` that starts as a kernel trace file does;
+  a file with only that name gets a `report` line. Such a folder is never a
+  build-folder root, or inside one. Nothing in the temp folders is offered
+  unless you list one.
 - **Only what holds nothing of yours.** An item that holds a git repository
-  (`.git`) anywhere inside, or a symlink that resolves outside the item, gets
-  a `report` line instead. Swift package checkouts
+  (`.git`) anywhere inside, the folder of another repository (`.hg`, `.jj`,
+  `.svn`), or a symlink that resolves outside the item, gets a `report` line
+  instead. Swift package checkouts
   (`SourcePackages/checkouts`, which most apps have) are the exception: the
   item keeps its `would-delete` line while every checkout is as git made it.
   That means: no changed, new or ignored file; no commit that is on no remote
@@ -87,13 +95,21 @@ The checks behind every `would-delete` line:
   gets a `would-delete` line. Its command takes the rest with it.
 - **Never an Xcode archive.** Not a folder named `*.xcarchive` or `Archives`,
   and not a folder that holds an `.xcarchive` anywhere inside.
-- **Idle means nothing inside changed**, not only the folder's own date.
-- **In use means kept.** A folder with an open file (`lsof`) is kept, and so
-  is one that a command line names (`ps`), itself or something inside it.
-  That holds for the delete command's own parents too: a script that was
-  given the folder as an argument uses it, in the report and in the delete
-  alike. Only the words of the delete command itself, `delete <path>`, do not
-  count. If `lsof` or `ps` fails, the run stops and suggests nothing more.
+- **Idle means that nothing inside changed.** Every file and folder inside
+  is read, not only the folder's own date. A change is the newer of two
+  dates: when the content was written, and when the entry itself changed.
+  A move, a copy and an unpacked archive renew the second one, so an old
+  folder that arrived today is new. Reading is no change: a folder that a
+  tool only reads counts as idle, unless the tool has it open or names it.
+- **In use means kept.** An item is kept when a process has a file open in
+  it (`lsof`), runs in it, or names it or something inside it on its command
+  line (`ps`). This is told by the file itself, not by the spelling of its
+  path: a relative path, a symlink, another letter case or
+  `/System/Volumes/Data` in front changes nothing. That holds for the delete
+  command's own parents too: a script that was given the folder as an
+  argument uses it, in the report and in the delete alike. Only the words of
+  the delete command itself, `delete <path>`, do not count. If `lsof` or
+  `ps` fails, the run stops and suggests nothing more.
 - **Simulators** are deleted only through `satellites job-sim delete <UDID>
   --apply`. It takes one whole UDID with a job-sim record of the same name,
   whose job no longer runs, and it repeats the report's own checks: Shutdown
@@ -125,7 +141,8 @@ Satellites proposes; the agent (or the person) chooses, item by item.
    a recording,
    and `<satellites> job-sim delete <UDID> --apply` for a simulator, where
    `<satellites>` is the full path of the `satellites` command. If it refuses
-   (exit 1), keep the item and report the reason. "In use" can mean the
+   (exit 1), or cannot run one of its checks (exit 20), keep the item and
+   report the reason. "In use" can mean the
    process that runs the command: one that was given the folder as an
    argument of its own counts as a user of it.
 5. Never delete by other means: no `rm`, no `simctl delete`, no Finder. An
@@ -182,53 +199,84 @@ or empty the Trash in a screen-sharing session.
 
 The report needs a person to read it. On a Mac that builds all day with
 nobody at the screen, the **automatic cleanup**
-([`auto-cleanup`](../scripts/auto-cleanup)) deletes old build folders, old
+([`auto-cleanup`](../scripts/auto-cleanup)) clears old build folders, old
 recordings and leftover job simulators by itself, in a round every 15
 minutes. It is off until you opt in, and it starts in watch mode, in which
 it deletes nothing:
 
 ```sh
 satellites setup --auto-cleanup          # opt in: watch mode, it only logs
-satellites setup --apply-auto-cleanup    # later: act mode, it deletes
+satellites setup --apply-auto-cleanup    # later: act mode
 satellites setup --watch-auto-cleanup    # back to watch mode
+satellites auto-cleanup --list           # what act mode took, and still keeps
+satellites auto-cleanup --restore <name> # put one of those items back
 ```
 
-- **It deletes only what the report offers,** and only three kinds of items:
-  build folders in the folders that you opted into, Instruments recordings
-  in the folders that you list in `CLEANUP_TRACE_ROOTS`, and simulators that
-  `job-sim` created and left behind. The checks above decide, and they run
-  again right before each delete. Test results, test clones and worktrees
-  are never deleted automatically.
-- **Watch mode shows you first.** Each round writes one line to
-  `~/Library/Logs/satellites/auto-cleanup.log` for each item that it would
-  delete, with its size, and a last line with the space that this would
-  free. Read that log for a few days. Setup switches to act mode only after
-  a round in watch mode has finished.
-- **Act mode deletes for good.** A build folder does not go to the Trash,
-  which would free no space. It is renamed into a quarantine folder in its
-  own root (`.satellites-quarantine`) and checked once more there: nothing
-  uses it, and nothing in it changed meanwhile. Then it is removed;
-  otherwise it is put back. If a round dies halfway, the next round finishes
-  the delete. A recording goes the same way. A simulator is deleted with
-  `satellites job-sim delete`.
-- **Low disk space shortens the wait.** While less than the free-space
-  target is free (`CLEANUP_AUTO_FREE_TARGET_GB`; by default the LOW-DISK
-  line of [`satellites health`](09-health-check-and-logging.md)), a round
-  also deletes items that were idle for a shorter time than usual: the
-  longest idle first, and only as many as the gap to the target needs. It
-  never deletes an item that was used in the last 6 hours
-  (`CLEANUP_AUTO_FLOOR_HOURS`; 1 hour or more).
-- **It stays out of the way of work.** A round does nothing while a build or
-  a test runs or holds a slot: it asks the
-  [active-work gate](#check-nothing-is-running-before-you-clean-up) and
-  looks at the build slots and the heavy slots, again before each delete. A
+- **It takes three kinds of items, and nothing else:** build folders in the
+  folders that you opted into, Instruments recordings in the folders that
+  you list in `CLEANUP_TRACE_ROOTS`, and simulators that `job-sim` created
+  and left behind. The report's checks above decide, and they run again
+  right before each item. Two things differ from the report. The automatic
+  cleanup needs no Trash, so it also takes an item that `satellites cleanup`
+  keeps because your Trash cannot take it (it is on another disk than the
+  item). And below the free-space target it takes a build folder sooner
+  (see below). Test results, test
+  clones and worktrees are never deleted automatically; a result bundle
+  inside a build folder goes with that folder.
+- **Watch mode shows you first.** Each round writes to
+  `~/Library/Logs/satellites/auto-cleanup.log`: where it looks, each folder
+  of your settings that it does not look at (with the reason), one line for
+  each item that it would delete (with its size), and a last line with the
+  space that this would free. Read that log for a few days. The first round
+  comes 15 minutes after setup; `satellites auto-cleanup` runs one at once.
+- **Act mode acts only where watch mode has looked.** Setup switches to act
+  mode only after a round in watch mode has looked at every folder, to its
+  end, with the cleanup settings as they are now. Each round in act mode
+  asks the same for each folder. So after you change a cleanup setting or
+  add a folder, act mode deletes nothing there, and its last line says so,
+  until you run one round in watch mode and read its lines: `satellites
+  auto-cleanup`.
+- **A wrong delete can be put back for 24 hours.** Act mode does not use the
+  Trash, which would free no space. It renames a build folder or a recording
+  into a quarantine folder in its own root (`.satellites-quarantine`), and
+  keeps it there for the grace time (`CLEANUP_AUTO_GRACE_HOURS`, 24; 1 or
+  more). `satellites auto-cleanup --list` shows what waits there, and
+  `satellites auto-cleanup --restore <name>` puts one item back at its old
+  path. After the grace time, a round removes the item for good, but only
+  when every check passes again: it is the item that was moved, nothing
+  uses it, nothing in it has changed since, and its folder is still opted
+  in. Otherwise the item stays, and the log says why. A simulator has no
+  quarantine: `satellites job-sim delete` deletes it at once, for good.
+- **Low disk space shortens the wait for build folders.** While less than
+  the free-space target is free (`CLEANUP_AUTO_FREE_TARGET_GB`; by default
+  the LOW-DISK line of [`satellites health`](09-health-check-and-logging.md)),
+  a round also takes build folders that were idle for a shorter time than
+  usual: the longest idle first, and only as many as the gap to the target
+  needs. What waits in quarantine counts toward that gap. A build folder
+  that changed in the last 6 hours is never taken
+  (`CLEANUP_AUTO_FLOOR_HOURS`; 1 hour or more). Recordings and simulators
+  never go sooner. Below the STOP line of `satellites health`, the oldest
+  items in quarantine are removed before their grace time is over, until
+  the disk is above that line again.
+- **It stays out of the way of the work that it can see.** A round does
+  nothing while a build or a test runs or holds a slot. It asks the
+  [active-work gate](#check-nothing-is-running-before-you-clean-up), which
+  knows `xcodebuild`, the test runners, Xcode's own build service,
+  `swift-build` and the compilers by name, and it looks at the build slots
+  and the heavy slots, again before each item. A
   [heavy job that waits for disk space](03-heavy-job-queue.md#how-it-works)
-  holds no slot, so a round can run then. It ends after about 15 minutes. A
-  round first tries every check; if one cannot run, it deletes nothing, and
-  its log says why.
-- **You can see it, and stop it.** `satellites status` shows its mode and
-  its last run. `touch ~/.config/satellites/auto-cleanup-off` stops every
-  delete at once, and `satellites undo --apply` removes it.
+  holds no slot, so a round can run then. A round ends after about 15
+  minutes. It first tries every check; if one cannot run, then or later, it
+  deletes nothing more, and its log says why.
+- **You can see it, and stop it.** `satellites status` shows its mode, its
+  last run and how many items wait in quarantine. Three things stop it.
+  `satellites setup --watch-auto-cleanup` switches it back to watch mode. A
+  file named `auto-cleanup-off` next to the config file (`touch
+  ~/.config/satellites/auto-cleanup-off`; `satellites auto-cleanup --check`
+  prints its path) stops it from the next item on. `satellites undo --apply`
+  removes it (`satellites undo` alone only shows what it would remove). In
+  each case, what waits in quarantine stays there until you put it back or
+  remove it.
 
 `satellites auto-cleanup --help` has every rule, and the
 [known limits](15-known-limits.md#limits-of-the-tools) say what its checks
@@ -239,9 +287,11 @@ cannot see.
 `satellites active-work-gate` answers one question: is developer work running
 right now? It exits 0 (CLEAR), 10 (BUSY) or 20 (UNCERTAIN); treat every code
 other than 0 as BUSY. It checks exact process names of your user
-(`xcodebuild`, `xctest`, `XCTestAgent`), counts booted simulators, and checks
-that each protected simulator still exists. Run it before you delete things
-by hand, or from your own scripts.
+(`xcodebuild`, `xctest`, `XCTestAgent`, Xcode's build service
+`SWBBuildService`, `swift-build`, `swift-frontend` and `clang`; a build by
+another tool is not seen), counts booted simulators, and checks that each
+protected simulator still exists. Run it before you delete things by hand,
+or from your own scripts.
 
 ### Remove old worktrees without losing work
 
@@ -306,7 +356,7 @@ These examples come from one setup
 5. To watch for low free space, use
    [`satellites health`](09-health-check-and-logging.md), and run the report
    more often when it says LOW-DISK.
-6. To let Satellites delete old build folders, recordings and leftover job
+6. To let Satellites clear old build folders, recordings and leftover job
    simulators by itself, opt in: `satellites setup --auto-cleanup`
    ([Keep your disk from filling up](#keep-your-disk-from-filling-up)).
 
@@ -325,6 +375,11 @@ These examples come from one setup
   gives it no quiet moment.
 - **Keep the build folders out of Documents, Desktop, Downloads and cloud
   folders.** macOS keeps background jobs out of those, so the automatic
-  cleanup could not read them.
+  cleanup could not read them: its log then names the folder in a "not
+  looked at" line.
+- **List only a folder of recordings that you can make again.** Every
+  Instruments recording in a folder of `CLEANUP_TRACE_ROOTS` is offered
+  once nothing in it has changed for 7 days, also one that you saved by
+  hand. Keep the recordings that you want to keep in another folder.
 - **Check the effect with free space**, not with the sizes of what you
   deleted.

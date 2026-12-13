@@ -55,9 +55,8 @@
 # HEAVY_GAP=600
 
 # No heavy job starts while less than this many GB are free on the disk: it
-# waits, as it waits for memory, because a build on a full disk fails
-# halfway. Default: the STOP line of `satellites health` (5% of the disk, at
-# most 15 GB). 0 switches it off.
+# waits, and says so, because a build on a disk that is that full fails
+# halfway. Default 10. 0 switches it off.
 # HEAVY_MIN_FREE_GB=
 
 # Shared build folders, one per checkout (test-change makes them). Default
@@ -75,13 +74,15 @@
 # CLEANUP_RESULT_ROOTS=
 # CLEANUP_REPOS=
 
-# Folders where you keep Instruments recordings: the folder that you record
-# into with `xcrun xctrace record --output <folder>/<name>.trace`.
-# Comma-separated; none by default. In these folders only, `satellites
-# cleanup` gives a would-delete line to each recording that xctrace wrote (a
-# .trace document, a raw instruments*.ktrace file) and that nobody used for
-# so many days (default 7), and the automatic cleanup (below) deletes it.
-# Nothing in the temp folders is deleted unless you list one here.
+# Folders of Instruments recordings that may go when they are old: the
+# folder that you record into with `xcrun xctrace record --output
+# <folder>/<name>.trace`. Comma-separated; none by default. In these folders
+# only, `satellites cleanup` gives a would-delete line to each recording (a
+# .trace document, also one that you saved in the Instruments app; a raw
+# instruments*.ktrace file) in which nothing changed for so many days
+# (default 7), and the automatic cleanup (below) takes it. List no folder of
+# recordings that you want to keep. Nothing in the temp folders is deleted
+# unless you list one here.
 # CLEANUP_TRACE_ROOTS=
 # CLEANUP_TRACE_IDLE_DAYS=
 
@@ -95,16 +96,22 @@
 # The automatic cleanup. It is off until you opt in (satellites setup
 # --auto-cleanup), and it starts in watch mode: it logs what it would delete,
 # and deletes nothing, until you switch it to act mode (satellites setup
-# --apply-auto-cleanup). Then it deletes the build folders, the leftover job
-# simulators and the recordings that `satellites cleanup` shows with a
-# would-delete line.
+# --apply-auto-cleanup). Then it takes the build folders, the recordings and
+# the leftover job simulators that pass the checks of `satellites cleanup`.
+# After a change of one of the cleanup settings in this file, act mode
+# deletes nothing until a round in watch mode has run: satellites auto-cleanup
 #
+# Its grace time, in hours. Act mode moves a build folder or a recording
+# into a quarantine folder, and removes it for good only after so many
+# hours; until then `satellites auto-cleanup --restore` puts it back. (A
+# simulator is deleted at once.) Default 24; 1 or more.
+# CLEANUP_AUTO_GRACE_HOURS=
 # Its free-space target, in GB. While less than this is free on the disk, it
-# deletes sooner: the longest idle items first, and only as many as the gap
-# to the target needs. Default: the LOW-DISK line of `satellites health` (15%
-# of the disk, at most 50 GB). 0 switches the target off.
+# takes build folders sooner: the longest idle first, and only as many as
+# the gap to the target needs. Default: the LOW-DISK line of `satellites
+# health` (15% of the disk, at most 50 GB). 0 switches the target off.
 # CLEANUP_AUTO_FREE_TARGET_GB=
-# Its floor, in hours: it never deletes an item that was used in the last so
+# Its floor, in hours: it never takes an item that changed in the last so
 # many hours, also when the disk is nearly full. Default 6; 1 or more.
 # CLEANUP_AUTO_FLOOR_HOURS=
 

@@ -26,8 +26,9 @@ Set it up:
 Look at the Mac:
   health            a verdict before heavy work: OK, WAIT, STOP, UNKNOWN or LOW-DISK
   cleanup           a report of what you could delete to free disk space; it deletes nothing
-  cleanup delete    move one folder that the report lists to the Trash; a dry run unless you add --apply
-  auto-cleanup      one round of the automatic cleanup; it only says what it would delete unless you add --apply
+  cleanup delete    move one folder or recording that the report lists to the Trash; a dry run unless you add --apply
+  auto-cleanup      one round of the automatic cleanup; it only says what it would delete unless you add --apply.
+                    --list shows what it keeps in quarantine, and --restore puts one item back
   load-logger       write down what runs while the Mac is busy
   active-work-gate  say whether a build or a test run is active right now
 

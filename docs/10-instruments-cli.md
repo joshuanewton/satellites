@@ -31,11 +31,14 @@ Newer versions can differ:
 Raw recordings stay in the user temp folder after a run, at 1-4 GB each.
 `satellites cleanup` reports the `instruments*.ktrace` files there once they
 have been idle for an hour, and deletes none of them unless you list that
-folder. Keep your `.trace` files in one folder of their own (`~/Traces`
-below) and list it in `CLEANUP_TRACE_ROOTS`: then the cleanup report offers
-each recording there once it has been idle for 7 days, and the
-[automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up)
-deletes it.
+folder. Record into one folder of its own (`~/Traces` below). To have old
+recordings cleared, list that folder in `CLEANUP_TRACE_ROOTS`: the cleanup
+report then offers each recording there once nothing in it has changed for
+7 days, and the
+[automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up),
+in act mode, moves it into a quarantine folder and removes it for good a
+day later. A recording that you saved in the Instruments app counts too, so
+keep the recordings that you want to keep in another folder.
 
 ## How to set it up
 

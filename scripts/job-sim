@@ -26,14 +26,17 @@ Rules:
   - delete takes one whole UDID only (never "all"), refuses a protected UDID in
     any letter case, a simulator without a record, a simulator whose name is
     not the recorded one, and a simulator whose job still runs (its job-sim,
-    or a registered process group of its job) or cannot be checked (the
-    process list or the group records cannot be read). It runs the checks of
+    or a registered process group of its job). When that cannot be checked
+    (the process list or the group records cannot be read), or another check
+    cannot run, it deletes nothing and exits 20. It runs the checks of
     the cleanup report again (satellites cleanup, simulators): it refuses a
     simulator that is not Shutdown (it never shuts one down), one in which
     something changed during the last CLEANUP_SIM_IDLE_DAYS (2; it reads the
-    whole folder, at any depth), and one that is in use (a process has a file
-    open in its folder, or names its UDID; that holds for the processes that
-    started the command too, apart from their words "delete <UDID>"). Those
+    whole folder, at any depth, and counts the newer of each file's content
+    date and entry date), and one that is in use (a process has a file
+    open in its folder, runs in it, or names it or its UDID; that holds for
+    the processes that started the command too, apart from their words
+    "delete <UDID>"). Those
     checks take time, so right before the delete it looks again: the record,
     the job, the name and the state must be as they were, or it refuses. That
     look asks simctl, which takes time too, so after it the idle check and
@@ -73,7 +76,9 @@ Exit codes: run: the command's own (124 at the time limit, 128 + N after
 signal N, 127 when it cannot start); 70 when the simulator was kept or could
 not be deleted, after a command that passed or before a command that never
 started (the simulator was protected by then); 64 bad options or settings;
-1 other errors (delete: refused or failed).
+1 other errors (delete: refused or failed); 20 delete: a check could not run
+(simctl cannot list the simulators, lsof or ps fails, or the processes of the
+job cannot be read), so nothing is known and nothing was deleted.
 
 Settings (environment, or ~/.config/satellites/config):
   JOB_SIM_PREFIX        name prefix (default "job-sim-"; 3-30 characters)
@@ -307,11 +312,8 @@ def report_checks(udid, state):
         why = f"cannot read: {e.strerror}"
     if why:
         return f"{why} (it must be idle {days:g} days: CLEANUP_SIM_IDLE_DAYS)"
-    try:
-        if satlib.InUse(asked=udid).uses([path], udid):
-            return "in use (a process has a file open in its folder, or names its UDID)"
-    except satlib.ScanFailed as e:
-        return f"the in-use check failed ({e})"
+    if satlib.InUse(asked=udid).uses([path], udid):  # a listing that fails ends the command (ScanFailed: exit 20)
+        return "in use (a process has a file open in its folder, or names its UDID)"
     return None
 
 
@@ -327,9 +329,10 @@ def look(udid, owner_ok):
         if satlib.owner_alive(rec):
             return f"its job still runs (job-sim pid {rec.get('owner_pid')})", rec, None
         left = live_groups(rec.get("job", ""))
-        if left is None or left:
-            return ("processes of its job may still run (process groups: "
-                    f"{', '.join(map(str, left)) if left else 'the process list or the group records cannot be read'}). "
+        if left is None:
+            raise satlib.ScanFailed("the process list or the group records cannot be read")
+        if left:
+            return (f"processes of its job may still run (process groups: {', '.join(map(str, left))}). "
                     f"Stop them first; this lists them: {SAT} job-sim reap"), rec, None
     known = devices().get(udid.upper())
     if known is not None and (known[0] != rec["name"] or not known[0].startswith(PREFIX)):
@@ -590,7 +593,11 @@ def main(argv):
     if cmd == "delete":
         if not rest or len(rest) > 2 or not set(rest[1:]) <= {"--dry-run", "--apply"}:
             return usage("delete takes one UDID, and then --dry-run or --apply")
-        return delete(rest[0], apply="--apply" in rest)
+        try:
+            return delete(rest[0], apply="--apply" in rest)
+        except (SimctlFailed, satlib.ScanFailed) as e:  # no refusal of this simulator: nothing could be told
+            say(f"a check could not run ({str(e).replace('job-sim: ', '', 1)}); nothing was deleted")
+            return 20
     if cmd == "reap":
         if rest == ["--apply"]:
             say("reap only reports; it never stops or deletes. Delete one leftover by hand: "
