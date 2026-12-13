@@ -283,14 +283,15 @@ except Exception:
 
 # Why the automatic cleanup deletes no build folder in a shared build folder, on stdout; nothing
 # for a folder in which it does (satlib.root_trouble). With "unmarked": without the look for the
-# file .satellites-root (asked before that file is written). With "plain": for a folder of Xcode,
-# only that it is a real folder of yours (satlib.side_way). Returns 1 when it cannot look.
+# file .satellites-root (asked before that file is written). With "plain": for a folder at a fixed
+# place (Xcode's DerivedData, the folders of the simulators), only that it is a real folder of yours
+# at which no other disk is mounted (satlib.side_way). Returns 1 when it cannot look.
 sat_root_trouble() { # folder [unmarked | plain]
   python3 -c 'import sys
 sys.path.insert(0, sys.argv[1])
 import satlib
 a = sys.argv[2:]
-print((satlib.side_way(a[0]) if a[1:] == ["plain"] else satlib.root_trouble(a[0], not a[1:])) or "", end="")' "$SAT_LIB" "$@"
+print((satlib.side_way(a[0], True) if a[1:] == ["plain"] else satlib.root_trouble(a[0], not a[1:])) or "", end="")' "$SAT_LIB" "$@"
 }
 
 # The shared build folder as the LaunchAgent of the automatic cleanup reads it: from its config

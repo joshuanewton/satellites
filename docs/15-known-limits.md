@@ -126,7 +126,8 @@ cleaned automatically, and `satellites build-folder` says so.
   clone in the seconds between a round's last look at it and its delete.
 - **In use is read from `lsof` and `ps`, as your user.** A file that a
   process of another user has open is not seen; its command line is, but a
-  relative path in it is not resolved.
+  relative path in it is not resolved. A path that a command line builds
+  in another way (with a variable, or with `\` before a space) is not seen.
 - **A process that only names a folder must name it as the kernel or the
   setting does.** One that names it another way (through
   `/System/Volumes/Data`, in the other Unicode form), and has no file open
@@ -145,7 +146,8 @@ cleaned automatically, and `satellites build-folder` says so.
   or of an Xcode that writes other names, is kept, and the report says why.
 - **The disk line of the heavy-job queue reads one disk:** the one that
   holds your home folder. A build that writes to another disk does not wait
-  for that disk.
+  for that disk. It reads the free space as `df` shows it, without the
+  space that macOS could still clear by itself.
 - **Deletes can free less than their sizes say.** APFS clones share blocks,
   and a local snapshot of Time Machine keeps deleted files for up to a day.
   On a nearly full disk the automatic cleanup then deletes every build
@@ -199,7 +201,8 @@ changed by hand.
   stays behind when a round dies, or when a file in it cannot be removed (a
   locked file): the next round tries again while the folder still holds its
   `.satellites-build` file, and the log names it in a line that starts with
-  `failed`. A folder with such a name that is locked, in use or holds an
+  `failed`. One also stays when the shared build folder is moved away in
+  that instant. A folder with such a name that is locked, in use or holds an
   Xcode archive by then, or that has no such file, is not removed: the log
   names it in a `kept` line, and you delete it by hand, after a look. If
   you switch the automatic cleanup off, or take `--xcode-caches` back,
@@ -214,7 +217,9 @@ changed by hand.
   device number after a restart or an update, the folders that were marked
   before are no longer cleaned automatically: `satellites build-folder`
   says so for each (its line names another cause: a folder that held
-  something before), and `satellites cleanup` offers them.
+  something before), and `satellites cleanup` offers them. Delete such a
+  folder, with its hidden file: `satellites build-folder` then makes a new
+  one, with a new file.
 - **A simulator that you protect while a round deletes test clones.** The
   round reads `PROTECTED_SIMS` again right before each delete, after
   simctl's last list. A line that you add in the instant after that read
@@ -240,6 +245,7 @@ changed by hand.
 - **A LaunchAgent file that was changed by hand.** `setup --no-auto-cleanup`
   and `undo --apply` stop its job and keep the file, so macOS loads it
   again at the next login: remove the file, then run the command again.
+  The same holds for a symlink in its place, also one to nothing.
 - **Two first builds in one new build folder at the same moment**, or one
   that is killed in the instant it marks the folder, can leave it without a
   valid `.satellites-build` file: `satellites build-folder` then says that
@@ -257,9 +263,12 @@ changed by hand.
 - **A test clone that is used, but not booted, while simctl lists the
   testing set for the last time** is deleted all the same.
 - **Records of job-sim that cannot be listed** (`~/.cache/satellites/sims`
-  without read permission, or as a symlink) look like no records: a round
-  then deletes no leftover simulator, and says nothing. `job-sim run`
-  makes no simulator while that folder is a symlink.
+  without read permission, or with a symlink in its place or in the place
+  of a folder above it, up to your home folder) look like no records: a
+  round then deletes no leftover simulator, and says nothing. `job-sim run`
+  makes no simulator then. A `SATELLITES_STATE_DIR` outside your home
+  folder must be a path without any symlink (so not one in `/tmp`).
+  `simslim-guard` still reads a record through such a symlink.
 - **A record of job-sim that is not text** fails that part of a round, and
   stops `satellites cleanup` and `job-sim list` with an error: remove it.
 - **The preview has no line for a folder that it will never delete**, such
@@ -276,10 +285,22 @@ changed by hand.
   results go only with their whole build folder, so they pile up in a
   checkout that builds every day: `satellites cleanup` lists the idle ones.
 - **A round without an option for Xcode's caches reads the LaunchAgent's
-  files.** While the cleanup is installed, `satellites auto-cleanup`, with
-  or without `--apply`, uses the config file and the state folder that the
-  LaunchAgent's file names, also when `SATELLITES_CONFIG` in your shell
-  names another one.
+  files.** While the cleanup is installed, `satellites auto-cleanup` uses
+  the config file and the state folder that the LaunchAgent's file names.
+  When your shell names other ones, its first line says so, and `--apply`
+  deletes nothing.
+- **`PROTECTED_SIMS` of your shell protects only in rounds that you start
+  there.** The LaunchAgent reads its config file alone: save a protection
+  with `satellites setup --protect <UDID>`.
+- **A LaunchAgent that was not loaded again after its config path
+  changed.** The preview reads the paths in the LaunchAgent's file; the
+  job that launchd still has loaded reads the old ones until `satellites
+  setup` loads the file.
+- **Two config files in one folder share one record of setup.** The
+  opt-in to the automatic cleanup holds for the file that it was given
+  with. A setup with a config file in another folder has no record of the
+  cleanup: it leaves it alone, and its `--auto-cleanup` and
+  `--no-auto-cleanup` fail with a line that says so.
 - **A shared build folder that is not there yet**, or that is a file or a
   symlink to nothing, gets no line from setup and status that nothing will
   be cleaned in it: `satellites build-folder` says so once it is there.
@@ -292,17 +313,41 @@ changed by hand.
   a folder that was handed out less than 72 hours ago is put in order by
   that date, not by its newest file: one idle 7 hours can go before one
   idle 30 hours.
-- **A build folder with a subfolder that cannot be read** is kept, with a
-  `kept` line, and the round still ends with exit 0.
+- **A folder of yours that a round cannot open or read** (one without read
+  permission, in the shared build folder or inside a build folder) fails
+  that round every hour, with a `failed` line in its log, until you change
+  its mode or remove it. So does a build folder with folders more than
+  about 250 deep, under launchd's limit of open files.
 - **On a full disk the empty folder can be missing** where a round deleted
-  a build folder, without a word. A build that kept the path then makes a
-  folder that is not cleaned: `satellites build-folder` says so.
-- **A disk that is mounted at Xcode's DerivedData**, or at the shared build
-  folder, is cleaned like that folder: the look for another disk starts in
-  the folders below it.
-- **A `DERIVED_DATA_ROOT` in Xcode's DerivedData that is named through
-  `/System/Volumes/Data`** is not known as a folder there, and is taken as
-  a shared build folder: name a folder outside Xcode's DerivedData.
+  a build folder, or be there without its `.satellites-build` file, without
+  a word. A build that kept the path then builds in a folder that is not
+  cleaned: `satellites build-folder` says so.
+- **A disk that is mounted at the shared build folder** is cleaned like
+  that folder: the look for another disk starts in the folders below it.
+  At Xcode's DerivedData, or at a folder of the simulators, such a disk
+  stops the cleanup there, and the round says so.
+- **A build folder deeper in Xcode's DerivedData** (a `DERIVED_DATA_ROOT`
+  inside it) goes only with the whole folder that holds it, once nothing in
+  that folder changed for 72 hours, and only with the second opt-in.
+- **Idle time is clock time.** After the Mac was off or asleep for 72
+  hours, the first round deletes every build folder of Satellites. On a
+  disk that stays below the LOW-DISK line, each one that was idle 6 hours
+  goes, every hour.
+- **The log repeats itself.** A folder that a round keeps for a lasting
+  reason (an Xcode archive in it) gets its `kept` line in the log every
+  hour; a build folder that is locked gets no line at all.
+- **A shared build folder on a removable or a network disk** has had no
+  test: macOS may ask for permission there, or keep the LaunchAgent out.
+- **Sizes count a file with two names twice.** The size in a `deleted`
+  line adds up every name of a hard-linked file.
+- **A simulator whose data simctl keeps in another place than its folder**
+  is judged by its folder in the folder of the simulators alone.
+- **A folder of the simulators that is swapped during a round.** A round
+  checks that folder first; simctl deletes by UDID a moment later, wherever
+  the folder is by then.
+- **A build that writes into the empty folder in the instant before it
+  gets its `.satellites-build` file** makes a folder that holds something
+  older than its file. It is still a folder that Satellites made.
 - **A symlink deeper in a simulator's folder that leads out of it** is not
   followed, and what it leads to is not looked at. Only a `data` folder
   that is such a symlink keeps the simulator.
@@ -311,9 +356,10 @@ changed by hand.
 - **A simulator of Xcode's testing set cannot be protected with `setup
   --protect`**, which looks in the default set. Listed by hand in
   `PROTECTED_SIMS`, it is kept, but the active-work gate stays UNCERTAIN.
-- **A shared build folder behind a symlink, which setup makes.** Setup's
-  line says that `satellites cleanup` may suggest deletes in it, but setup
-  writes no `.satellites-root` file there, so nothing in it is cleaned.
+- **A shared build folder behind a symlink, or inside Xcode's DerivedData,
+  which setup makes.** Setup's line says that `satellites cleanup` may
+  suggest deletes in it, but setup writes no `.satellites-root` file there,
+  so nothing in it is cleaned.
 - **A setup that adopts the shared build folder has no note for the other
   folders** in which nothing is cleaned (the simulators or Xcode's folders
   behind a symlink): `satellites status` has those lines.

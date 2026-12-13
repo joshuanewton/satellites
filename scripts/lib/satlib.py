@@ -907,9 +907,22 @@ def end_started(child, grace):
 # simslim-guard or deleted by job-sim.
 
 def _sims():
-    """The folder of the records, open: a real folder, never a symlink. A record is read, and removed, in this
-    open folder: never through a symlink to another place (a backup). Raises OSError."""
-    return os.open(SIMS_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    """The folder of the records, open. The way to it is opened folder by folder, from the home folder (from "/" for a
+    state folder outside it), and no symlink on it is followed: where one stands in the place of that folder, or of a
+    folder above it (the state folder, moved to a backup), no record is listed, read or removed, and none is written
+    (write_sim_record asks here first). A record is listed, read and removed in this open folder, never by its path.
+    Raises OSError, with the path of the folder that could not be opened."""
+    at = HOME if (SIMS_DIR + os.sep).startswith(HOME + os.sep) else os.sep
+    fd = os.open(at, os.O_RDONLY | os.O_DIRECTORY)
+    for part in filter(None, SIMS_DIR[len(at):].split(os.sep)):
+        at = os.path.join(at, part)
+        try:
+            fd, above = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd), fd
+        except OSError as e:
+            os.close(fd)
+            raise OSError(e.errno, "a symlink stands in the place of this folder, and no record is kept through one" if os.path.islink(at) else e.strerror, at)
+        os.close(above)
+    return fd
 
 
 def write_sim_record(udid, name, job="", owner=None):
@@ -944,7 +957,11 @@ def read_sim_record(udid):
 
 def sim_records():
     try:
-        names = os.listdir(SIMS_DIR)
+        folder = _sims()
+        try:
+            names = os.listdir(folder)
+        finally:
+            os.close(folder)
     except OSError:
         return {}
     return {n: r for n in names if UUID_RE.match(n) for r in [read_sim_record(n)] if r}
@@ -1247,33 +1264,52 @@ def write_build_mark(fd, who, note="It was empty when Satellites handed it to xc
         os.close(mark)
 
 
-def side_way(path):
+def side_way(path, fixed=False):
     """Why a folder is not one that Satellites deletes in, or None: it must be a real folder of
     this user, and no symlink may lead to it (the way to the home folder itself is yours).
-    Raises OSError when it cannot be read."""
+    fixed: a folder at a fixed place (Xcode's DerivedData, the folders of the simulators) must
+    also be on the disk of the folder above it: what a disk that is mounted there holds is not
+    what Xcode keeps there. Raises OSError when it cannot be read."""
     path = os.path.normpath(path)
     st, real = os.lstat(path), os.path.realpath(path)
     plain = os.path.realpath(HOME) + path[len(HOME):] if (path + os.sep).startswith(HOME + os.sep) else path
     if real != plain or not stat.S_ISDIR(st.st_mode):
         return f"it is not a real folder, or a symlink leads to it ({real})"
+    if fixed and st.st_dev != os.lstat(os.path.dirname(path)).st_dev:
+        return "another disk is mounted at it"
     return None if st.st_uid == os.getuid() else "it is not a folder of yours"
+
+
+def inside(path, folder):
+    """True when a path names a folder, or something in it, by what the two are and not by how the
+    path is written: the folder, or a folder above it, has the device and inode of `folder`. So
+    another letter case or Unicode form, a symlink or /System/Volumes/Data does not get past.
+    False while `folder` is not there: nothing is in it then."""
+    def ident(p):
+        try:
+            return identity(p)
+        except OSError:
+            return None  # not there (yet): the folders above it are looked at
+    want, up = ident(folder), os.path.realpath(path)
+    while want and ident(up) != want and up != os.path.dirname(up):
+        up = os.path.dirname(up)
+    return bool(want) and ident(up) == want
 
 
 def root_trouble(path, marked=True):
     """Why the automatic cleanup deletes no build folder in a shared build folder
     (DERIVED_DATA_ROOT), or None for one in which it does: a real folder of this user that no
-    symlink leads to (side_way), not Xcode's own DerivedData or a folder in it (also not through a
-    symlink: with or without the second opt-in, that one is no shared build folder), not a root
+    symlink leads to (side_way), not Xcode's own DerivedData or a folder in it (told by what the
+    folder is, not by its path: inside; with or without the second opt-in), not a root
     that Satellites never takes (never_ids), not a git checkout, and with the file .satellites-root
     of Satellites in it; and its path holds no "..": behind a symlink the disk resolves such a path
     to another folder than its text names. marked=False: without that file (setup asks so before it
     writes one). Every command asks this one question of the same path: the one that hands a build
     folder out (build-folder), the round that deletes (auto-cleanup), setup and status."""
-    xcode = os.path.realpath(os.path.join(HOME, "Library", "Developer", "Xcode", "DerivedData"))
     if ".." in path.split(os.sep):
         return 'its path holds "..", which can name two folders: name the folder itself in DERIVED_DATA_ROOT'
     try:
-        if (os.path.realpath(path) + os.sep).lower().startswith((xcode + os.sep).lower()):  # in any letter case
+        if inside(path, os.path.join(HOME, "Library", "Developer", "Xcode", "DerivedData")):
             return IN_XCODE
         why = side_way(path)
         if why:
@@ -1422,14 +1458,18 @@ def kernel_path(where):
 
 
 def _names(line, cwd, path):
-    """True when a word of a command line, read as a path from the folder that its process works in, names the path
-    or something in it. A word starts after a space or "=". It is read up to the next space, and once more with what
-    follows it: a name can hold spaces."""
-    for m in re.finditer(r"[\s=](?=[^\s=/-])", line):
+    """True when a word of a command line names the path or something in it: an absolute word as it is, any other one
+    as a path from the folder that its process works in (cwd; None when lsof does not show that folder: such a word is
+    not read). Both are read without "//", "/./" and "..". A word starts after a space, "=" or a quote (in the words
+    that a shell was given, sh -c, a path can stand in quotes), and after a line break, which ps prints as \\012. It is
+    read up to the next space, and once more with what follows it: a name can hold spaces."""
+    line = line.replace("\\012", " ")
+    for m in re.finditer(r"""[\s='"](?=[^\s='"-])""", line):
         rest = line[m.end():m.end() + 1024]
-        for word in (rest.split(None, 1)[0], rest):
-            named = os.path.normpath(os.path.join(cwd, word))
-            if named.startswith(path) and named[len(path):len(path) + 1] in ("", "/", " "):
+        base = os.sep if rest.startswith(os.sep) else cwd
+        for word in (rest.split(None, 1)[0], rest) if base else ():
+            named = os.path.normpath(os.path.join(base, word.lstrip(os.sep)))
+            if named.startswith(path) and named[len(path):len(path) + 1] in ("", "/", " ", '"', "'"):
                 return True
     return False
 
@@ -1469,12 +1509,11 @@ class InUse:
         request = re.compile(r"""delete[\s"',\\]+""" + re.escape(asked or "") + r"""(?=$|[\s"',\\\]])""", re.I)
         files = lsof.stdout.lower() + "\n"
         cwds = dict(re.findall(r"(?m)^p(\d+)\n(?:[^p\n].*\n)*?fcwd\nn(.*)$", files))  # {pid: the folder that the process works in}
-        lines, self.relative = [], []  # relative: (that folder, the command line) of each process whose folder lsof shows
+        lines, self.lines = [], []  # self.lines: (the folder that the process works in, or None when lsof does not show it; its command line)
         for line in ps.stdout.splitlines():
             pid = (line.split(None, 1) or [""])[0]
             lines.append(request.sub("delete", line) if pid.isdigit() and int(pid) in mine else line)
-            if pid in cwds:
-                self.relative.append((cwds[pid], lines[-1].lower()))
+            self.lines.append((cwds.get(pid), lines[-1].lower()))
         self.commands = "\n".join(lines).lower()
         # This process uses nothing that it looks at (the automatic cleanup holds its folders open): its part is kept apart.
         own = re.search(rf"(?m)^p{os.getpid()}\n(?:[^p\n].*\n)*", files)
@@ -1482,10 +1521,11 @@ class InUse:
 
     def uses(self, paths, udid=None, held=None):
         """Why the folder that these paths name counts as in use (USED or UNSEEN), or None. Used: a process has a
-        file open in it, or names it (or the UDID) on its command line; a relative argument is read as a path from
-        the folder that its process works in. The folder is looked for under the path that the kernel gives for it
-        too (kernel_path): open files are told by that one, not by the way a path is written. Unseen: lsof prints
-        that path in another form, so its listing can never show a file in the folder; nothing is unused then.
+        file open in it, or names it (or the UDID) on its command line; an argument is read without "//" and "/./",
+        also inside quotes, and a relative one as a path from the folder that its process works in (_names). The
+        folder is looked for under the path that the kernel gives for it too (kernel_path): open files are told by
+        that one, not by the way a path is written. Unseen: lsof prints that path in another form, so its listing
+        can never show a file in the folder; nothing is unused then.
         held: the folder, open in this process since before the listing: the listing must show it under that path."""
         mine = kernel_path(held) if held is not None else None
         real = {r for r in [mine] + [kernel_path(p) for p in paths] if r}
@@ -1494,7 +1534,7 @@ class InUse:
         for path in {p.lower() for p in real.union(paths)}:
             if f"\nn{path}/" in self.open_files or f"\nn{path}\n" in self.open_files or path in self.commands:
                 return USED
-            if any(os.path.basename(path) in line and _names(line, cwd, path) for cwd, line in self.relative):
+            if any(os.path.basename(path) in line and _names(line, cwd, path) for cwd, line in self.lines):
                 return USED
         return USED if udid and udid.lower() in self.commands else None
 

@@ -205,7 +205,9 @@ Then ask about each option on its own. Show `--dry-run` first, and run
   If setup says that the config file was gone and that it stopped the
   automatic cleanup, read that `note` line to the person: their protected
   simulators must be listed again, and only a new "yes" to the `opt-in`
-  line brings the cleanup back.
+  line brings the cleanup back. The same holds when setup says that the
+  automatic cleanup stays as it is, because the person opted in with
+  another config file: only a new "yes" installs it for this one.
 - `--xcode-caches`: a second opt-in, only with or after `--auto-cleanup`. Ask
   for it on its own, with the words of its `opt-in` line, and only if the
   person wants Xcode's own build folders cleared too:

@@ -23,7 +23,8 @@ All notable changes to this project are listed here. The format follows
   of it is left. If the config file is gone, setup stops the cleanup, and
   only a new opt-in brings it back; while a job of the cleanup is loaded
   that setup has no record of, setup makes no new config file, and says how
-  to stop that job
+  to stop that job. The opt-in holds for one config file, which names your
+  protected simulators: a setup with another one leaves the cleanup as it is
   ([how it works](https://github.com/joshuanewton/satellites/blob/main/docs/07-storage-cleanup.md#keep-your-disk-from-filling-up)).
 - **It deletes by origin, not by the look of a folder.** Satellites puts a
   `.satellites-build` file into a build folder that it gets while the folder
@@ -34,8 +35,10 @@ All notable changes to this project are listed here. The format follows
   which a process has a file open, or that a command line names, however
   the path of the shared build folder is written, and a folder whose name
   `lsof` prints in another form (a backslash, a tab). Where it deleted a
-  folder, it leaves an empty one with a new mark, so a build that kept the
-  path still gets a folder that is cleaned.
+  folder, it leaves an empty one with a new mark and the mode of that
+  folder, so a build that kept the path still gets a folder that is
+  cleaned. On a nearly full disk, the folders that were idle 6 hours go
+  last, after everything else that a round deletes.
 - **`satellites build-folder` prints the build folder of a checkout,** for
   `xcodebuild -derivedDataPath "$(satellites build-folder)"`. Tell your
   agents to use it: a build folder that they name themselves is not cleaned
@@ -54,8 +57,11 @@ All notable changes to this project are listed here. The format follows
   next round of the loaded job would delete and deletes nothing. Its last
   line prints the command that deletes what it showed: `satellites
   auto-cleanup --apply` runs that same round, with the LaunchAgent's config
-  file and option. Its log has a line for each deleted item and for each
-  part that failed, and a round with a failed part ends with exit 1.
+  file and option. A protection only adds: `PROTECTED_SIMS` of your shell
+  counts in that round too, and a shell that names another config file or
+  state folder gets no round that deletes. Its log has a line for each
+  deleted item and for each part that failed (also a folder that it could
+  not open or read), and a round with a failed part ends with exit 1.
   `satellites status` shows the last line of that log, names the file that
   holds the reasons, and says when nothing will be cleaned in your shared
   build folder.
@@ -85,7 +91,8 @@ All notable changes to this project are listed here. The format follows
   1, when a check could not be made (simctl's list, the simulator's folder,
   the processes of its job, the in-use check, the protected simulators) or
   the delete failed. Exit 1 is a refusal. It reads and removes its records
-  in their folder, which must be a real folder, not a symlink.
+  in their folder, and through no symlink: not one in the place of that
+  folder, and not one on the way to it from your home folder.
 - **A checkout has one build folder, with a visible name.** Its name comes
   from the checkout's real path: a checkout that you reach through a symlink
   no longer gets a second folder, and a name that starts with a dot gets `_`

@@ -14,8 +14,11 @@ without an option for Xcode's caches is the round of that LaunchAgent, with or w
 it runs with the LaunchAgent's settings (the config file, not the variables of your shell) and
 with the option of the job that launchd has loaded; its first line says when the file holds
 another one, when no job is loaded, or when launchctl does not show that option (it is then
-unknown, and the round is the one of the file). The last line of a round without --apply
-prints the command that runs the same round with --apply.
+unknown, and the round is the one of the file). A protection only adds: PROTECTED_SIMS of your
+shell counts in such a round too (the LaunchAgent itself never sees it), and where your shell
+names another config file or state folder than the LaunchAgent's (SATELLITES_CONFIG,
+SATELLITES_STATE_DIR), the first line says so, and --apply deletes nothing (exit 64). The last
+line of a round without --apply prints the command that runs the same round with --apply.
 
 A round deletes whole folders, by their origin and not by what they hold:
   - build folders that Satellites made: folders directly in the shared build folder
@@ -26,16 +29,18 @@ A round deletes whole folders, by their origin and not by what they hold:
     written after that, and all of it goes: also a file that someone saved there. A folder
     goes when nothing in it changed for 72 hours. While less free space is left than the
     LOW-DISK line of `satellites health` (HEALTH_LOW_FREE_GB, or 15% of the disk, at most 50
-    GB), folders in which nothing changed for 6 hours go too: the oldest first, and only
-    until enough is free again (a round without --apply frees nothing, so it names all of
-    them, each as one that goes only while the disk is that full). In the place of a folder
-    that it deleted, a round leaves an empty one with an origin file of its own: a build that
+    GB), folders in which nothing changed for 6 hours go too, at the end of the round, after
+    everything else that it deletes: the oldest first, and only until enough is free again (a
+    round without --apply frees nothing, so it names all of them, each as one that goes only
+    while the disk is that full). In the place of a folder that it deleted, a round leaves an
+    empty one with an origin file of its own, and with the mode of that folder: a build that
     kept the path gets a folder that is cleaned again. A folder that holds nothing but that
     file stays. The shared build folder must hold the file .satellites-root (Satellites made
     the folder, or setup adopted it), and be a real folder of yours that no symlink leads to,
     named without "..": not a git checkout, not your home folder or a broad folder, and not
-    Xcode's DerivedData or a folder in it (also not with --xcode-caches, or through a
-    symlink). Of any other one a round says why it deletes nothing there;
+    Xcode's DerivedData or a folder in it (also not with --xcode-caches; it is told by what
+    the folder is, however its path is written). Of any other one a round says why it
+    deletes nothing there;
   - simulators that a job of job-sim left behind: each recorded simulator whose job-sim no
     longer runs is given to `satellites job-sim delete <UDID> --apply`, which decides (it must
     be shut down, idle CLEANUP_SIM_IDLE_DAYS and not in use; see: satellites job-sim --help),
@@ -43,7 +48,8 @@ A round deletes whole folders, by their origin and not by what they hold:
     (~/Library/Developer/CoreSimulator/Devices), which no symlink leads to, holds no Xcode
     archive, and has its data folder in it (no symlink that leads out). Where the simulator
     is gone already, only its record is removed (a "forgot" line). The records are read in
-    their folder, which must be a real folder: none is read or removed through a symlink;
+    their folder, and none is read or removed through a symlink: not one in the place of
+    that folder, and not one on the way to it from your home folder;
   - only with --xcode-caches: every folder directly in ~/Library/Developer/Xcode/DerivedData
     in which nothing changed for 72 hours, as Xcode's "Delete Derived Data" does, unless a
     process has a file open in it or names it (lsof, ps); and every clone in Xcode's testing
@@ -52,7 +58,8 @@ A round deletes whole folders, by their origin and not by what they hold:
     process uses, with `xcrun simctl --set testing delete`. That name is all that tells a
     clone: a simulator of that name which someone else put into the testing set goes too. A
     clone is looked at again right before its delete; one that is booted or renamed, or that
-    PROTECTED_SIMS names, is kept. These two paths are fixed: no setting names them.
+    PROTECTED_SIMS names, is kept. These two paths are fixed: no setting names them. Nothing is
+    deleted in one of them, or in the folder of the simulators, while another disk is mounted at it.
 In use means locked, open or named. test-change, and xcodebuild through the build lock, hold
 a lock (flock) on their build folder while they run, and `satellites build-folder` gives the
 folder's file the date of now, before it waits for that lock. A round reads that date first:
@@ -61,9 +68,10 @@ alone, without waiting, or keeps. Then it reads the folder, asks whether a proce
 open in it or names it (lsof, ps: when they cannot say, the folder stays, and that part of the
 round failed), and reads the date once more, right before it moves the folder away. It asks
 under the path that the kernel gives for the open folder, which is the one that lsof prints:
-how DERIVED_DATA_ROOT is written does not matter. A relative argument of a process counts
-from the folder that the process works in. A folder whose name lsof prints in another form (a
-backslash, a tab, what it takes for unprintable) stays: lsof could never show a file in it.
+how DERIVED_DATA_ROOT is written does not matter. An argument of a process is read without
+"//" and "/./", also inside quotes, and a relative one counts from the folder that the process
+works in. A folder whose name lsof prints in another form (a backslash, a tab, what it takes
+for unprintable) stays: lsof could never show a file in it.
 
 Kept in every round: a symlink, anything on another disk than its folder, a folder of another
 user, a folder whose name starts with a dot, an Xcode archive (a folder named *.xcarchive or
@@ -86,7 +94,8 @@ A round with --apply appends its lines to ~/Library/Logs/satellites/auto-cleanup
 moves to .1 at 1 MB; neither it nor its folder is opened through a symlink), and prints them:
 one for each item that it deleted, with its size (a simulator has none), one for each item
 that it kept for a reason that you may want to know, one for each part that failed (a look that
-could not be made, a delete that did not work), and a last line. A round that
+could not be made, as at a folder of yours that cannot be opened or read; a delete that did
+not work), and a last line. A round that
 cannot open that log deletes nothing, except on a full disk, where its deletes are what frees
 the space: it then counts the lines that the log did not take. A round without --apply only
 prints. With --apply nothing is deleted without a config file: it names the protected
@@ -96,7 +105,9 @@ Settings (environment, or ~/.config/satellites/config): DERIVED_DATA_ROOT, HEALT
 and PROTECTED_SIMS, as above, and the ones of `job-sim delete`. The idle times are fixed.
 
 Exit codes: 0 the round ran; 1 a part of it failed, or the log cannot be written; 64 bad
-options or settings, or --apply without a config file.
+options or settings, or --apply without a config file, or in a shell with another config file
+or state folder than the installed LaunchAgent's; 141 the reader of its lines went away
+(satellites auto-cleanup | head -1): the round ends there.
 """
 
 from __future__ import annotations
@@ -133,10 +144,16 @@ REST = "the rest of a delete that an earlier round began"
 
 def child(root_fd, name):
     """An open folder directly in an open folder: a real folder of this user on the same disk.
-    None for a symlink, a file, a folder of another user or on another disk, or one that is gone."""
+    None for a symlink, a file, a folder of another user or on another disk, or one that is gone.
+    Raises OSError for a folder of this user that cannot be opened: nothing shows what it is."""
     try:
         fd = os.open(name, DIR, dir_fd=root_fd)
+    except FileNotFoundError:
+        return None
     except OSError:
+        st = os.lstat(name, dir_fd=root_fd)
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid():
+            raise
         return None
     st = os.fstat(fd)
     if st.st_uid == os.getuid() and st.st_dev == os.fstat(root_fd).st_dev:
@@ -219,17 +236,19 @@ def remove_tree(parent_fd, name, ident):
     os.rmdir(name, dir_fd=parent_fd)
 
 
-def stand_in(root_fd, name):
+def stand_in(root_fd, name, mode):
     """An empty folder in the place of a build folder of Satellites that a round moved away, with an
     origin file of its own: a build that kept the path, and does not ask build-folder again, gets a
-    folder that is cleaned like the one before. Never fails: without it (a full disk, a build that
-    made the folder at this moment) the round goes on."""
+    folder that is cleaned like the one before. It gets the mode of that folder, so it is no more
+    open to others. Never fails: without it (a full disk, a build that made the folder at this
+    moment) the round goes on."""
     try:
-        os.mkdir(name, dir_fd=root_fd)
+        os.mkdir(name, 0o700, dir_fd=root_fd)
         fd = os.open(name, DIR, dir_fd=root_fd)
         try:
             satlib.write_build_mark(fd, "auto-cleanup", "The automatic cleanup deleted the build folder that was here, and left this empty one: a build that still\n"
                                     "names this path gets a folder that is cleaned again.\n")
+            os.fchmod(fd, mode)
         finally:
             os.close(fd)
     except OSError:
@@ -267,7 +286,7 @@ class Round:
         self.apply, self.log, self.now = apply, log, time.time()
         self.items = self.size = self.maybe = 0  # what was deleted, or would be; of it, what only a nearly full disk deletes
         self.unwritten = self.failed = 0  # lines that the log did not take (a full disk); parts that failed
-        self.listing = None  # the open files and command lines of every process (in_use)
+        self.listing, self.young = None, []  # the open files and command lines of every process (in_use); what low_disk looks at
 
     def say(self, text, log=True):
         """One line of the round: printed, and with --apply appended to the log, with the time
@@ -340,7 +359,11 @@ class Round:
         handed out since is no candidate, and is neither locked nor read. least None: the rest of
         a delete, under its hidden name. It gets the same checks, the idle time aside, and stays,
         with a line, when one fails. -> its idle time when only that was too short; else None."""
-        path, fd, rest = os.path.join(root, name), child(root_fd, name), least is None
+        path, rest = os.path.join(root, name), least is None
+        try:
+            fd = child(root_fd, name)
+        except OSError as e:
+            return self.fail(path, f"it cannot be opened ({e.strerror or e}): it was not looked at, and is kept")
         if fd is None:
             return None
         pre, ours = f"{REST}: " if rest else "", proof is not None and not rest
@@ -360,8 +383,8 @@ class Round:
                 return self.line("kept", path, pre + "it is locked: a build uses it, or another round removes it now", log=False) if rest else None
             try:
                 why, newest, size = look(fd)
-            except OSError as e:
-                why = f"cannot read all of it ({e.filename or path}: {e.strerror or e})"
+            except OSError as e:  # a look that could not be made is no clean round: a failed line, and exit 1
+                return self.fail(path, pre + f"cannot read all of it ({e.filename or path}: {e.strerror or e}): it is kept")
             if why:
                 return self.line("kept", path, pre + why)
             idle, st = self.now - newest, os.fstat(fd)
@@ -404,7 +427,7 @@ class Round:
         except OSError as e:
             return self.fail(label, f"it could not be moved away ({e.strerror or e}): it is kept")
         if unmarked is None:
-            stand_in(root_fd, name)
+            stand_in(root_fd, name, stat.S_IMODE(now.st_mode))
         else:
             try:
                 satlib.write_build_mark(unmarked, "auto-cleanup", "A round of the automatic cleanup began to delete this folder.\n")
@@ -432,18 +455,30 @@ class Round:
         or Xcode's DerivedData. A root in which nothing is cleaned gets a line that says why."""
         if not os.path.lexists(path):
             return  # no such folder: nothing to clean
-        why = satlib.root_trouble(path) if proof else satlib.side_way(path)
+        why = satlib.root_trouble(path) if proof else satlib.side_way(path, True)
         if why:  # Xcode's own DerivedData is refused as a shared build folder; what is in it can still go, as Xcode's caches
             return self.line("kept", path, why if why == satlib.IN_XCODE else f"nothing in it is cleaned: {why}")
         fd = os.open(path, DIR)
         try:
             young = self.sweep(path, fd, least, what, proof)
-            # Below the LOW-DISK line: what was idle 6 hours, the oldest first, while too little is free. A round
-            # without --apply frees nothing: it names each one, as a folder that goes only while the disk stays that full.
-            for idle, name in sorted(young, reverse=True) if proof else ():
+            self.young = young if proof else self.young  # low_disk looks at them again, at the end of the round
+        finally:
+            os.close(fd)
+
+    def low_disk(self, path):
+        """The last part of a round, below the LOW-DISK line: the build folders of Satellites that the first part
+        found idle for less than 72 hours, the oldest first, while they were idle 6 hours and too little is free. It
+        comes after everything else that a round deletes: that may free enough, and a folder that a build may use
+        again soon is the last to go. A round without --apply frees nothing: it names each one, as a folder that
+        goes only while the disk stays that full."""
+        if not self.young or satlib.root_trouble(path):
+            return
+        fd = os.open(path, DIR)
+        try:
+            for idle, name in sorted(self.young, reverse=True):
                 if idle < IDLE_LOW or free_bytes(path) >= low_line(path):
                     break
-                self.folder(path, fd, name, IDLE_LOW, what, proof)
+                self.folder(path, fd, name, IDLE_LOW, OURS, satlib.build_marked)
         finally:
             os.close(fd)
 
@@ -455,23 +490,25 @@ class Round:
         record of one that is gone.)"""
         left = [(u, r) for u, r in sorted(satlib.sim_records().items()) if u not in protected and not satlib.owner_alive(r)]
         there = bool(left) and os.path.lexists(satlib.DEVICES)
-        why = satlib.side_way(satlib.DEVICES) if there else None
+        why = satlib.side_way(satlib.DEVICES, True) if there else None
         if why:
             return self.line("kept", satlib.DEVICES, f"nothing in it is cleaned: {why}")
         root_fd = os.open(satlib.DEVICES, DIR) if there else None
         try:
             for udid, rec in left:
-                label, fd, why = f"{rec['name']} {udid}", child(root_fd, udid) if there else None, None
-                if fd is not None:
-                    try:  # as in a build folder, an Xcode archive keeps it; and its data folder must be in it
+                label, fd, why = f"{rec['name']} {udid}", None, None
+                try:  # as in a build folder, an Xcode archive keeps it; and its data folder must be in it
+                    fd = child(root_fd, udid) if there else None
+                    if fd is not None:
                         why = look(fd)[0] or (data_out(os.path.join(satlib.DEVICES, udid)) and
                                               "its data folder is a symlink that leads out of its folder: what is in use there, nothing here shows")
-                    except OSError:
-                        pass  # job-sim reads the folder too, and says what it cannot read
-                    finally:
+                    elif os.path.lexists(os.path.join(satlib.DEVICES, udid)):
+                        why = "its folder is not a real folder of yours on the disk of the folder of the simulators"
+                except OSError:
+                    pass  # job-sim opens and reads the folder too, and says what it cannot (a failed line then)
+                finally:
+                    if fd is not None:
                         os.close(fd)
-                elif os.path.lexists(os.path.join(satlib.DEVICES, udid)):
-                    why = "its folder is not a real folder of yours on the disk of the folder of the simulators"
                 if why:
                     self.line("kept", label, why, log=False)
                     continue
@@ -500,7 +537,7 @@ class Round:
         nothing changed for 6 hours, and that no process uses."""
         if not os.path.lexists(CLONES):
             return  # a Mac that never ran parallel tests has no such folder
-        why, listed = satlib.side_way(CLONES), testing_set()
+        why, listed = satlib.side_way(CLONES, True), testing_set()
         if why:
             return self.line("kept", CLONES, f"nothing in it is cleaned: {why}")
         if listed is None:
@@ -510,17 +547,20 @@ class Round:
             for udid, (name, state) in sorted(listed.items()):
                 if state != "Shutdown" or not satlib.UUID_RE.match(udid) or udid in protected or not re.match(r"Clone \d+ of ", name):
                     continue
-                label, fd = f"{name} {udid}", child(root_fd, udid)
-                if fd is None:
-                    continue  # no folder of this user on this disk: nothing proves it idle
+                label, fd = f"{name} {udid}", None
                 try:
+                    fd = child(root_fd, udid)
+                    if fd is None:
+                        continue  # no folder of this user on this disk: nothing proves it idle
                     why, newest, size = look(fd)
                     if why or data_out(os.path.join(CLONES, udid)) or self.now - newest < CLONE_IDLE or self.in_use(os.path.join(CLONES, udid), fd, udid):
                         continue
-                except OSError:
-                    continue  # a folder that cannot be read proves nothing either
+                except OSError as e:  # a folder that cannot be opened or read proves nothing either: a look that could not be made
+                    self.fail(label, f"its folder cannot be read ({e.filename or udid}: {e.strerror or e}): it is kept")
+                    continue
                 finally:
-                    os.close(fd)
+                    if fd is not None:
+                        os.close(fd)
                 why = f"shut-down test clone, idle {(self.now - newest) / HOUR:.0f} h"
                 if not self.apply:
                     self.gone(label, why, size)
@@ -552,9 +592,12 @@ class Round:
                  ("simulators that jobs left behind", lambda: self.sims(protected))]
         if xcode:
             parts += [("Xcode's DerivedData", lambda: self.roots(XCODE_DD, IDLE, CACHE)), ("Xcode's test clones", lambda: self.clones(protected))]
+        parts += [("build folders that Satellites made, on a nearly full disk", lambda: self.low_disk(root))]
         for what, part in parts:
             try:
                 part()
+            except BrokenPipeError:
+                raise  # the reader of the round's lines went away: the round ends here, as any tool does (see the last lines of this file)
             except Exception as e:  # a bug, a folder that changed under the round, a listing that failed: the other parts still run
                 self.fail(what, f"{type(e).__name__}: {e}; the rest of this part was not done")
         n = f"{self.items} item{'' if self.items == 1 else 's'}" + ("" if self.apply or not self.maybe else f" ({self.maybe} of them only while the disk "
@@ -616,15 +659,26 @@ def main(argv):
                   if os.environ.get(k) and re.match("SATELLITES_|DERIVED_DATA_ROOT|HEALTH_LOW_FREE_GB|PROTECTED_SIMS|CLEANUP_SIM_IDLE_DAYS|JOB_SIM_", k))
     again = [f"{k}={shlex.quote(os.environ[k])}" for k in mine] + [shlex.quote(satlib.satellites_command()), "auto-cleanup --apply"]
     job = None if how or "--check" in argv else satlib.cleanup_agent()
-    if job:  # the round of the LaunchAgent that is installed, shown or run now: its option, and only the settings that it sees
-        mine = [k for k in mine if k in satlib.KEYS]
-        print(f"{ME}: {'the next round of the installed LaunchAgent, now' if apply else 'what the installed LaunchAgent would delete in its next round'}"
-              f" (it runs with {job[0]}{job[2]})" + (f"; left out: {', '.join(mine)} of this shell, which the LaunchAgent does not see" if mine else ""), flush=True)
-        for key in satlib.KEYS.intersection(os.environ):
+    if job:  # the round of the LaunchAgent that is installed, shown or run now: its option, and the settings that it sees. A protection only adds:
+        # PROTECTED_SIMS of this shell counts as well, and a shell with another config file or state folder gets no round that deletes.
+        keep, mine = [k for k in mine if k == "PROTECTED_SIMS"], [k for k in mine if k in satlib.KEYS and k != "PROTECTED_SIMS"]
+        was = {"SATELLITES_CONFIG": satlib.CONFIG, "SATELLITES_STATE_DIR": satlib.STATE}
+        for key in satlib.KEYS.union(was).intersection(os.environ) - {"PROTECTED_SIMS"}:
             del os.environ[key]
         os.environ.update(job[1])
         importlib.reload(satlib)  # its config file and its state folder: satlib reads their paths when it loads
-        satlib.ME, again = ME, again[-2:]
+        satlib.ME, now = ME, {"SATELLITES_CONFIG": satlib.CONFIG, "SATELLITES_STATE_DIR": satlib.STATE, "PROTECTED_SIMS": os.environ.get("PROTECTED_SIMS", "")}
+        differ = [k for k, v in was.items() if v != now[k] and not (os.path.exists(v) and os.path.exists(now[k]) and os.path.samefile(v, now[k]))]
+        gap = f"this shell differs from the LaunchAgent in {' and '.join(differ)} (it reads {satlib.CONFIG}, and keeps its records in {satlib.STATE})"
+        if apply and differ:
+            print(f"{ME}: {gap}, so the protected simulators and the records of the two can differ: nothing was deleted. For a round with the settings "
+                  "of this shell, add --no-xcode-caches or --xcode-caches.", file=sys.stderr)
+            return 64
+        print(f"{ME}: {'the next round of the installed LaunchAgent, now' if apply else 'what the installed LaunchAgent would delete in its next round'}"
+              f" (it runs with {job[0]}{job[2]})" + (f"; left out: {', '.join(mine)} of this shell, which the LaunchAgent does not see" if mine else "")
+              + ("; PROTECTED_SIMS of this shell counts as well, here only: the LaunchAgent does not see it" if keep else "")
+              + (f"; {gap}: this is the LaunchAgent's round, and --apply is refused in this shell" if differ else ""), flush=True)
+        again = [f"{k}={shlex.quote(now[k])}" for k in keep + differ] + again[-2:]
     satlib.rotate_stderr("auto-cleanup")  # before the settings: a bad one writes a line on every start
     satlib.load_config()
     protected = satlib.protected_sims()  # a list that cannot be read stops the round here (exit 64)
@@ -662,4 +716,12 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        code = main(sys.argv[1:])
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # The reader went away (satellites auto-cleanup | head -1). End without a word, as any tool does: no traceback
+        # now, and none when Python closes stdout at its exit. What the round deleted until then is in its log.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        code = 141  # 128 + SIGPIPE: what a shell reports for a tool that the signal ended
+    sys.exit(code)

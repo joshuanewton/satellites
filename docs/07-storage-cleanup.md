@@ -229,13 +229,16 @@ you also opt in to Xcode's own caches (--xcode-caches)."
   to, holds no Xcode archive, and has its `data` folder in it.
 - **A deleted folder leaves an empty one.** In the place of a build folder
   that it deleted, a round leaves an empty folder with a new
-  `.satellites-build` file. A build that kept the path, and does not ask
-  `satellites build-folder` again, then still builds in a folder that is
-  cleaned. A folder that holds nothing but that file stays where it is.
+  `.satellites-build` file, and with the mode of the folder that was there
+  (one that only you could open stays so). A build that kept the path, and
+  does not ask `satellites build-folder` again, then still builds in a
+  folder that is cleaned. A folder that holds nothing but that file stays
+  where it is.
 - **A nearly full disk shortens the wait.** While less is free than the
   LOW-DISK line of [`satellites health`](09-health-check-and-logging.md),
   build folders in which nothing changed for 6 hours go too: the oldest
-  first, and only until enough is free again. A round without `--apply`
+  first, and only until enough is free again. They go last in a round,
+  after everything else that it deletes. A round without `--apply`
   frees nothing, so it lists all of them, and each line says that the
   folder goes only while the disk stays that full.
 - **In use means locked, open or named.** `test-change`, and `xcodebuild`
@@ -247,10 +250,11 @@ you also opt in to Xcode's own caches (--xcode-caches)."
   process has a file open in the folder or names it on its command line
   (`lsof`, `ps`). If so, or if those tools give no answer, the folder
   stays. It asks under the path that the kernel gives for the folder, so
-  the way `DERIVED_DATA_ROOT` is written does not matter, and it reads a
-  relative argument of a process as a path from the folder that the
-  process works in. A folder whose name `lsof` prints in another form (a
-  backslash, a tab) stays as well: `lsof` could not show a file in it.
+  the way `DERIVED_DATA_ROOT` is written does not matter. It reads an
+  argument of a process without `//` and `/./`, also inside quotes, and a
+  relative one as a path from the folder that the process works in. A
+  folder whose name `lsof` prints in another form (a backslash, a tab)
+  stays as well: `lsof` could not show a file in it.
   Right before it moves the folder away, it reads the date once more: a
   build that asked for the folder meanwhile keeps it. It does not wait
   for the gate, so a busy Mac does not stop it.
@@ -277,20 +281,23 @@ you also opt in to Xcode's own caches (--xcode-caches)."
   one that Satellites made, or that `setup --auto-cleanup` adopted (a
   `.satellites-root` file in it): a real folder of yours that no symlink
   leads to, named without `..`, not a git checkout, not a broad folder.
-  Xcode's DerivedData is never one, nor is a folder in it or a symlink
-  that leads into it, with or without the second opt-in. For a folder
-  that is none, setup and `satellites status` say so in one line, and
-  why: nothing will be cleaned there (in Xcode's DerivedData: only with
-  the second opt-in, as Xcode's caches).
+  Xcode's DerivedData is never one, nor is a folder in it, however its
+  path is written (a symlink that leads into it, another letter case),
+  with or without the second opt-in. For a folder that is none, setup and
+  `satellites status` say so in one line, and why: nothing will be cleaned
+  there (in Xcode's DerivedData: only with the second opt-in, as Xcode's
+  caches).
   They say the same of the folder of the simulators and, on the second
-  opt-in, of a folder of Xcode, when a symlink leads to it. `satellites
-  build-folder` says so for each folder that it prints: it answers for the
-  LaunchAgent, which reads `DERIVED_DATA_ROOT` from the config file and
-  never from your shell, and for the job that launchd has loaded. For a
-  folder in Xcode's DerivedData it says whether that job deletes it as one
-  of Xcode's caches, or that this is unknown, when launchctl does not show
-  the job's option. A round with `--apply` also deletes nothing while
-  there is no config file, and neither does the `job-sim` that it starts.
+  opt-in, of a folder of Xcode, when a symlink leads to it or another disk
+  is mounted at it. `satellites build-folder` says so for each folder that
+  it prints: it answers for the LaunchAgent, which reads
+  `DERIVED_DATA_ROOT` from the config file and never from your shell, and
+  for the job that launchd has loaded. For a folder in Xcode's DerivedData
+  it says whether that job deletes it as one of Xcode's caches (a folder
+  deeper in it only with the whole folder that holds it), or that this is
+  unknown, when launchctl does not show the job's option. A round with
+  `--apply` also deletes nothing while there is no config file, and neither
+  does the `job-sim` that it starts.
 - **How a folder goes.** One rename in its own folder, to a hidden name
   (`.satellites-deleting-<16 hex digits>`), then the removal, which follows
   no symlink and leaves no disk. There is no Trash and no undo. If a round
@@ -308,24 +315,32 @@ you also opt in to Xcode's own caches (--xcode-caches)."
   (it is unknown then). Its last line prints the command that deletes what
   it showed: `satellites auto-cleanup --apply` runs that same round now,
   with the LaunchAgent's config file and option, not with the settings of
-  your shell. Each round appends to
+  your shell. A protection only adds: `PROTECTED_SIMS` of your shell counts
+  in such a round too, and in a shell that names another config file or
+  state folder than the LaunchAgent's, the first line says so, and
+  `--apply` deletes nothing. Each round appends to
   `~/Library/Logs/satellites/auto-cleanup.log`: one line for each item that
   it deleted, with its size, one for each part that failed (a look that
-  could not be made, a delete that did not work), and a last line. A round
-  with a failed part ends with exit 1. `satellites status` shows that last
-  line, and names the file that holds the reasons.
+  could not be made, as at a folder of yours that it cannot open or read;
+  a delete that did not work), and a last line. A round with a failed part
+  ends with exit 1. `satellites status` shows that last line, and names the
+  file that holds the reasons.
 - **You can switch it off at any time.** `satellites setup
   --no-auto-cleanup` stops the job first, also when its file was changed by
   hand, and then removes the file if it is still the one that setup wrote.
   It does nothing else. Its last line says whether the cleanup is off:
   only when no job with its label is loaded, and no LaunchAgent file of it
-  is left. And if the config file is gone while the cleanup is installed,
-  `satellites setup` stops the cleanup before it makes a new config file,
-  because nothing says anymore which simulators are protected. Only
-  `--auto-cleanup`, with its opt-in line, installs it again. Setup asks
-  launchd too: while a job of the cleanup is loaded that setup has no
-  record of, it makes no new config file, and says how to stop that job.
-  Nor does `setup --protect-existing --apply`.
+  is left (a symlink to nothing in its place is such a file). The opt-in
+  holds for one config file, the one that names your protected simulators:
+  a setup with another config file leaves the cleanup as it is, and
+  installs it for that file only with `--auto-cleanup`. And if the config
+  file is gone while the cleanup is installed, `satellites setup` stops the
+  cleanup before it makes a new config file, because nothing says anymore
+  which simulators are protected. Only `--auto-cleanup`, with its opt-in
+  line, installs it again. Setup asks launchd too: while a job of the
+  cleanup is loaded that setup has no record of, it makes no new config
+  file, and says how to stop that job. Nor does `setup --protect-existing
+  --apply`.
 
 `satellites auto-cleanup --help` has every rule, and the
 [known limits](15-known-limits.md#limits-of-the-tools) say what it does not
