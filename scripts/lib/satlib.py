@@ -11,10 +11,13 @@
   still the same one (subtree_proofs, end_groups). A wrapper that cannot read
   the records stops what its command started instead (end_started).
 - write_sim_record() and friends: the simulators that job-sim created. Only
-  recorded simulators are ever slimmed or deleted.
+  recorded simulators are ever slimmed, or deleted by job-sim.
 - quiet_since(), InUse: the idle and in-use checks of dev-cleanup's report, also
   used by `job-sim delete`.
-- move_to_trash(): every folder that Satellites deletes goes to the user's Trash.
+- move_to_trash(): every folder that a person deletes with a Satellites command goes to the
+  user's Trash. (Only auto-cleanup removes a folder for good: one that Satellites made, or
+  on its second opt-in one of Xcode's caches.)
+- build_marked(), root_trouble(): the two files that prove which build folders Satellites made.
 - broad_reason(), log_open(), rotate_stderr(): folders that are never a root;
   logs that are rotated only when Satellites made them.
 """
@@ -23,8 +26,10 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import fcntl
 import math
 import os
+import plistlib
 import re
 import secrets
 import signal
@@ -39,7 +44,8 @@ KEYS = frozenset("""
     PROTECTED_SIMS JOB_SIM_PREFIX JOB_SIM_RUNTIME JOB_SIM_DEVICE_TYPE JOB_SIM_TIMEOUT JOB_SIM_TIME_LIMIT
     JOB_SIM_GRACE JOB_SIM_SLIM JOB_SIM_SLIM_EXCEPT JOB_SIM_SLIM_KEEP JOB_SIM_SLIM_TIMEOUT SIMSLIM_BIN BUILD_LOCK
     BUILD_LOCK_SLOTS BUILD_LOCK_WAIT_MAX BUILD_LOCK_DIR TEST_WORKERS_MAX XCODEBUILD_REAL HEAVY_MIN HEAVY_MAX HEAVY_GAP
-    HEAVY_MEM_DIVISOR HEAVY_WAIT_MAX HEAVY_DIR DERIVED_DATA_ROOT CLEANUP_DERIVED_ROOTS CLEANUP_RESULT_ROOTS CLEANUP_REPOS
+    HEAVY_MEM_DIVISOR HEAVY_MIN_FREE_GB HEAVY_WAIT_MAX HEAVY_DIR DERIVED_DATA_ROOT CLEANUP_DERIVED_ROOTS CLEANUP_RESULT_ROOTS
+    CLEANUP_REPOS CLEANUP_TRACE_ROOTS CLEANUP_TRACE_IDLE_DAYS
     CLEANUP_DERIVED_IDLE_HOURS CLEANUP_SHARED_DERIVED_IDLE_HOURS CLEANUP_RESULTS_IDLE_DAYS CLEANUP_CLONE_IDLE_HOURS
     CLEANUP_SIM_IDLE_DAYS CLEANUP_WORKTREE_IDLE_DAYS CLEANUP_BUDGET_SECS MEMGUARD_LIMIT_MB MEMGUARD_GROUP_MIN_MB
     MEMGUARD_COMP_MB MEMGUARD_INTERVAL MEMGUARD_COOLDOWN MEMGUARD_PROTECT_NAMES MEMGUARD_ALERT_CMD MEMGUARD_OFF_FILE
@@ -112,7 +118,9 @@ def parse_value(value, key):
 
 # The PROTECTED_SIMS of the environment when this process started, before the config file joined it.
 _START_PROTECTED = os.environ.get("PROTECTED_SIMS", "")
-_config_seen = False
+# A command that deletes for a round of the automatic cleanup (SATELLITES_NEED_CONFIG) runs only with the config
+# file that the round saw: without it, nothing says which simulators are protected.
+_config_seen = bool(os.environ.get("SATELLITES_NEED_CONFIG"))
 
 
 def broken_link(path):
@@ -210,11 +218,12 @@ def yes(key, default=False):
 
 
 def path_setting(key, default=""):
-    """A path setting with "~/" expanded; "" when unset and no default. Relative: exit 64."""
+    """A path setting with "~/" expanded and without a slash at its end; "" when unset and no
+    default. Relative: exit 64."""
     value = tilde((os.environ.get(key) or default).strip())
     if value and not os.path.isabs(value):
         bad_setting(f"{key} must be an absolute path (or start with ~/), not '{value}'")
-    return value
+    return value.rstrip("/") or value[:1]
 
 
 def path_list(key, default=""):
@@ -897,9 +906,29 @@ def end_started(child, grace):
 # process that runs the job on it. Only recorded simulators may be slimmed by
 # simslim-guard or deleted by job-sim.
 
+def _sims():
+    """The folder of the records, open. The way to it is opened folder by folder, from the home folder (from "/" for a
+    state folder outside it), and no symlink on it is followed: where one stands in the place of that folder, or of a
+    folder above it (the state folder, moved to a backup), no record is listed, read or removed, and none is written
+    (write_sim_record asks here first). A record is listed, read and removed in this open folder, never by its path.
+    Raises OSError, with the path of the folder that could not be opened."""
+    at = HOME if (SIMS_DIR + os.sep).startswith(HOME + os.sep) else os.sep
+    fd = os.open(at, os.O_RDONLY | os.O_DIRECTORY)
+    for part in filter(None, SIMS_DIR[len(at):].split(os.sep)):
+        at = os.path.join(at, part)
+        try:
+            fd, above = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd), fd
+        except OSError as e:
+            os.close(fd)
+            raise OSError(e.errno, "a symlink stands in the place of this folder, and no record is kept through one" if os.path.islink(at) else e.strerror, at)
+        os.close(above)
+    return fd
+
+
 def write_sim_record(udid, name, job="", owner=None):
     os.makedirs(STATE, mode=0o700, exist_ok=True)
     os.makedirs(SIMS_DIR, mode=0o700, exist_ok=True)
+    os.close(_sims())  # a symlink there: no record is written where none is read
     p = proc_info(owner) if owner else None
     lines = [f"udid={udid.upper()}", f"name={name}", f"created={int(time.time())}", f"job={job}",
              f"owner_pid={p.pid if p else ''}", f"owner_start={f'{p.start[0]}.{p.start[1]}' if p else ''}"]
@@ -910,20 +939,29 @@ def write_sim_record(udid, name, job="", owner=None):
 
 
 def read_sim_record(udid):
-    path = os.path.join(SIMS_DIR, udid.upper())
     try:
-        if os.path.islink(path):
-            return None
-        with open(path, encoding="utf-8") as f:
-            rec = dict(line.split("=", 1) for line in f.read().splitlines() if "=" in line)
+        folder = _sims()
+        try:
+            fd = os.open(udid.upper(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)  # a real file, never a symlink
+        finally:
+            os.close(folder)
+        try:
+            text = os.read(fd, 65536).decode("utf-8") if stat.S_ISREG(os.fstat(fd).st_mode) else ""
+        finally:
+            os.close(fd)
     except OSError:
         return None
+    rec = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
     return rec if rec.get("udid", "").upper() == udid.upper() and rec.get("name") else None
 
 
 def sim_records():
     try:
-        names = os.listdir(SIMS_DIR)
+        folder = _sims()
+        try:
+            names = os.listdir(folder)
+        finally:
+            os.close(folder)
     except OSError:
         return {}
     return {n: r for n in names if UUID_RE.match(n) for r in [read_sim_record(n)] if r}
@@ -933,7 +971,11 @@ def remove_sim_record(udid):
     """Remove the record of one simulator. -> None when there is no record now (even when
     there was none), else why it could not be removed."""
     try:
-        os.remove(os.path.join(SIMS_DIR, udid.upper()))
+        folder = _sims()
+        try:
+            os.unlink(udid.upper(), dir_fd=folder)
+        finally:
+            os.close(folder)
     except FileNotFoundError:
         pass
     except OSError as e:
@@ -952,10 +994,11 @@ def owner_alive(rec):
 
 # ---------------------------------------------------------------- the Trash
 #
-# Satellites never deletes a folder outright: it moves it into the user's Trash
-# (~/.Trash), under a new name. That is one rename on the same disk, so a wrong
-# choice can always be put back. The space comes free when the Trash is emptied.
-# A home folder without a Trash gets one when a delete runs, never before.
+# A delete command never deletes a folder outright: it moves it into the user's
+# Trash (~/.Trash), under a new name. That is one rename on the same disk, so a
+# wrong choice can always be put back. The space comes free when the Trash is
+# emptied. A home folder without a Trash gets one when a delete runs, never
+# before. (The automatic cleanup, scripts/auto-cleanup, does not use the Trash.)
 
 class TrashError(Exception):
     """The item cannot be moved to the Trash; the message says why. Nothing was moved."""
@@ -1164,6 +1207,160 @@ def broad_reason(path, never=None, seconds=None):
     return None
 
 
+# ---------------------------------------------------------------- build folders that Satellites made
+#
+# The automatic cleanup (scripts/auto-cleanup) deletes a build folder by its origin, which two
+# files prove: .satellites-root in the shared build folder (setup or test-change made that folder,
+# or setup adopted it), and .satellites-build in the build folder, written while it was empty
+# (sat_build_folder in config.sh). That file names its folder, by device and inode.
+
+BUILD_MARK, ROOT_MARK = ".satellites-build", ".satellites-root"
+IN_XCODE = ("it is in Xcode's own DerivedData, which is never a shared build folder of Satellites (name a folder outside it in "
+            "DERIVED_DATA_ROOT): what is in there goes only with the second opt-in, as Xcode's caches (satellites setup --xcode-caches)")
+
+
+def first_line(where, name):
+    """The first line of the real file `name` of this user in a folder (a path, or an open
+    folder); "" for a symlink, another kind of file, or a file that cannot be read."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(name, flags, dir_fd=where) if isinstance(where, int) else os.open(os.path.join(where, name), flags)
+    except OSError:
+        return ""
+    try:
+        st = os.fstat(fd)
+        ours = stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()
+        return os.read(fd, 200).split(b"\n")[0].decode("utf-8", "replace") if ours else ""
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+
+
+def build_mark(fd, who="[a-z-]+"):
+    """The first line of the origin file of an open build folder, as `who` writes it."""
+    st = os.fstat(fd)
+    return f"made by satellites {who}: build folder {st.st_dev}:{st.st_ino}"
+
+
+def build_marked(fd):
+    """True when an open folder holds its own origin file: the one that names this folder."""
+    return re.fullmatch(build_mark(fd), first_line(fd, BUILD_MARK)) is not None
+
+
+def write_build_mark(fd, who, note="It was empty when Satellites handed it to xcodebuild. The automatic cleanup, if you opt in (satellites\n"
+                     "setup --auto-cleanup), deletes it whole when nothing in it changed for 72 hours: keep nothing of your own in it.\n"):
+    """Write the origin file into an open folder that has none. It is made exclusively (O_EXCL): a
+    file of that name that is there, whatever it holds, is never opened, emptied or written.
+    Raises OSError (FileExistsError for such a file)."""
+    text = f"{build_mark(fd, who)}\nThe line above names this folder, by device and inode: a copy of this file proves nothing.\n{note}"
+    mark = os.open(BUILD_MARK, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=fd)
+    try:
+        os.write(mark, text.encode())
+    except OSError:
+        os.unlink(BUILD_MARK, dir_fd=fd)  # a full disk: no half file of that name stays, which nothing would write again
+        raise
+    finally:
+        os.close(mark)
+
+
+def side_way(path, fixed=False):
+    """Why a folder is not one that Satellites deletes in, or None: it must be a real folder of
+    this user, and no symlink may lead to it (the way to the home folder itself is yours).
+    fixed: a folder at a fixed place (Xcode's DerivedData, the folders of the simulators) must
+    also be on the disk of the folder above it: what a disk that is mounted there holds is not
+    what Xcode keeps there. Raises OSError when it cannot be read."""
+    path = os.path.normpath(path)
+    st, real = os.lstat(path), os.path.realpath(path)
+    plain = os.path.realpath(HOME) + path[len(HOME):] if (path + os.sep).startswith(HOME + os.sep) else path
+    if real != plain or not stat.S_ISDIR(st.st_mode):
+        return f"it is not a real folder, or a symlink leads to it ({real})"
+    if fixed and st.st_dev != os.lstat(os.path.dirname(path)).st_dev:
+        return "another disk is mounted at it"
+    return None if st.st_uid == os.getuid() else "it is not a folder of yours"
+
+
+def inside(path, folder):
+    """True when a path names a folder, or something in it, by what the two are and not by how the
+    path is written: the folder, or a folder above it, has the device and inode of `folder`. So
+    another letter case or Unicode form, a symlink or /System/Volumes/Data does not get past.
+    False while `folder` is not there: nothing is in it then."""
+    def ident(p):
+        try:
+            return identity(p)
+        except OSError:
+            return None  # not there (yet): the folders above it are looked at
+    want, up = ident(folder), os.path.realpath(path)
+    while want and ident(up) != want and up != os.path.dirname(up):
+        up = os.path.dirname(up)
+    return bool(want) and ident(up) == want
+
+
+def root_trouble(path, marked=True):
+    """Why the automatic cleanup deletes no build folder in a shared build folder
+    (DERIVED_DATA_ROOT), or None for one in which it does: a real folder of this user that no
+    symlink leads to (side_way), not Xcode's own DerivedData or a folder in it (told by what the
+    folder is, not by its path: inside; with or without the second opt-in), not a root
+    that Satellites never takes (never_ids), not a git checkout, and with the file .satellites-root
+    of Satellites in it; and its path holds no "..": behind a symlink the disk resolves such a path
+    to another folder than its text names. marked=False: without that file (setup asks so before it
+    writes one). Every command asks this one question of the same path: the one that hands a build
+    folder out (build-folder), the round that deletes (auto-cleanup), setup and status."""
+    if ".." in path.split(os.sep):
+        return 'its path holds "..", which can name two folders: name the folder itself in DERIVED_DATA_ROOT'
+    try:
+        if inside(path, os.path.join(HOME, "Library", "Developer", "Xcode", "DerivedData")):
+            return IN_XCODE
+        why = side_way(path)
+        if why:
+            return why
+        if identity(path) in never_ids():
+            return "it is your home folder, a folder above it, or a broad folder"
+        if os.path.lexists(os.path.join(path, ".git")):
+            return "it is a git checkout"
+    except OSError as e:
+        return f"it cannot be read ({e.strerror})"
+    if marked and not first_line(path, ROOT_MARK).startswith("made by satellites "):
+        return (f"its {ROOT_MARK} file is not one that Satellites wrote" if os.path.lexists(os.path.join(path, ROOT_MARK))
+                else f"it has no {ROOT_MARK} file of Satellites (satellites setup --auto-cleanup adopts it)")
+    return None
+
+
+MODES = ("--xcode-caches", "--no-xcode-caches")
+LAUNCHCTL = os.environ.get("SATELLITES_LAUNCHCTL") or "/bin/launchctl"  # the tests name a stub here, as they do for setup
+
+
+def cleanup_agent():
+    """(option, variables, note, sure) of the LaunchAgent of the automatic cleanup that setup installed; None when
+    there is no file of a cleanup that deletes. The preview of auto-cleanup, build-folder and status all ask here.
+    option: the one for Xcode's caches of the job that launchd has loaded (launchctl print), which after a reload
+    that failed is not the one of the file: the note says so. Where launchctl says that no job is loaded, it is the
+    one of the file, which macOS loads next. sure: False when launchctl does not show the option of a loaded job,
+    or cannot say whether one is loaded: the option is then the one of the file, and unknown for the job."""
+    try:
+        with open(os.path.join(HOME, "Library", "LaunchAgents", "local.satellites.auto-cleanup.plist"), "rb") as f:
+            job = plistlib.load(f)
+        mode = [a for a in job["ProgramArguments"] if a in MODES][0]
+        env = {k: v for k, v in job.get("EnvironmentVariables", {}).items() if k.startswith("SATELLITES_")}
+        if "--apply" not in job["ProgramArguments"]:
+            return None
+    except Exception:  # no file, or not a LaunchAgent as setup writes it
+        return None
+    try:
+        r = subprocess.run([LAUNCHCTL, "print", f"gui/{os.getuid()}/local.satellites.auto-cleanup"], capture_output=True, text=True,
+                           errors="replace", stdin=subprocess.DEVNULL, timeout=30)
+        gone = r.returncode in (112, 113) or "Could not find" in r.stderr  # no such job, or no gui domain (setup: agent_state)
+        shown = re.search(r"\barguments = \{([^}]*)\}", r.stdout) if r.returncode == 0 else None
+        runs = [a for a in (shown.group(1).split() if shown else ()) if a in MODES]
+    except (subprocess.SubprocessError, OSError):
+        gone, runs = False, []
+    if gone:
+        return mode, env, "; launchctl does not show it as loaded: it runs once macOS has loaded its file", True
+    if not runs:
+        return mode, env, "; that is the option of its file: launchctl does not show the one of the loaded job, which is unknown", False
+    return runs[0], env, "" if runs[0] == mode else f"; its file says {mode}: they differ until satellites setup loads the file", True
+
+
 # ---------------------------------------------------------------- logs
 
 LOG_HEAD = "# Satellites log file. Satellites may move it to <name>.1 when it is large."
@@ -1240,6 +1437,50 @@ class ScanFailed(Exception):
     """lsof or ps failed: nothing may be called unused."""
 
 
+USED = "a process has a file open in it, or names it"
+UNSEEN = ("lsof prints its name in another form (a backslash, a tab, a character that it takes for unprintable), so nothing "
+          "shows whether a process has a file open in it")
+
+
+def kernel_path(where):
+    """The path that the kernel gives for an open folder or file (F_GETPATH; where: its descriptor, or a path to
+    open): the one that lsof prints for what is open in it, however a path to it is written (through
+    /System/Volumes/Data, in the other Unicode form, in other letter case). None when the kernel cannot be asked."""
+    try:
+        fd = where if isinstance(where, int) else os.open(where, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0")[0])
+        finally:
+            if fd != where:
+                os.close(fd)
+    except OSError:
+        return None
+
+
+# The operators of a shell: ; & | && || > < and parentheses. One ends a word of a command line like a space, and
+# starts the next one.
+SHELL_OPS = ";&|<>()"
+
+
+def _names(line, cwd, path):
+    """True when a word of a command line names the path or something in it: an absolute word as it is, any other one
+    as a path from the folder that its process works in (cwd; None when lsof does not show that folder: such a word is
+    not read). Both are read without "//", "/./" and "..". A word starts after a space, "=" or a quote (in the words
+    that a shell was given, sh -c, a path can stand in quotes), after an operator of a shell (SHELL_OPS: "ls path;"
+    names the path like "ls path ;", and so does "cat<path"), and after a line break, which ps prints as \\012. It is
+    read up to the next operator or space, up to the next space, and once more with what follows it: a name can hold
+    such a character, or spaces."""
+    line = line.replace("\\012", " ")
+    for m in re.finditer(rf"""[\s='"{SHELL_OPS}](?=[^\s='"-])""", line):
+        rest = line[m.end():m.end() + 1024]
+        base = os.sep if rest.startswith(os.sep) else cwd
+        for word in (re.split(rf"[\s{SHELL_OPS}]", rest, maxsplit=1)[0] or rest, rest.split(None, 1)[0], rest) if base else ():
+            named = os.path.normpath(os.path.join(base, word.lstrip(os.sep)))
+            if named.startswith(path) and named[len(path):len(path) + 1] in ("", "/", " ", '"', "'", *SHELL_OPS):
+                return True
+    return False
+
+
 def own_line():
     """The pids of this process and of every process that started it."""
     pids, pid = {os.getpid()}, os.getppid()
@@ -1261,7 +1502,7 @@ class InUse:
 
     def __init__(self, asked=None):
         try:
-            lsof = subprocess.run(["/usr/sbin/lsof", "-nP", "-w", "-Fpn"], capture_output=True, text=True,
+            lsof = subprocess.run(["/usr/sbin/lsof", "-nP", "-w", "-Fpfn"], capture_output=True, text=True,
                                   errors="replace", timeout=120, env=UTF8_ENV)
             ps = subprocess.run(["/bin/ps", "-Aww", "-o", "pid=,args="], capture_output=True, text=True,
                                 errors="replace", timeout=30, env=UTF8_ENV)
@@ -1273,17 +1514,36 @@ class InUse:
         mine = own_line() if asked else set()
         # The request, as a shell shows it: after "delete", with quotes or a comma around it at most.
         request = re.compile(r"""delete[\s"',\\]+""" + re.escape(asked or "") + r"""(?=$|[\s"',\\\]])""", re.I)
-        lines = []
+        files = lsof.stdout.lower() + "\n"
+        cwds = dict(re.findall(r"(?m)^p(\d+)\n(?:[^p\n].*\n)*?fcwd\nn(.*)$", files))  # {pid: the folder that the process works in}
+        lines, self.lines = [], []  # self.lines: (the folder that the process works in, or None when lsof does not show it; its command line)
         for line in ps.stdout.splitlines():
             pid = (line.split(None, 1) or [""])[0]
             lines.append(request.sub("delete", line) if pid.isdigit() and int(pid) in mine else line)
-        self.open_files, self.commands = lsof.stdout.lower(), "\n".join(lines).lower()
+            self.lines.append((cwds.get(pid), lines[-1].lower()))
+        self.commands = "\n".join(lines).lower()
+        # This process uses nothing that it looks at (the automatic cleanup holds its folders open): its part is kept apart.
+        own = re.search(rf"(?m)^p{os.getpid()}\n(?:[^p\n].*\n)*", files)
+        self.own, self.open_files = own.group(0), files[:own.start()] + files[own.end():]
 
-    def uses(self, paths, udid=None):
-        for path in (p.lower() for p in paths):
+    def uses(self, paths, udid=None, held=None):
+        """Why the folder that these paths name counts as in use (USED or UNSEEN), or None. Used: a process has a
+        file open in it, or names it (or the UDID) on its command line; an argument is read without "//" and "/./",
+        also inside quotes, and a relative one as a path from the folder that its process works in (_names). The
+        folder is looked for under the path that the kernel gives for it too (kernel_path): open files are told by
+        that one, not by the way a path is written. Unseen: lsof prints that path in another form, so its listing
+        can never show a file in the folder; nothing is unused then.
+        held: the folder, open in this process since before the listing: the listing must show it under that path."""
+        mine = kernel_path(held) if held is not None else None
+        real = {r for r in [mine] + [kernel_path(p) for p in paths] if r}
+        if (held is not None and f"\nn{(mine or '').lower()}\n" not in self.own) or any(re.search(r"[\x00-\x1f\x7f\\]", r) for r in real):
+            return UNSEEN
+        for path in {p.lower() for p in real.union(paths)}:
             if f"\nn{path}/" in self.open_files or f"\nn{path}\n" in self.open_files or path in self.commands:
-                return True
-        return bool(udid) and udid.lower() in self.commands
+                return USED
+            if any(os.path.basename(path) in line and _names(line, cwd, path) for cwd, line in self.lines):
+                return USED
+        return USED if udid and udid.lower() in self.commands else None
 
 
 def quiet_since(path, seconds, max_depth=None, tick=None, inspect=None):

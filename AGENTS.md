@@ -23,6 +23,27 @@ space" in [docs/07-storage-cleanup.md](docs/07-storage-cleanup.md).
    how the person does it.
 4. Never delete by other means (`rm`, `simctl delete`, Finder). Show the
    person the other items, with their `why_not`.
+5. The automatic cleanup is the person's choice. You may tell them about it
+   (`satellites setup --auto-cleanup`: it deletes by itself, with no Trash and
+   no undo, and setup prints in one line what). Never opt in for them, never
+   add `--xcode-caches`, and never run `satellites auto-cleanup --apply`
+   yourself. Without `--apply`, `satellites auto-cleanup` only shows what a
+   round would delete.
+
+## The person asked you to build or test an app on this Mac
+
+Build in the folder that Satellites gives you, and nowhere else:
+
+```sh
+xcodebuild build -scheme MyApp -derivedDataPath "$(satellites build-folder)"
+```
+
+`satellites test-change` uses the same folder by itself. Satellites marks
+such a folder as its own while it is empty, and the automatic cleanup, if
+the person opted in, deletes it when nothing in it changed for 72 hours. A
+build folder that you name yourself is not cleaned automatically, and fills
+the disk.
+Keep nothing of your own in a build folder: everything in it goes with it.
 
 ## The person asked you to change Satellites itself
 

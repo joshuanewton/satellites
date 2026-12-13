@@ -85,6 +85,16 @@ without that line. To update, run `git -C ~/satellites pull` and then
   install.
 - `--apply-memguard` / `--observe-memguard`: switch memguard on, or back to
   observe mode.
+- `--auto-cleanup`: the automatic cleanup, a third LaunchAgent, which setup
+  installs only when you ask for it. Every hour it deletes, for good, the
+  build folders that Satellites made and leftover job simulators; setup
+  prints what you opt in to
+  ([Keep your disk from filling up](07-storage-cleanup.md#keep-your-disk-from-filling-up)).
+  `--no-auto-cleanup` stops that one job and removes its LaunchAgent again,
+  and does nothing else: give it no other option.
+- `--xcode-caches` / `--no-xcode-caches`: a second opt-in for the automatic
+  cleanup: also clear the idle folders in Xcode's DerivedData and shut-down
+  test clones; or take that back.
 - `--dry-run`: show every step, change nothing.
 
 ## What setup changes, and what it keeps
@@ -114,6 +124,9 @@ satellites capped-run --time 3600 --mem 12G -- xcodebuild test-without-building 
 
 # The check for each change: one build, the fast plan, the hosted classes you name.
 satellites test-change --sim "$SIM_UDID" --scheme MyApp SettingsHostedTests
+
+# Any other build: in the build folder of this checkout, which Satellites can clean up later.
+xcodebuild build -scheme MyApp -derivedDataPath "$(satellites build-folder)"
 ```
 
 None of these commands needs `satellites setup`. The limits in them are
@@ -135,14 +148,16 @@ limit and no memory limit. What the limits do not cover is in the
 | [setup](../scripts/setup) | `satellites setup`, `status`, `undo` | setup adds files and records them; undo removes those (`--apply` only) |
 | [simslim-guard](../scripts/simslim-guard) | lets only safe simslim commands through; slims only simulators that job-sim created | no |
 | [job-sim](../scripts/job-sim) | a disposable simulator per job, recorded, deleted after the job; `reap` lists what a killed job left | its own simulator at the end of its own run; `delete` is a dry run without `--apply`, and refuses a simulator that is not shut down, not idle or in use; `reap` only reports |
-| [heavy-slot](../scripts/heavy-slot) | runs a heavy job in a slot that opens by load and memory | no |
+| [heavy-slot](../scripts/heavy-slot) | runs a heavy job in a slot that opens by load and memory; no job starts on a nearly full disk | no |
 | [xcodebuild-lock](../scripts/xcodebuild-lock) | build slots for your user account; caps test workers (experimental) | no |
 | [memguard](../scripts/memguard) | stops runaway job work that a Satellites wrapper started | only with `--apply`; observes by default |
 | [capped-run](../scripts/capped-run) | time and memory limit for one command and the registered process groups of its job | its own job's process groups |
 | [health-check](../scripts/health-check) | read-only report with an OK / WAIT / STOP / UNKNOWN / LOW-DISK verdict | no |
 | [load-logger](../scripts/load-logger) | logs what runs when the Mac is busy | no |
 | [active-work-gate](../scripts/active-work-gate) | says if builds or tests run right now | no |
-| [dev-cleanup](../scripts/dev-cleanup) | lists idle build output, finished test runs and job simulators that Satellites made, each with the command to delete it by hand; reports the rest; `--json` for agents | the report: no, never; `delete <path> --apply`: one listed folder, checked again, moved to the Trash |
+| [auto-cleanup](../scripts/auto-cleanup) | the automatic cleanup (experimental): one round deletes the build folders that Satellites made and that were idle 72 hours (6 on a nearly full disk), and simulators that a job left behind; with `--xcode-caches` also idle folders in Xcode's DerivedData and shut-down test clones; a LaunchAgent only when you opt in | only with `--apply`, and then for good; without `--xcode-caches` no folder without its own `.satellites-build` file, and in no case a folder that a build of Satellites holds locked, or in which a process has a file open; without `--apply` it prints what it would delete |
+| [build-folder](../scripts/build-folder) | prints the build folder of a checkout for `-derivedDataPath`, makes it, marks it as made by Satellites while it is empty, and says when the automatic cleanup will not delete it | no |
+| [dev-cleanup](../scripts/dev-cleanup) | lists idle build output, finished test runs, Instruments recordings in the folders that you list, and job simulators that Satellites made, each with the command to delete it by hand; reports the rest; `--json` for agents | the report: no, never; `delete <path> --apply`: one listed folder or recording, checked again, moved to the Trash |
 | [fast-test-plan](../scripts/fast-test-plan) | generates and checks the fast test plan (experimental) | rewrites only a fast plan that it made |
 | [test-change](../scripts/test-change) | the test check for each change (experimental) | no; it prints the size of old results |
 
@@ -156,10 +171,11 @@ argument, and changes nothing; a usage error exits 64.
 Settings come from environment variables, or from
 `~/.config/satellites/config` (see [config.example](../scripts/config.example)).
 These commands read that file: `setup`, `status`, `health`, `cleanup`,
-`heavy-slot`, `job-sim`, `simslim-guard`, `test-change`, `xcodebuild-lock`,
-`memguard`, `load-logger` and `active-work-gate`. `undo`, `capped-run` and
-`fast-test-plan` do not: `capped-run` takes only options, and
-`fast-test-plan` reads `fast-test-plan.json` in your repo.
+`auto-cleanup`, `build-folder`, `heavy-slot`, `job-sim`, `simslim-guard`,
+`test-change`, `xcodebuild-lock`, `memguard`, `load-logger` and
+`active-work-gate`. `undo`,
+`capped-run` and `fast-test-plan` do not: `capped-run` takes only options,
+and `fast-test-plan` reads `fast-test-plan.json` in your repo.
 
 An environment variable wins, except for `PROTECTED_SIMS`: both lists count.
 `PROTECTED_SIMS` takes whole UDIDs, with commas or spaces between them, on one

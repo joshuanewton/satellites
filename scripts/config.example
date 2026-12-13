@@ -54,11 +54,24 @@
 # HEAVY_MAX=
 # HEAVY_GAP=600
 
-# Shared build folders, one per checkout (test-change makes them). Default
+# No heavy job starts while less than this many GB are free on the disk: it
+# waits, as it waits for memory, because a build on a full disk fails
+# halfway. Default: the STOP line of `satellites health` (5% of the disk, at
+# most 15 GB). 0 switches it off.
+# HEAVY_MIN_FREE_GB=
+
+# Shared build folders, one per checkout (test-change makes them, and
+# `satellites build-folder` prints the one of a checkout). Default
 # ~/.derived. `satellites cleanup` suggests deleting idle ones (the report
 # deletes nothing; `satellites cleanup delete` moves one to the Trash;
 # CLEANUP_SHARED_DERIVED_IDLE_HOURS) only if setup or test-change made this
-# folder (a .satellites-root file in it).
+# folder (a .satellites-root file in it). The automatic cleanup, if you opt
+# in (satellites setup --auto-cleanup), looks in that same folder, and
+# deletes only the build folders in it that Satellites made (a
+# .satellites-build file in them). It has no settings of its own: its idle
+# times are fixed (satellites auto-cleanup --help). Name the folder itself:
+# nothing is cleaned in a path with ".." in it, or that a symlink leads to,
+# and Xcode's own DerivedData, or a folder in it, is no shared build folder.
 # DERIVED_DATA_ROOT=
 
 # `satellites cleanup` (a report: it deletes nothing): more build-output
@@ -69,6 +82,25 @@
 # CLEANUP_RESULT_ROOTS=
 # CLEANUP_REPOS=
 
+# Folders where you keep Instruments recordings: the folder that you record
+# into with `xcrun xctrace record --output <folder>/<name>.trace`.
+# Comma-separated; none by default. In these folders only, `satellites
+# cleanup` gives a would-delete line to each recording that xctrace wrote (a
+# .trace document, a raw instruments*.ktrace file) and that nobody used for
+# so many days (default 7). Nothing in the temp folders is offered unless you
+# list one here. The automatic cleanup looks for no recordings: one goes only
+# with a build folder that it deletes, if you keep it inside that folder.
+# CLEANUP_TRACE_ROOTS=
+# CLEANUP_TRACE_IDLE_DAYS=
+
+# How long an item must be idle before `satellites cleanup` gives it a
+# would-delete line: a build folder in the folders above so many hours
+# (default 72), a simulator that job-sim created so many days (default 2).
+# `satellites job-sim delete` asks for the same days, also when the automatic
+# cleanup runs it for a simulator that a job left behind.
+# CLEANUP_SHARED_DERIVED_IDLE_HOURS=
+# CLEANUP_SIM_IDLE_DAYS=
+
 # memguard: a command (an absolute path, or with "~/") that gets one argument,
 # the alert text. Use it to send yourself a push message or an email. More
 # process names whose groups are never stopped: they add to the default list
@@ -77,5 +109,7 @@
 # MEMGUARD_PROTECT_NAMES=
 
 # health-check: free disk lines in GB (defaults scale with the disk size).
+# Below the LOW line the automatic cleanup, if you opted in, deletes its build
+# folders after 6 idle hours instead of 72.
 # HEALTH_LOW_FREE_GB=
 # HEALTH_STOP_FREE_GB=

@@ -158,8 +158,8 @@ Explain each of these in a sentence or two:
 - **memguard** starts in observe mode: it logs what it would stop, and stops
   nothing;
 - the **load logger** writes down what runs when the Mac is busy;
-- there is no cleanup LaunchAgent: `satellites cleanup` only reports, when the
-  person runs it.
+- nothing is deleted by itself: `satellites cleanup` only reports, when the
+  person runs it. The automatic cleanup is an option of its own (below).
 
 Ask, then run the same command without `--dry-run`. macOS may show a
 "Background Items Added" notice for each LaunchAgent; tell the person that it
@@ -177,6 +177,48 @@ Then ask about each option on its own. Show `--dry-run` first, and run
   `~/.zprofile` and `~/.zshrc`. For agents that run `bash -lc`, and for any
   other shell, it prints the line to add; show it to the person. New
   terminals and agent sessions pick the lock up.
+- `--auto-cleanup`: the automatic cleanup, one more LaunchAgent. It has no
+  trial mode: every hour, from its first round, it deletes for good. It is
+  experimental (no long run on a real Mac yet): say so. The dry run prints
+  what the person opts in to, in a line that starts with `opt-in`. Read
+  that line to the person word for word, and run setup with this option
+  only after a clear "yes" to it:
+
+  > Satellites deletes by itself, with no Trash and no undo: build folders
+  > that it made (satellites build-folder, test-change), when nothing in them
+  > changed for 72 hours (6 when the disk is nearly full), and simulators
+  > that its jobs left behind. A file that you saved inside such a build
+  > folder goes with it, and so do the test results that test-change keeps
+  > there. It deletes nothing else, unless you also opt in to Xcode's own
+  > caches (--xcode-caches).
+
+  If `~/.derived` was there before, the dry run also has a line that starts
+  with `would   adopt`: setup then makes that folder the one in which the
+  cleanup deletes. If it prints a `note` line that the automatic cleanup
+  will delete nothing in a folder, read that line to the person too.
+  `satellites auto-cleanup` shows at any time what the next round would
+  delete, and deletes nothing. Never run it with `--apply` yourself.
+  `satellites setup --no-auto-cleanup` switches it off again: it stops the
+  job, removes its file, and does nothing else, so give it no other option.
+  Its last line says whether the cleanup is off; if it says "NOT off", read
+  the `FAILED` line to the person.
+  If setup says that the config file was gone and that it stopped the
+  automatic cleanup, read that `note` line to the person: their protected
+  simulators must be listed again, and only a new "yes" to the `opt-in`
+  line brings the cleanup back. The same holds when setup says that the
+  automatic cleanup stays as it is, because the person opted in with
+  another config file: only a new "yes" installs it for this one.
+- `--xcode-caches`: a second opt-in, only with or after `--auto-cleanup`. Ask
+  for it on its own, with the words of its `opt-in` line, and only if the
+  person wants Xcode's own build folders cleared too:
+
+  > Also clear Xcode's own caches, as Delete Derived Data does: every folder
+  > in Xcode's DerivedData in which nothing changed for 72 hours, also one
+  > that you named yourself, and every shut-down simulator in Xcode's
+  > testing set that is named "Clone <number> of ..." and was idle 6 hours,
+  > whoever made it. A file that you saved in them goes with them.
+
+  `satellites setup --no-xcode-caches` takes it back.
 - `--time-machine`: Time Machine skips Xcode build output (DerivedData,
   `~/.derived`, parallel-test clones). This uses `tmutil addexclusion`, only
   for a folder that setup's safety check says is safe: never the home folder
@@ -268,7 +310,7 @@ End with one table. One row for each change that you made:
 | Homebrew: installed satellites | `brew uninstall satellites` |
 | Homebrew: installed simslim | `brew uninstall simslim` |
 | Config `~/.config/satellites/config`, protects: <UDIDs> | kept by undo; the person deletes the file if they no longer want it |
-| LaunchAgents memguard (observe), load-logger | `satellites undo`, then `satellites undo --apply` |
+| LaunchAgents memguard (observe), load-logger, and auto-cleanup (with or without Xcode's caches) if the person opted in | `satellites undo`, then `satellites undo --apply`; the automatic cleanup alone: `satellites setup --no-auto-cleanup` |
 | Build lock in `~/.local/share/satellites/bin`, PATH block in `~/.zshenv`, `~/.zprofile` and `~/.zshrc` | `satellites undo --apply` |
 | Time Machine skips build output | `satellites undo --apply` |
 | Spotlight folders (the person added them) | remove them in System Settings |
@@ -279,6 +321,13 @@ Leave out the rows for steps that did not happen. Then give the next steps:
 - After about a week, read `~/Library/Logs/satellites/memguard.log`. If every
   line is right, run `satellites setup --apply-memguard`. Later runs of setup
   keep that mode, and `satellites setup --observe-memguard` switches back.
+- If the automatic cleanup is installed: without the second opt-in it
+  cleans only build folders that Satellites made, so tell agents to build
+  with `-derivedDataPath "$(satellites build-folder)"` or with `satellites
+  test-change`.
+  `~/Library/Logs/satellites/auto-cleanup.log` has a line for each item that
+  it deleted, and `satellites auto-cleanup` shows what the next round would
+  delete.
 - Run `satellites cleanup` when the disk fills up: it lists what could go,
   with a delete command for each item that it can prove is safe, and deletes
   nothing itself. A folder goes to the Trash, and the space comes free when

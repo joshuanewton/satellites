@@ -30,6 +30,14 @@ The queue has a floor, a ceiling, and a look at the Mac in between:
     pressure has passed.
 - **Gap:** after any heavy start, the next start above the floor waits 10
   minutes, because a new job needs that long to show in the readings.
+- **Disk:** no heavy job starts while the disk is nearly full, not even within
+  the floor, because a build on a full disk fails halfway. The line is
+  `HEAVY_MIN_FREE_GB`; by default it is the STOP line of
+  [`satellites health`](09-health-check-and-logging.md): 5% of the disk, at
+  most 15 GB. The job waits, as it waits for memory, and its message says
+  disk. It holds no slot while it waits. The
+  [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up),
+  if you opted in, runs meanwhile, and deletes sooner on a nearly full disk.
 - **Light jobs never queue.**
 - The rule only decides starts. It never stops or slows a running job; the
   [memory guard](06-memory-guard.md) stays the safety net.
@@ -92,10 +100,11 @@ failing test to each finding, and someone else runs the test.
    satellites heavy-slot -- satellites job-sim run "$JOB_ID" -- ./agent-job.sh
    ```
 
-2. Look at the queue with `satellites heavy-slot --status`. It shows each
-   slot, the processes that hold it, and the readings.
-3. Tune `HEAVY_MIN`, `HEAVY_MAX`, `HEAVY_GAP` and `HEAVY_MEM_DIVISOR` in
-   `~/.config/satellites/config`.
+2. Look at the queue with `satellites heavy-slot --status`, or with
+   `satellites status`. It shows each slot, the processes that hold it, the
+   readings, and the free disk space against the disk line.
+3. Tune `HEAVY_MIN`, `HEAVY_MAX`, `HEAVY_GAP`, `HEAVY_MEM_DIVISOR` and
+   `HEAVY_MIN_FREE_GB` in `~/.config/satellites/config`.
    [Size your Mac](13-sizing-the-mac.md) has the table by RAM.
 4. Raise the build slots together with the heavy slots
    ([Builds share the CPU](04-build-lock.md)). In one example
@@ -116,6 +125,9 @@ failing test to each finding, and someone else runs the test.
 - **A job that waits too long should fail, not hang.** heavy-slot gives up after
   `HEAVY_WAIT_MAX` (6 h) with exit code 75: nothing ran, so start it again
   later.
+- **Waiting does not free disk space.** A job that waits for disk starts only
+  once someone deletes something: run `satellites cleanup`, or opt in to the
+  automatic cleanup. Do not set `HEAVY_MIN_FREE_GB=0` to hurry it.
 - **heavy-slot needs python3**, because it takes its lock through Python's
   `fcntl` module. It checks this at start and exits 69 if it cannot lock. If
   it cannot make or write its lock folder, it says so and exits 73 at once.

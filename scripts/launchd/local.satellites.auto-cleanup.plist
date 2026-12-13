@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The automatic cleanup: one round of auto-cleanup every hour, with its option
+  apply: it deletes, for good, what Satellites made and nobody uses anymore
+  (satellites auto-cleanup, with its option help, says what). `satellites
+  setup` installs it only when you ask for it (setup's option auto-cleanup),
+  to ~/Library/LaunchAgents, and fills in the placeholders, among them the
+  path of your config file. The mode argument is no-xcode-caches unless you
+  also opted in to Xcode's own caches (setup's option xcode-caches).
+  Switch it off again: `satellites setup` with setup's option no-auto-cleanup,
+  which stops this job and removes this file, and nothing else.
+  ProcessType Background and LowPriorityIO: a round reads every file of the
+  build folders that it looks at, and must not slow down what you do.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.satellites.auto-cleanup</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__SCRIPTS__/auto-cleanup</string>
+    <string>--apply</string>
+    <string>--__MODE__</string>
+  </array>
+  <key>StartInterval</key><integer>3600</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>LowPriorityIO</key><true/>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>SATELLITES_CONFIG</key><string>__CONFIG__</string>
+    <key>SATELLITES_STATE_DIR</key><string>__STATE__</string>
+  </dict>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/satellites/auto-cleanup.err</string>
+</dict>
+</plist>

@@ -35,10 +35,22 @@ when `xcodebuild` and its children exit. `heavy-slot` uses another descriptor
 Agents like fresh build folders: `-derivedDataPath /tmp/build-1234`. Each
 fresh folder is a full build from zero, and gigabytes that nobody deletes.
 Give each checkout one build folder instead, and reuse it: pass
-`-derivedDataPath ~/.derived/<checkout>` every time. Agents in separate
-worktrees get one folder per worktree. `test-change` does this for you, and
+`-derivedDataPath "$(satellites build-folder)"` every time. It prints one
+folder per checkout, in `~/.derived`, so agents in separate worktrees get one
+folder per worktree. `test-change` does this for you, and
 [`satellites cleanup`](07-storage-cleanup.md) lists the folders that have
 gone idle.
+
+Satellites marks such a folder as its own (a `.satellites-build` file, which
+names the folder) while the folder is empty: in `satellites build-folder`
+and in `test-change`. Each call gives that file the date of now, so a folder
+that is handed out counts as just used. With the build lock, `xcodebuild`
+also holds a lock on a marked folder while it runs (descriptor 20), and
+`test-change` holds one until it ends. The
+[automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up),
+if you opt in, deletes a marked folder only when it gets that lock alone,
+and no process has a file open in the folder or names it. A folder that
+you name yourself gets no mark and no lock.
 
 ## Example numbers
 
@@ -91,8 +103,8 @@ The load stayed at 40-70 and the memory guard stopped nothing. This compares
    you. The default is 1 slot per 20 GB of RAM, from 1 to 4 (so 1 for 24 GB
    and 3 for 64 GB). See
    [Size your Mac](13-sizing-the-mac.md).
-4. Tell agents in their brief: "Use `-derivedDataPath ~/.derived/<checkout>`.
-   Do not run `clean`. Run long builds in the background."
+4. Tell agents in their brief: "Use `-derivedDataPath "$(satellites
+   build-folder)"`. Do not run `clean`. Run long builds in the background."
 5. Check it: start two builds in two terminals with `BUILD_LOCK_SLOTS=1`. The
    second prints `waiting for a build slot`.
 

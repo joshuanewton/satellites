@@ -18,7 +18,7 @@
 Rules:
   - job-sim records every simulator it creates (UDID, name, job, and the
     job-sim process that runs it) in ~/.cache/satellites/sims. Only a recorded
-    simulator is ever slimmed or deleted by Satellites; a simulator
+    simulator is ever slimmed, or deleted by job-sim; a simulator
     with the prefix but no record is only reported.
   - The simulator gets the newest available iOS runtime (or JOB_SIM_RUNTIME).
   - Its name starts with JOB_SIM_PREFIX and ends with a random part, so no two
@@ -39,7 +39,9 @@ Rules:
     look asks simctl, which takes time too, so after it the idle check and
     the in-use check run once more. It reads PROTECTED_SIMS again right
     before the delete. A config file that cannot be read, or that is a
-    symlink to nothing, keeps the simulator.
+    symlink to nothing, keeps the simulator. So does a config file that is
+    gone, when a round of the automatic cleanup that deletes started this
+    delete (SATELLITES_NEED_CONFIG): exit 64.
   - Every shutdown and delete that job-sim makes, on every path (the end of
     a run, after slimming, after a failed record), comes right after a new
     read of PROTECTED_SIMS. run reads it again too right before the command
@@ -73,7 +75,10 @@ Exit codes: run: the command's own (124 at the time limit, 128 + N after
 signal N, 127 when it cannot start); 70 when the simulator was kept or could
 not be deleted, after a command that passed or before a command that never
 started (the simulator was protected by then); 64 bad options or settings;
-1 other errors (delete: refused or failed).
+1 other errors. delete: 1 refused (a check says no); 70 not deleted for
+another reason: a check that could not be made (simctl's list, the
+simulator's folder, the processes of its job, the in-use check, the
+protected simulators), or a delete that failed.
 
 Settings (environment, or ~/.config/satellites/config):
   JOB_SIM_PREFIX        name prefix (default "job-sim-"; 3-30 characters)
@@ -110,6 +115,7 @@ import satlib  # noqa: E402
 UUID_RE = re.compile(r"^[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,49}$")
 TEARDOWN_FAILED = 70
+COULD_NOT = []  # delete: a check that could not be made, or a delete that failed. Not a refusal: exit 70, not 1
 NO_SIMSLIM = "simslim-guard: simslim not found"  # what simslim-guard says, with exit 127, when simslim is not installed
 
 if satlib.wants_help(sys.argv[1:]):  # before the config is read: help needs none
@@ -137,6 +143,7 @@ def still_unprotected(udid):
         now = satlib.current_protected()
     except ValueError as e:
         say(f"cannot read the protected simulators again ({e}); {udid} is kept")
+        COULD_NOT.append("the protected simulators")
         return False
     if udid.upper() in now:
         say(f"{udid} is protected now; it is kept")
@@ -304,6 +311,7 @@ def report_checks(udid, state):
         else:
             why = "no device folder"
     except OSError as e:
+        COULD_NOT.append("its folder")
         why = f"cannot read: {e.strerror}"
     if why:
         return f"{why} (it must be idle {days:g} days: CLEANUP_SIM_IDLE_DAYS)"
@@ -311,6 +319,7 @@ def report_checks(udid, state):
         if satlib.InUse(asked=udid).uses([path], udid):
             return "in use (a process has a file open in its folder, or names its UDID)"
     except satlib.ScanFailed as e:
+        COULD_NOT.append("the in-use check")
         return f"the in-use check failed ({e})"
     return None
 
@@ -322,11 +331,13 @@ def look(udid, owner_ok):
     simulator, owner_ok), and the simulator, if it exists, still has the recorded name."""
     rec = satlib.read_sim_record(udid)
     if rec is None:
-        return "job-sim has no record of it (Satellites deletes only the simulators it created)", None, None
+        return "job-sim has no record of it (it deletes only the simulators that it created)", None, None
     if not owner_ok:
         if satlib.owner_alive(rec):
             return f"its job still runs (job-sim pid {rec.get('owner_pid')})", rec, None
         left = live_groups(rec.get("job", ""))
+        if left is None:
+            COULD_NOT.append("the processes of its job")
         if left is None or left:
             return ("processes of its job may still run (process groups: "
                     f"{', '.join(map(str, left)) if left else 'the process list or the group records cannot be read'}). "
@@ -354,7 +365,7 @@ def delete(udid, apply, owner_ok=False):
         if kept:
             say(f"{udid} does not exist, but its record could not be removed ({kept}): "
                 f"{os.path.join(satlib.SIMS_DIR, udid.upper())}")
-            return 1
+            return TEARDOWN_FAILED
         say(f"{udid} does not exist; its record is removed")
         return 0
     name, state = known
@@ -397,7 +408,7 @@ def delete(udid, apply, owner_ok=False):
     rc, _ = run(["xcrun", "simctl", "delete", udid], TIMEOUT)
     if rc != 0:
         say(f"could not delete {name} ({udid}). This retries: {SAT} job-sim delete {udid} --apply")
-        return 1
+        return TEARDOWN_FAILED
     kept = satlib.remove_sim_record(udid)
     say(f"deleted {name} ({udid})" + (f"; its record could not be removed ({kept}): "
                                      f"{os.path.join(satlib.SIMS_DIR, udid.upper())}" if kept else ""))
@@ -590,7 +601,12 @@ def main(argv):
     if cmd == "delete":
         if not rest or len(rest) > 2 or not set(rest[1:]) <= {"--dry-run", "--apply"}:
             return usage("delete takes one UDID, and then --dry-run or --apply")
-        return delete(rest[0], apply="--apply" in rest)
+        try:
+            rc = delete(rest[0], apply="--apply" in rest)
+        except SimctlFailed as e:  # the simulators could not be listed: no refusal either
+            print(e, file=sys.stderr)
+            return TEARDOWN_FAILED
+        return TEARDOWN_FAILED if rc and COULD_NOT else rc
     if cmd == "reap":
         if rest == ["--apply"]:
             say("reap only reports; it never stops or deletes. Delete one leftover by hand: "

@@ -30,8 +30,11 @@ Newer versions can differ:
 
 Raw recordings stay in the user temp folder after a run, at 1-4 GB each.
 `satellites cleanup` reports the `instruments*.ktrace` files there once they
-have been idle for an hour, but it does not delete what xctrace made: delete
-them by hand when you are done with them.
+have been idle for an hour, and deletes none of them unless you list that
+folder. Keep your `.trace` files in one folder of their own (`~/Traces`
+below) and list it in `CLEANUP_TRACE_ROOTS`: then the cleanup report offers
+each recording there once it has been idle for 7 days. Nothing deletes a
+recording by itself.
 
 ## How to set it up
 
@@ -46,13 +49,14 @@ xcrun simctl launch "$SIM_UDID" com.example.MyApp
 
 # 2. Drive the app to the slow screen (UI test, deep link, or by hand).
 
-# 3. Attach and record for 20 seconds.
+# 3. Attach and record for 20 seconds, into a folder for recordings.
+mkdir -p ~/Traces
 xcrun xctrace record --template 'Time Profiler' --device "$SIM_UDID" \
-  --attach MyApp --time-limit 20s --output slow-screen.trace
+  --attach MyApp --time-limit 20s --output ~/Traces/slow-screen.trace
 
 # 4. List the tables, then export the one you need.
-xcrun xctrace export --input slow-screen.trace --toc > toc.xml
-xcrun xctrace export --input slow-screen.trace \
+xcrun xctrace export --input ~/Traces/slow-screen.trace --toc > toc.xml
+xcrun xctrace export --input ~/Traces/slow-screen.trace \
   --xpath '/trace-toc/run[@number="1"]/data/table[@schema="time-profile"]' > time-profile.xml
 ```
 

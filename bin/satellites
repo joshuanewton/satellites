@@ -27,11 +27,13 @@ Look at the Mac:
   health            a verdict before heavy work: OK, WAIT, STOP, UNKNOWN or LOW-DISK
   cleanup           a report of what you could delete to free disk space; it deletes nothing
   cleanup delete    move one folder that the report lists to the Trash; a dry run unless you add --apply
+  auto-cleanup      one round of the automatic cleanup: what Satellites made and nobody uses anymore; it only says what it would delete unless you add --apply
   load-logger       write down what runs while the Mac is busy
   active-work-gate  say whether a build or a test run is active right now
 
 Run heavy work:
   heavy-slot        run a heavy command in one of a few slots; the others wait
+  build-folder      print the build folder of this checkout, for xcodebuild -derivedDataPath
   job-sim           run a job on its own simulator, and delete that simulator afterwards
   capped-run        run a command with a time limit and a memory limit
   xcodebuild-lock   run xcodebuild in one of a few build slots, with a cap on test workers
@@ -65,7 +67,7 @@ case $cmd in
   undo) exec "$scripts/setup" --undo "$@" ;;
   health) exec "$scripts/health-check" "$@" ;;
   cleanup) exec "$scripts/dev-cleanup" "$@" ;;
-  active-work-gate|capped-run|dev-cleanup|fast-test-plan|health-check|heavy-slot|job-sim|load-logger|memguard|simslim-guard|test-change|xcodebuild-lock)
+  active-work-gate|auto-cleanup|build-folder|capped-run|dev-cleanup|fast-test-plan|health-check|heavy-slot|job-sim|load-logger|memguard|simslim-guard|test-change|xcodebuild-lock)
     exec "$scripts/$cmd" "$@" ;;
   --version|version) print "satellites $(<$root/VERSION)" ;;
   *) print -u2 "satellites: unknown command '$cmd'"; usage >&2; exit 64 ;;

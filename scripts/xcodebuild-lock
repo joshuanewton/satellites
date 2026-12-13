@@ -17,6 +17,13 @@
 #     child that inherited the file have exited. xcodebuild runs with your own
 #     umask.
 #   - Nested xcodebuild calls do not wait again (BUILD_LOCK_HELD is exported).
+#   - A build folder (-derivedDataPath) that has the file .satellites-build of
+#     Satellites (`satellites build-folder` or test-change made it) is locked:
+#     xcodebuild holds a lock on the folder (fd 20) while it runs, and the
+#     automatic cleanup (see: satellites auto-cleanup --help) keeps a locked
+#     folder. This holds for every call, also one that takes no slot. The
+#     build lock makes no folder and writes no such file: a folder that you
+#     name yourself stays yours, and gets no lock.
 #   - If the lock cannot work at all (its folder cannot be made or written,
 #     python3 is missing, a part of Satellites is gone), xcodebuild runs
 #     without the lock, after one warning line: a broken lock must not stop
@@ -97,13 +104,14 @@ lock_on=$(sat_yesno BUILD_LOCK 1) || sat_bad "BUILD_LOCK $SAT_YESNO, not '$BUILD
 # simulator clones at once and pushed the load past 1,000. Only a whole number
 # from 1 to the limit passes as it is: 0, a word, or a number too long to
 # compare must not get past the limit.
-is_test=0 has_workers=0 has_dests=0 skip="" action=""
+is_test=0 has_workers=0 has_dests=0 skip="" action="" dd=""
 args=()
 for a in "$@"; do
   if [ -n "$skip" ]; then
     case $skip in
       w) case $a in 1 | 2 | 3 | 4) [ "$a" -le "$WORKERS" ] || a=$WORKERS ;; *) a=$WORKERS ;; esac ;;
       d) a=1 ;;
+      p) dd=$a ;;
     esac
     skip=""
     args+=("$a")
@@ -115,8 +123,9 @@ for a in "$@"; do
     -parallel-testing-worker-count | -maximum-parallel-testing-workers) has_workers=1 skip=w ;;
     -maximum-concurrent-test-simulator-destinations) has_dests=1 skip=d ;;
     # Options that take a value, so that "-scheme test" is not read as an action.
+    -derivedDataPath) skip=p ;;
     -scheme | -project | -workspace | -target | -configuration | -destination | -sdk | -arch | \
-      -derivedDataPath | -resultBundlePath | -testPlan | -only-testing | -skip-testing | \
+      -resultBundlePath | -testPlan | -only-testing | -skip-testing | \
       -xctestrun | -archivePath | -toolchain | -xcconfig | -jobs | -testLanguage | -testRegion | \
       -only-test-configuration | -skip-test-configuration | -test-iterations | \
       -destination-timeout | -clonedSourcePackagesDirPath | -exportPath | -exportOptionsPlist | \
@@ -129,6 +138,10 @@ if [ "$is_test" -eq 1 ]; then
   [ "$has_dests" -eq 1 ] || args+=(-maximum-concurrent-test-simulator-destinations 1)
 fi
 [ ${#args[@]} -eq 0 ] || set -- "${args[@]}"
+
+# A build folder with the origin file of Satellites: a lock that xcodebuild holds while it runs
+# (sat_build_folder in config.sh). Nothing is made or written here, however the path is written.
+[ -z "$dd" ] || [ ! -f "$dd/.satellites-build" ] || sat_build_folder "$dd"
 
 if [ "$lock_on" -eq 0 ] || [ -n "${BUILD_LOCK_HELD:-}" ]; then
   exec "$REAL" "$@"

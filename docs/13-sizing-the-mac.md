@@ -69,7 +69,9 @@ To change a value, set it in `~/.config/satellites/config`. Use
    14-18 cores.
 5. Plan for a disk of at least 1 TB. Build output alone can be 40-80 GB a day
    ([Free up disk space](07-storage-cleanup.md#example-numbers)). Keep free
-   space above the LOW-DISK line of `satellites health`.
+   space above the LOW-DISK line of `satellites health`; below it the
+   [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up),
+   if you opted in, deletes its build folders sooner.
 6. After a change of Mac, run your normal load for about 10 days. The Mac is
    large enough if swap stays near 0 most of the time, the load stays under
    about 40 (or your own line), and memguard's log stays quiet.

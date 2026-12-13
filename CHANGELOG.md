@@ -6,6 +6,106 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
+Still an **alpha**. The new automatic cleanup is **experimental** and off
+until you opt in: read its
+[known limits](https://github.com/joshuanewton/satellites/blob/main/docs/15-known-limits.md)
+first.
+
+### Added
+
+- **Your disk can stay clear by itself.** `satellites setup --auto-cleanup`
+  installs an automatic cleanup that runs every hour. It deletes, for good,
+  build folders that Satellites itself made, when nothing in them changed
+  for 72 hours (6 when the disk is nearly full), and simulators that
+  `job-sim` left behind. It is **experimental**: its tests use a fake home
+  folder and stub commands, the install check lets launchd run one round of
+  it, and it has had no long run on a real Mac yet. It is off until you opt
+  in, setup says in one line what you opt in to (with it, setup adopts a
+  `~/.derived` that was there before), and `satellites setup
+  --no-auto-cleanup` switches it off again: it stops the job first, also
+  when its file was changed by hand, does nothing else, and says that the
+  cleanup is off only when no job of it is loaded and no LaunchAgent file
+  of it is left. If the config file is gone, setup stops the cleanup, and
+  only a new opt-in brings it back; while a job of the cleanup is loaded
+  that setup has no record of, setup makes no new config file, and says how
+  to stop that job. The opt-in holds for one config file, which names your
+  protected simulators: a setup with another one leaves the cleanup as it is
+  ([how it works](https://github.com/joshuanewton/satellites/blob/main/docs/07-storage-cleanup.md#keep-your-disk-from-filling-up)).
+- **It deletes by origin, not by the look of a folder.** Satellites puts a
+  `.satellites-build` file into a build folder that it gets while the folder
+  is empty: in `test-change` and in the new `satellites build-folder`. The
+  file names its folder, so a copy of it proves nothing. Without the second
+  opt-in no other folder is deleted. While a build of Satellites runs in a
+  folder, it is locked, and the cleanup keeps it. It also keeps a folder in
+  which a process has a file open, or that a command line names, however
+  the path of the shared build folder is written, and a folder whose name
+  `lsof` prints in another form (a backslash, a tab). Where it deleted a
+  folder, it leaves an empty one with a new mark and the mode of that
+  folder, so a build that kept the path still gets a folder that is
+  cleaned. On a nearly full disk, the folders that were idle 6 hours go
+  last, after everything else that a round deletes.
+- **`satellites build-folder` prints the build folder of a checkout,** for
+  `xcodebuild -derivedDataPath "$(satellites build-folder)"`. Tell your
+  agents to use it: a build folder that they name themselves is not cleaned
+  automatically. When the folder that it prints will not be cleaned, it
+  says why in one line. It answers for the LaunchAgent that is installed,
+  which reads the config file and not your shell, and for the job that
+  launchd has loaded. Xcode's DerivedData, or a folder in it, is never a
+  shared build folder: setup, status, build-folder and the preview say so
+  in one line.
+- **Xcode's own caches are a second opt-in.** `satellites setup
+  --xcode-caches` adds the idle folders in Xcode's DerivedData (not one with
+  an open file), as "Delete Derived Data" does, and every shut-down
+  simulator in Xcode's testing set that has the name of a test clone
+  ("Clone 1 of ..."); `--no-xcode-caches` takes it back.
+- **You can see what it does.** `satellites auto-cleanup` shows what the
+  next round of the loaded job would delete and deletes nothing. Its last
+  line prints the command that deletes what it showed: `satellites
+  auto-cleanup --apply` runs that same round, with the LaunchAgent's config
+  file and option. A protection only adds: `PROTECTED_SIMS` of your shell
+  counts in that round too, and a shell that names another config file or
+  state folder gets no round that deletes, and no command for one: the
+  preview's last line says why instead. Its log has a line for each
+  deleted item and for each part that failed (also a folder that it could
+  not open or read), and a round with a failed part ends with exit 1.
+  `satellites status` shows the last line of that log, names the file that
+  holds the reasons, and says when nothing will be cleaned in your shared
+  build folder.
+- **No heavy job starts on a nearly full disk.** `heavy-slot` waits, as it
+  waits for memory, while less than `HEAVY_MIN_FREE_GB` is free (by default
+  the STOP line of `satellites health`), and its message says disk. It holds
+  no slot meanwhile. `satellites status` and `heavy-slot --status` show the
+  free space against that line.
+- **Build folders that hold only downloaded packages and logs are cleaned
+  too.** A build folder with nothing but Xcode's `SourcePackages` and `Logs`
+  was kept as "not Xcode DerivedData". In a folder that you opted into, the
+  report now treats it like any idle build folder, with the same checks (in
+  use, edits in package checkouts).
+- **Old Instruments recordings can go too.** List the folder where you keep
+  them in `CLEANUP_TRACE_ROOTS` (none by default). The report then offers
+  each recording that `xctrace` wrote there (a `.trace` document, a raw
+  `instruments*.ktrace` file) once it is idle 7 days
+  (`CLEANUP_TRACE_IDLE_DAYS`). The temp folders stay untouched unless you
+  list one.
+- The install check in CI also installs the automatic cleanup on a real
+  Mac and lets launchd run one round of it. That round must delete one aged
+  build folder, keep the folder next to it, and end without a failure.
+
+### Changed
+
+- **`job-sim delete` tells "could not" from "must not".** It exits 70, not
+  1, when a check could not be made (simctl's list, the simulator's folder,
+  the processes of its job, the in-use check, the protected simulators) or
+  the delete failed. Exit 1 is a refusal. It reads and removes its records
+  in their folder, and through no symlink: not one in the place of that
+  folder, and not one on the way to it from your home folder.
+- **A checkout has one build folder, with a visible name.** Its name comes
+  from the checkout's real path: a checkout that you reach through a symlink
+  no longer gets a second folder, and a name that starts with a dot gets `_`
+  in front. In such a checkout the next build starts from zero once.
+
 ## [0.1.1] - 2026-12-12
 
 Still an **alpha**: read the [known limits](https://github.com/joshuanewton/satellites/blob/main/docs/15-known-limits.md)
@@ -179,6 +279,7 @@ stub commands, harmless processes) and one smoke check on a real Mac.
 - A Homebrew formula, tests with a fake home folder and stubs, CI, a Code of
   Conduct, a security policy, and issue and PR templates.
 
-[Unreleased]: https://github.com/joshuanewton/satellites/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/joshuanewton/satellites/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/joshuanewton/satellites/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/joshuanewton/satellites/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/joshuanewton/satellites/releases/tag/v0.1.0

@@ -3,7 +3,8 @@ name: Install check
 # Installs Satellites the way the README says, on a clean GitHub Mac, and runs
 # the read-only commands and the disposable-simulator demo. From the clone it
 # then runs what the tests can only run against stubs: setup and undo with the
-# real launchctl, and the real xcodebuild through the build lock.
+# real launchctl, one round of the automatic cleanup as a LaunchAgent, and the
+# real xcodebuild through the build lock.
 # The clone job runs for every pull request and every push to main: the pages
 # say that this check runs on every change.
 on:
@@ -79,6 +80,38 @@ jobs:
           satellites status | tee "$RUNNER_TEMP/status.txt"
           grep -q '^agent memguard: installed, loaded, observe mode' "$RUNNER_TEMP/status.txt"
           grep -q '^agent load-logger: installed, loaded, logs what runs' "$RUNNER_TEMP/status.txt"
+      # The automatic cleanup deletes only what Satellites made and nobody uses anymore. The step
+      # makes one such folder (a build folder from `satellites build-folder`, with a file in it,
+      # every date years back) and, next to it, a folder that Satellites did not make. launchd
+      # starts one round now (kickstart). The step waits for the last line of that round in the
+      # log and for its exit code, and then asks for all of it: the one folder deleted, the
+      # other one kept, no part failed, exit 0. The undo step removes the LaunchAgent.
+      - name: Automatic cleanup (the LaunchAgent loads, and launchd runs one round)
+        run: |
+          satellites setup --auto-cleanup
+          satellites status | tee "$RUNNER_TEMP/status.txt"
+          grep -q '^agent auto-cleanup: installed, loaded, deletes the build folders that Satellites made and leftover job simulators$' "$RUNNER_TEMP/status.txt"
+          grep -q '^agent memguard: installed, loaded, observe mode' "$RUNNER_TEMP/status.txt"
+          mkdir "$RUNNER_TEMP/MyApp"
+          old=$(cd "$RUNNER_TEMP/MyApp" && satellites build-folder)
+          kept=$HOME/.derived/not-made-by-satellites
+          mkdir -p "$old/Build" "$kept/Build"
+          echo x >"$old/Build/app"
+          find "$old" "$kept" -exec touch -h -t 202001010000 {} +
+          log=$HOME/Library/Logs/satellites/auto-cleanup.log
+          launchctl kickstart "gui/$(id -u)/local.satellites.auto-cleanup"
+          for _ in $(seq 60); do
+            launchctl print "gui/$(id -u)/local.satellites.auto-cleanup" >"$RUNNER_TEMP/job.txt"
+            if grep -q ' done: deleted ' "$log" 2>/dev/null && grep -q 'last exit code = [0-9]' "$RUNNER_TEMP/job.txt"; then break; fi
+            sleep 1
+          done
+          cat "$log"
+          grep -q ' done: deleted 1 item, ' "$log"
+          if grep -q ' failed ' "$log"; then echo "a part of the round failed" >&2; exit 1; fi
+          grep 'last exit code = ' "$RUNNER_TEMP/job.txt"
+          grep -q 'last exit code = 0$' "$RUNNER_TEMP/job.txt"
+          test ! -e "$old/Build"
+          test -d "$kept/Build"
       - name: Build lock (a new zsh runs the real xcodebuild through it)
         env:
           SHELL: /bin/zsh # setup writes its PATH lines for the user's shell
@@ -90,10 +123,11 @@ jobs:
       - name: Undo (nothing is left loaded)
         run: |
           satellites undo --apply
-          for agent in memguard load-logger; do
+          for agent in memguard load-logger auto-cleanup; do
             if launchctl print "gui/$(id -u)/local.satellites.$agent" >/dev/null 2>&1; then
               echo "local.satellites.$agent is still loaded" >&2
               exit 1
             fi
+            test ! -e "$HOME/Library/LaunchAgents/local.satellites.$agent.plist"
           done
           test ! -e "$HOME/.local/share/satellites/bin/xcodebuild"

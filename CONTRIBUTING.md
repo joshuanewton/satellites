@@ -16,7 +16,7 @@ Run the checks. Both must pass:
 
 ```sh
 tests/lint.sh     # bash -n, zsh -n, Python 3.9 syntax, plutil; shellcheck if installed
-tests/run.sh      # the script tests, about six minutes; each test has its own time limits
+tests/run.sh      # the script tests, about eight minutes; each test has its own time limits
 ```
 
 To bound the whole run, use `timeout 900 tests/run.sh`. Run one
@@ -37,13 +37,22 @@ email address as a commit's author are fine.
 - Every script answers `--help` or `-h` as its first argument: usage on stdout,
   exit 0, before it reads the config or changes anything. Usage errors exit 64.
 - **Satellites stops or deletes only what Satellites itself started, created
-  or recorded**, or what the user listed for it. Everything else is reported.
+  or recorded**, or what the user listed or opted in for it. Everything else
+  is reported.
   If a feature cannot be made safe that simply, make it report-only.
 - Anything that deletes must default to a dry run, must carry an ownership
   record (a record file, a marker file, a manifest line), must check right
   before the delete that the item is not in use, and must never touch a
-  protected simulator. A folder is never removed: it is moved to the user's
-  Trash (`satlib.move_to_trash`), so a wrong choice can be undone.
+  protected simulator. A folder that a person deletes with a command is never
+  removed: it is moved to the user's Trash (`satlib.move_to_trash`), so a
+  wrong choice can be undone. The one exception is the automatic cleanup
+  (`scripts/auto-cleanup`), which a person must opt in to: it removes for
+  good a build folder that Satellites made (the folder holds the
+  `.satellites-build` file that Satellites wrote while it was empty, and
+  that names it) and, on a second opt-in, Xcode's own caches. It does not
+  judge a folder by its contents, as its `--help` says. Do not add a
+  second exception, and do not add a check that guesses from a folder's
+  contents whether it may go.
 - A process group is signalled only while it is proven to be the one that a
   wrapper started and registered (`satlib.end_groups` checks this right before
   each signal). A wrapper reaps its command only after it has removed the

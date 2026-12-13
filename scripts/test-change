@@ -34,7 +34,10 @@
 #   --target NAME        test target of the hosted classes [TEST_CHANGE_TARGET, default: <scheme>Tests]
 #   --derived-data DIR   build folder, reused between runs [default:
 #                        $DERIVED_DATA_ROOT/<folder name>-<hash of the full path>,
-#                        DERIVED_DATA_ROOT=~/.derived]
+#                        DERIVED_DATA_ROOT=~/.derived; `satellites build-folder`
+#                        prints the same folder]. A folder that you name here
+#                        stays yours: test-change marks it in no way, and the
+#                        automatic cleanup does not take it for its own
 #   --workers N          parallel test runners, 1-4. Default, and the most:
 #                        TEST_WORKERS_MAX, or 1 below 32 GB of RAM, else 2 (the
 #                        limit of the build lock). A higher N is lowered to it.
@@ -55,6 +58,13 @@
 # ends. test-change never deletes results: it prints how much space the older
 # run folders use. Delete the ones you no longer need by hand
 # (`satellites cleanup` lists the complete, idle ones).
+# The build folder of the checkout (not one that you name with --derived-data)
+# gets the file .satellites-build when test-change finds it empty or makes it:
+# everything in it is then build output and results of Satellites. If you
+# opted in to the automatic cleanup (see: satellites auto-cleanup --help), it
+# deletes such a folder, with its results, when nothing in it changed for 72
+# hours. test-change holds a lock on the folder until it ends: the cleanup
+# keeps a locked folder.
 #
 # Exit codes: 0 every run passed; 1 the build or a run failed, or the fast plan
 # is out of date; 64 bad options or settings, or a protected simulator (also
@@ -81,7 +91,7 @@ CONTAINER=() SCHEME=${TEST_CHANGE_SCHEME:-}
 [ -n "${TEST_CHANGE_WORKSPACE:-}" ] && CONTAINER=(-workspace "$TEST_CHANGE_WORKSPACE")
 [ -n "${TEST_CHANGE_PROJECT:-}" ] && CONTAINER=(-project "$TEST_CHANGE_PROJECT")
 FAST=${TEST_CHANGE_FAST_PLAN:-} FULL=${TEST_CHANGE_FULL_PLAN:-} TARGET=${TEST_CHANGE_TARGET:-}
-DD=""
+DD="" MARK_AS=""
 while [ $# -gt 0 ]; do
   case $1 in
     --sim) need "$1" $#; SIM=$2; shift 2 ;;
@@ -106,14 +116,10 @@ if [ "$WORKERS" -gt "$MAX_WORKERS" ]; then
 fi
 FAST=${FAST:-${SCHEME}Fast} FULL=${FULL:-$SCHEME} TARGET=${TARGET:-${SCHEME}Tests}
 if [ -z "$DD" ]; then
-  key=$(pwd -P | shasum -a 256 | cut -c1-8)
-  shared=$(sat_path DERIVED_DATA_ROOT "$HOME/.derived") || exit 64
   # A shared build folder that test-change makes carries the ownership file that dev-cleanup looks
   # for. Not Xcode's own DerivedData: only CLEANUP_DERIVED_ROOTS opts that folder in.
-  if [ ! -d "$shared" ] && mkdir -p "$shared" && [ "$shared" != "$HOME/Library/Developer/Xcode/DerivedData" ]; then
-    echo "made by satellites test-change; satellites cleanup may suggest deleting idle build folders in here" >"$shared/.satellites-root"
-  fi
-  DD=$shared/${PWD##*/}-$key
+  DD=$(sat_checkout_build_folder test-change) || exit 64
+  MARK_AS=test-change # only this folder gets the origin file: one that the caller names stays the caller's
 fi
 BUILD_TIMEOUT=${TEST_CHANGE_BUILD_TIMEOUT:-3600} TEST_TIMEOUT=${TEST_CHANGE_TEST_TIMEOUT:-3600}
 sat_isnum "$BUILD_TIMEOUT" && [ "$BUILD_TIMEOUT" -gt 0 ] || sat_bad "TEST_CHANGE_BUILD_TIMEOUT must be a whole number of seconds"
@@ -146,6 +152,9 @@ if [ -f fast-test-plan.json ]; then
   "${sat_here%/*}/fast-test-plan" --check || exit 1
 fi
 
+# The build folder: with the origin file when it is the checkout's own and empty now, and locked
+# until test-change ends when it has that file (sat_build_folder in config.sh).
+sat_build_folder "$DD" "$MARK_AS"
 DEST="platform=iOS Simulator,id=$SIM"
 RUNS="$DD/test-change-runs"
 RUN="$RUNS/run-$(date +%Y%m%d-%H%M%S)-$$"

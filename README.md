@@ -3,13 +3,13 @@
 # Satellites
 
 [![CI](https://github.com/joshuanewton/satellites/actions/workflows/ci.yml/badge.svg)](https://github.com/joshuanewton/satellites/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-0.1.1%20alpha-orange)](https://github.com/joshuanewton/satellites/releases)
+[![Release](https://img.shields.io/badge/release-0.2.0%20alpha-orange)](https://github.com/joshuanewton/satellites/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 An open-source command-line toolkit that keeps a Mac responsive while many
 Xcode builds, test runs and iOS simulators run at the same time.
 
-> **Status:** alpha (0.1.1). See [Status](#status) and the
+> **Status:** alpha (0.2.0). See [Status](#status) and the
 > [known limits](docs/15-known-limits.md).
 
 **Example results** from one app on a 64 GB Mac: a test simulator used
@@ -35,8 +35,8 @@ can keep working in parallel.
 
 | | What you get | How it works |
 |---|---|---|
-| 🚦 | **No more freezes** | Your Mac stays responsive when many builds and test runs start at once. `satellites heavy-slot -- <command>` puts builds and test runs in a queue. The first one or two slots are always open; beyond them, a job starts only while the load and memory readings leave room. ([03](docs/03-heavy-job-queue.md)) |
-| 🧹 | **Free up disk space** | You see what is safe to delete, and how much space it frees. `satellites cleanup` lists old build output, test results and leftover simulators, with sizes. It deletes nothing itself, and gives a delete command only for items that it can prove are safe, inside folders that you opted into. ([07](docs/07-storage-cleanup.md)) |
+| 🚦 | **No more freezes** | Your Mac stays responsive when many builds and test runs start at once. `satellites heavy-slot -- <command>` puts builds and test runs in a queue. The first one or two slots are always open; beyond them, a job starts only while the load and memory readings leave room. No job starts while the disk is nearly full: it waits until space is free. ([03](docs/03-heavy-job-queue.md)) |
+| 🧹 | **Free up disk space** | You see what is safe to delete, and how much space it frees. `satellites cleanup` lists old build output (also build folders that hold only downloaded packages and logs), test results, Instruments recordings and leftover simulators, with sizes. It deletes nothing itself, and gives a delete command only for items that it can prove are safe, inside folders that you opted into. The automatic cleanup is opt-in (`satellites setup --auto-cleanup`). Experimental: its tests use a fake home folder and stub commands, and it has had no long run on a real Mac yet ([what is tested](docs/15-known-limits.md#what-is-tested-and-what-is-not)). Every hour it deletes, for good, the build folders that Satellites itself made, once nothing in them changed for 72 hours (6 when the disk is nearly full), and simulators that its jobs left behind. A second opt-in (`--xcode-caches`) adds Xcode's own DerivedData and test clones, and `satellites setup --no-auto-cleanup` switches it off again. ([07](docs/07-storage-cleanup.md)) |
 | 🛡️ | **Stop runaway tests** | A runaway test is stopped before it uses all your RAM. `memguard` (installed by `satellites setup`) watches memory and stops a runaway job that Satellites started. Until you switch it on, it only logs what it would stop. ([06](docs/06-memory-guard.md)) |
 | 🪶 | **44% less simulator RAM** | In one measured run, a test simulator used 5.9 GB instead of 10.6 GB ([example numbers](#example-numbers)). With `--slim`, `job-sim` uses the optional tool [simslim](https://github.com/MobAI-App/simslim) to turn off the simulator services that tests do not need. ([01](docs/01-slim-simulators.md)) |
 | 📱 | **A clean simulator per run** | Every test run starts on a simulator of its own. `satellites job-sim run <name> -- <command>` creates a new simulator for the job and deletes it afterwards, so test runs do not share state. ([02](docs/02-disposable-simulators.md)) |
@@ -114,7 +114,9 @@ satellites setup --protect <UDID>
 ```
 
 `setup` writes a config file (`~/.config/satellites/config`), makes a shared
-build folder, and loads two LaunchAgents, `memguard` and `load-logger`.
+build folder, and loads two LaunchAgents, `memguard` and `load-logger`. The
+automatic cleanup is a third one, which setup installs only when you ask for
+it (`--auto-cleanup`).
 `<UDID>` is a simulator of your own that the scripts must never touch;
 `satellites status` lists them. `satellites undo` shows what it would remove,
 and `satellites undo --apply` removes it (see [Safety](#safety)).
@@ -181,12 +183,22 @@ of these scripts. All rows are from one app on a 64 GB Mac.
 ## Safety
 
 Satellites stops or deletes only what it started, created or recorded, or
-what you listed for it. Everything else is reported.
+what you listed or opted in for it. Everything else is reported.
 
 - **The cleanup report deletes nothing.** You choose each item and run its
   command, which checks the item again first. A folder goes to the Trash, and
   the command prints how to put it back. Only `job-sim` deletes simulators,
   after the same checks.
+- **The automatic cleanup (experimental) is off until you opt in, and
+  deletes by origin.**
+  It deletes for good, with no Trash: build folders that Satellites itself
+  made, and simulators that its jobs left behind. It does not judge a folder
+  by its contents, so a file that you save in such a build folder goes with
+  it. It keeps a folder that is locked, or in which a process has a file
+  open. Xcode's own caches are a second opt-in, and `satellites setup
+  --no-auto-cleanup` switches it off again.
+  [The known limits](docs/15-known-limits.md#limits-of-the-tools) say what
+  it does not protect.
 - **Your simulators are protected** by UDID (`PROTECTED_SIMS`). A malformed
   entry stops the commands instead of switching the protection off. Check the
   list with `satellites status`, and read
@@ -208,7 +220,7 @@ the [known limits](docs/15-known-limits.md).
 
 ## Status
 
-Version 0.1.1 is an alpha. Its tests use a fake home folder, stub commands
+Version 0.2.0 is an alpha. Its tests use a fake home folder, stub commands
 and harmless processes. The [known limits](docs/15-known-limits.md) say what
 has run on a real Mac, and what has not.
 
