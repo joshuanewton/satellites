@@ -1,4 +1,4 @@
-# Find out why a screen is slow
+# Find out why your iOS app is slow in the Simulator
 
 ## The problem
 

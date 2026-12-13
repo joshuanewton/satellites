@@ -54,7 +54,7 @@ yourself; Satellites does not change these settings.
 | 📁 | **Speed up repeat builds and save disk space** | Give each checkout one build folder and use it for every build. A new folder for every run means a full build each time, and gigabytes that nobody deletes. ([04](docs/04-build-lock.md#speed-up-repeat-builds-and-save-disk-space)) |
 | 🖥️ | **Keep a headless Mac running** | Set sleep, crash dialogs, the screen saver and restarts so that they do not stop the work. ([12](docs/12-headless-mac.md)) |
 | 🤖 | **Keep your chat free while agents work** | Start each agent job in the background, on its own copy of the code, with rules for what it may run. The page has a brief to give your agents. ([11](docs/11-background-agents.md)) |
-| 🔬 | **Find out why a screen is slow** | An agent records the app with `xctrace` and reports numbers before and after a fix. ([10](docs/10-instruments-cli.md)) |
+| 🔬 | **Find out why your iOS app is slow in the Simulator** | An agent records your app in the iOS Simulator with Instruments (`xctrace`) and reports numbers before and after a fix. ([10](docs/10-instruments-cli.md)) |
 | 📐 | **Choose limits that fit your Mac** | See the limits that Satellites picks for each memory size, and how to choose your own. ([13](docs/13-sizing-the-mac.md)) |
 | 🧩 | **Let your coding agent do the setup** | Your coding agent follows [SETUP.md](SETUP.md), asks before each change, and lists how to undo it. |
 
