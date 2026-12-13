@@ -1,4 +1,4 @@
-# Stop builds competing for the CPU
+# Builds share the CPU
 
 **Experimental.** No real build has held a slot of the build lock in a test
 ([what is tested](15-known-limits.md#what-is-tested-and-what-is-not)).
@@ -90,7 +90,7 @@ The load stayed at 40-70 and the memory guard stopped nothing. This compares
 3. Set the slots in `~/.config/satellites/config` if the default is wrong for
    you. The default is 1 slot per 20 GB of RAM, from 1 to 4 (so 1 for 24 GB
    and 3 for 64 GB). See
-   [Choose limits that fit your Mac](13-sizing-the-mac.md).
+   [Size your Mac](13-sizing-the-mac.md).
 4. Tell agents in their brief: "Use `-derivedDataPath ~/.derived/<checkout>`.
    Do not run `clean`. Run long builds in the background."
 5. Check it: start two builds in two terminals with `BUILD_LOCK_SLOTS=1`. The

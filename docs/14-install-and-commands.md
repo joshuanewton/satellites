@@ -1,4 +1,4 @@
-# Install Satellites, and look up its commands and settings
+# Install and commands
 
 This page is the reference for install, update, setup, the scripts, the
 settings and undo. The [README](../README.md) has the short version, and an
@@ -78,7 +78,7 @@ without that line. To update, run `git -C ~/satellites pull` and then
   build folder, no LaunchAgents.
 - `--build-lock`: the `xcodebuild` lock in `~/.local/share/satellites/bin`,
   first in `PATH` through a marked block in `~/.zshenv`, `~/.zprofile` and
-  `~/.zshrc` ([Stop builds competing for the CPU](04-build-lock.md)).
+  `~/.zshrc` ([Builds share the CPU](04-build-lock.md)).
 - `--time-machine`: exclude build output from backups
   ([Keep backups small](08-spotlight-and-time-machine.md#keep-backups-small)).
 - `--agents memguard,load-logger` or `--no-agents`: which LaunchAgents to
@@ -176,7 +176,7 @@ path may start with `~/`. Each command's `--help` describes the settings that
 it reads. Sizes in GB are binary everywhere (1 GB is 1,073,741,824 bytes).
 
 The defaults of the limits follow the Mac: RAM, cores and disk size
-([Choose limits that fit your Mac](13-sizing-the-mac.md) has the rules).
+([Size your Mac](13-sizing-the-mac.md) has the rules).
 
 ## Remove what setup installed
 

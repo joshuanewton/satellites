@@ -1,4 +1,4 @@
-# Know the limits before you rely on Satellites
+# Known limits
 
 Satellites is an alpha.
 

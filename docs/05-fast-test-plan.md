@@ -1,4 +1,4 @@
-# Test each change faster
+# Tests in minutes
 
 **Experimental.** The fast plan is made by a script that reads Swift as text.
 It can wrongly put a logic test class in the UI group, and the fast plan

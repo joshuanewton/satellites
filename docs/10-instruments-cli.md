@@ -1,4 +1,4 @@
-# Find out why your iOS app is slow in the Simulator
+# Profile with Instruments CLI
 
 ## The problem
 

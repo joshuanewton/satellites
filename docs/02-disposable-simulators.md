@@ -1,4 +1,4 @@
-# Give every test run its own simulator
+# A clean simulator per run
 
 ## The problem
 
@@ -56,10 +56,10 @@ These examples come from one setup with many agents
 - The agents ran 70-150 jobs a day. On one day, 83 jobs used a simulator.
 - Each such job needed about 8-10 GB for its Xcode build and its simulator
   together (an estimate; see
-  [Choose limits that fit your Mac](13-sizing-the-mac.md#example-numbers)).
+  [Size your Mac](13-sizing-the-mac.md#example-numbers)).
   A simulator in a large test run can need more by itself: a stock one used
   10.6 GB while one app's fast test plan ran
-  ([Reduce simulator RAM](01-slim-simulators.md#example-numbers)).
+  ([Half the simulator RAM](01-slim-simulators.md#example-numbers)).
 
 ## How to set it up
 
@@ -89,7 +89,7 @@ These examples come from one setup with many agents
 - **Pick simulators by UDID, never by name.** A name such as "iPhone 17 Pro" can
   match your own simulator.
 - **Do not give agents a shared simulator "to save memory".** Slim the
-  disposable ones instead ([Reduce simulator RAM](01-slim-simulators.md)).
+  disposable ones instead ([Half the simulator RAM](01-slim-simulators.md)).
 - **Give every `simctl` call a time limit.** A hung CoreSimulator must not hold
   a heavy slot forever. job-sim uses 120 s per call.
 - **Give agents no Xcode MCP device tools.** A deny rule for shell commands does
