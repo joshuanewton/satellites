@@ -1,4 +1,4 @@
-# Choose limits that fit your Mac
+# Size your Mac
 
 ## The problem
 
@@ -30,7 +30,7 @@ load stayed under 10.
   Both are estimates from the load logs, not careful measurements. A job in
   a large test run can need more: one stock simulator alone used 10.6 GB
   while one app's fast test plan ran
-  ([Reduce simulator RAM](01-slim-simulators.md#example-numbers)).
+  ([44% less simulator RAM](01-slim-simulators.md#example-numbers)).
 - With 6 heavy jobs, the jobs wanted about 75-80 GB on Mac B (an estimate:
   memory in use plus compressed data).
 - The GPU barely mattered for builds and tests.

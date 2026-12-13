@@ -1,4 +1,4 @@
-# Keep a headless Mac running
+# Run a Mac headless
 
 ## The problem
 

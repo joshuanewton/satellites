@@ -1,4 +1,4 @@
-# Reduce simulator RAM
+# 44% less simulator RAM
 
 ## The problem
 
@@ -19,7 +19,7 @@ use.
   include or change its code.
 - Satellites slims only **disposable** simulators, the ones that a job
   creates and deletes (see
-  [Give every test run its own simulator](02-disposable-simulators.md)). Keep
+  [A clean simulator per run](02-disposable-simulators.md)). Keep
   release test runs on stock simulators.
 - Satellites calls simslim only through a guard,
   [`simslim-guard`](../scripts/simslim-guard). The guard refuses `on`, `off`

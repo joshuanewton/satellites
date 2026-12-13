@@ -1,4 +1,4 @@
-# Keep your chat free while agents work
+# Keep your chat free
 
 ## The problem
 

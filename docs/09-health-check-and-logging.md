@@ -1,4 +1,4 @@
-# See if your Mac can take more work
+# Know if your Mac has room
 
 ## The problem
 
@@ -72,7 +72,7 @@ swap reached 6-21 GB.
 - **In zsh, `log` is a built-in command.** Call `/usr/bin/log` for the system log.
 - **When simulators hang at low load, look at the screen first.** A password
   or permission dialog may be waiting for an answer
-  ([Keep a headless Mac running](12-headless-mac.md)).
+  ([Run a Mac headless](12-headless-mac.md)).
 - **The kernel's pressure level comes late.** Read compressed memory
   (`sysctl vm.compressor_bytes_used`) yourself. health-check does, and counts
   the level too. Swap in use (`sysctl vm.swapusage`) stays high long after

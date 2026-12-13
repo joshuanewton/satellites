@@ -6,6 +6,13 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
+Still an **alpha**. The new automatic cleanup is **experimental** and off
+until you opt in: read its
+[known limits](https://github.com/joshuanewton/satellites/blob/main/docs/15-known-limits.md)
+first.
+
 ### Added
 
 - **Your disk can stay clear by itself.** `satellites setup --auto-cleanup`
@@ -272,6 +279,7 @@ stub commands, harmless processes) and one smoke check on a real Mac.
 - A Homebrew formula, tests with a fake home folder and stubs, CI, a Code of
   Conduct, a security policy, and issue and PR templates.
 
-[Unreleased]: https://github.com/joshuanewton/satellites/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/joshuanewton/satellites/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/joshuanewton/satellites/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/joshuanewton/satellites/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/joshuanewton/satellites/releases/tag/v0.1.0

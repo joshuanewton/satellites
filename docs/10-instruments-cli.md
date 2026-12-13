@@ -1,4 +1,4 @@
-# Find out why a screen is slow
+# Profile with Instruments CLI
 
 ## The problem
 
