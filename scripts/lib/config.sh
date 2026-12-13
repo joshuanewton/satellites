@@ -301,6 +301,18 @@ sat_agent_root() { # config-file
     /bin/bash -c '. "$1" && sat_load_config && sat_path DERIVED_DATA_ROOT "$HOME/.derived"' _ "$SAT_LIB/config.sh" 2>/dev/null
 }
 
+# The automatic cleanup that deletes, as its LaunchAgent is installed (satlib.cleanup_agent): two lines, the option
+# for Xcode's caches of the job that launchd has loaded ("unknown" where launchctl does not show it), and the config
+# file that this job reads. Nothing when no such LaunchAgent is installed. build-folder and status ask here.
+sat_cleanup_agent() {
+  python3 -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import satlib
+job = satlib.cleanup_agent()
+if job:
+    print(job[0] if job[3] else "unknown", job[1].get("SATELLITES_CONFIG", ""), sep="\n")' "$SAT_LIB" 2>/dev/null
+}
+
 # The build folder of the current folder (a checkout), in the shared build folder:
 # <folder name>-<hash of the full path>, both without symlinks; a name that starts with a dot
 # gets "_" in front (no cleanup looks at a hidden folder). Prints it. A shared build folder that

@@ -91,6 +91,10 @@ The checks behind every `would-delete` line:
 - **Idle means nothing inside changed**, not only the folder's own date.
 - **In use means kept.** A folder with an open file (`lsof`) is kept, and so
   is one that a command line names (`ps`), itself or something inside it.
+  The folder is looked for under the path that the kernel gives for it, a
+  relative argument counts from the folder that its process works in, and
+  a folder whose name `lsof` prints in another form (a backslash, a tab)
+  counts as in use.
   That holds for the delete command's own parents too: a script that was
   given the folder as an argument uses it, in the report and in the delete
   alike. Only the words of the delete command itself, `delete <path>`, do not
@@ -182,6 +186,11 @@ or empty the Trash in a screen-sharing session.
 
 ### Keep your disk from filling up
 
+**Experimental.** The automatic cleanup has had no long run on a real Mac
+yet. Its tests use a fake home folder and stub commands, and the install
+check lets launchd run one round of it
+([what is tested](15-known-limits.md#what-is-tested-and-what-is-not)).
+
 The report needs a person to read it. On a Mac that builds all day with
 nobody at the screen, the **automatic cleanup**
 ([`auto-cleanup`](../scripts/auto-cleanup)) deletes by itself, in a round
@@ -217,7 +226,7 @@ you also opt in to Xcode's own caches (--xcode-caches)."
   changed for 72 hours. And simulators that a `job-sim` job left behind:
   each one is given to `satellites job-sim delete`, whose checks decide
   (above), if its folder is a real folder of yours that no symlink leads
-  to.
+  to, holds no Xcode archive, and has its `data` folder in it.
 - **A deleted folder leaves an empty one.** In the place of a build folder
   that it deleted, a round leaves an empty folder with a new
   `.satellites-build` file. A build that kept the path, and does not ask
@@ -237,9 +246,14 @@ you also opt in to Xcode's own caches (--xcode-caches)."
   one it locks alone, or keeps. Then it asks, as the report does, whether a
   process has a file open in the folder or names it on its command line
   (`lsof`, `ps`). If so, or if those tools give no answer, the folder
-  stays. Right before it moves the folder away, it reads the date once
-  more: a build that asked for the folder meanwhile keeps it. It does not
-  wait for the gate, so a busy Mac does not stop it.
+  stays. It asks under the path that the kernel gives for the folder, so
+  the way `DERIVED_DATA_ROOT` is written does not matter, and it reads a
+  relative argument of a process as a path from the folder that the
+  process works in. A folder whose name `lsof` prints in another form (a
+  backslash, a tab) stays as well: `lsof` could not show a file in it.
+  Right before it moves the folder away, it reads the date once more: a
+  build that asked for the folder meanwhile keeps it. It does not wait
+  for the gate, so a busy Mac does not stop it.
 - **Xcode's own caches are a second opt-in.** Setup says: "Also clear
   Xcode's own caches, as Delete Derived Data does: every folder in Xcode's
   DerivedData in which nothing changed for 72 hours, also one that you
@@ -250,7 +264,8 @@ you also opt in to Xcode's own caches (--xcode-caches)."
   process has a file open in one, and those simulators, with `xcrun simctl
   --set testing delete`. Xcode gives its clones that name, and the name is
   all that tells a clone from another simulator in that set. A round keeps
-  a booted clone, and one that `PROTECTED_SIMS` names.
+  a booted clone, one that `PROTECTED_SIMS` names, and one whose `data`
+  folder is a symlink that leads out of its folder.
 - **What it keeps.** A symlink, anything on another disk, a hidden folder,
   an Xcode archive and a folder that holds one. Without the second opt-in
   also every folder without its own `.satellites-build` file (also in
@@ -261,26 +276,39 @@ you also opt in to Xcode's own caches (--xcode-caches)."
 - **Where it deletes nothing, it says so.** The shared build folder must be
   one that Satellites made, or that `setup --auto-cleanup` adopted (a
   `.satellites-root` file in it): a real folder of yours that no symlink
-  leads to, named without `..`, not in Xcode's DerivedData, not a git
-  checkout, not a broad folder. For any other one, setup and `satellites
-  status` say in one line that nothing will be cleaned there, and why.
+  leads to, named without `..`, not a git checkout, not a broad folder.
+  Xcode's DerivedData is never one, nor is a folder in it or a symlink
+  that leads into it, with or without the second opt-in. For a folder
+  that is none, setup and `satellites status` say so in one line, and
+  why: nothing will be cleaned there (in Xcode's DerivedData: only with
+  the second opt-in, as Xcode's caches).
   They say the same of the folder of the simulators and, on the second
   opt-in, of a folder of Xcode, when a symlink leads to it. `satellites
   build-folder` says so for each folder that it prints: it answers for the
   LaunchAgent, which reads `DERIVED_DATA_ROOT` from the config file and
-  never from your shell. A round with `--apply` also deletes nothing while
-  there is no config file.
+  never from your shell, and for the job that launchd has loaded. For a
+  folder in Xcode's DerivedData it says whether that job deletes it as one
+  of Xcode's caches, or that this is unknown, when launchctl does not show
+  the job's option. A round with `--apply` also deletes nothing while
+  there is no config file, and neither does the `job-sim` that it starts.
 - **How a folder goes.** One rename in its own folder, to a hidden name
   (`.satellites-deleting-<16 hex digits>`), then the removal, which follows
   no symlink and leaves no disk. There is no Trash and no undo. If a round
   dies halfway, the next one removes what is left under that name, as long
   as the folder's `.satellites-build` file, which goes last, is in it, and
   after the same checks: what is locked or in use by then, or holds an
-  Xcode archive, stays, and the round says why.
+  Xcode archive, stays, and the round says why. Before the rename, and
+  before it removes such a rest, a round asks whether the path of the
+  shared build folder still names the folder that it opened: if you moved
+  that one away meanwhile, it deletes nothing more in it.
 - **You can see it.** `satellites auto-cleanup` shows what the next round
   of the installed cleanup would delete. It shows the job that launchd has
   loaded, and its first line says when the LaunchAgent's file holds another
-  option, or when no job is loaded. Each round appends to
+  option, when no job is loaded, or when launchctl does not show the option
+  (it is unknown then). Its last line prints the command that deletes what
+  it showed: `satellites auto-cleanup --apply` runs that same round now,
+  with the LaunchAgent's config file and option, not with the settings of
+  your shell. Each round appends to
   `~/Library/Logs/satellites/auto-cleanup.log`: one line for each item that
   it deleted, with its size, one for each part that failed (a look that
   could not be made, a delete that did not work), and a last line. A round
@@ -289,10 +317,15 @@ you also opt in to Xcode's own caches (--xcode-caches)."
 - **You can switch it off at any time.** `satellites setup
   --no-auto-cleanup` stops the job first, also when its file was changed by
   hand, and then removes the file if it is still the one that setup wrote.
-  It does nothing else. And if the config file is gone while the cleanup is
-  installed, `satellites setup` stops the cleanup before it makes a new
-  config file, because nothing says anymore which simulators are protected.
-  Only `--auto-cleanup`, with its opt-in line, installs it again.
+  It does nothing else. Its last line says whether the cleanup is off:
+  only when no job with its label is loaded, and no LaunchAgent file of it
+  is left. And if the config file is gone while the cleanup is installed,
+  `satellites setup` stops the cleanup before it makes a new config file,
+  because nothing says anymore which simulators are protected. Only
+  `--auto-cleanup`, with its opt-in line, installs it again. Setup asks
+  launchd too: while a job of the cleanup is loaded that setup has no
+  record of, it makes no new config file, and says how to stop that job.
+  Nor does `setup --protect-existing --apply`.
 
 `satellites auto-cleanup --help` has every rule, and the
 [known limits](15-known-limits.md#limits-of-the-tools) say what it does not

@@ -20,7 +20,8 @@ through the build lock. One run by
 hand on one Mac, with version 0.1.0, also covered a slim job simulator and the
 time and memory limits of `capped-run`.
 
-Three tools are **experimental**, because no test has run them for real:
+Four tools are **experimental**, because no test has run them for real, or
+not for long:
 
 - **The fast test plan** reads Swift as text. It can put a logic test class
   in the UI group, which the fast plan skips, so run your full suite before
@@ -28,6 +29,9 @@ Three tools are **experimental**, because no test has run them for real:
 - **`test-change`** has not run with a real project.
 - **The build lock** has not held a slot for a real build
   (`xcodebuild -version` takes none).
+- **The automatic cleanup** has had no long run on a real Mac. Its tests use
+  a fake home folder and stub commands, and the install check lets launchd
+  run one round of it.
 
 Nor have these run on a real Mac: `satellites cleanup delete` into the real
 Trash, memguard in acting mode as a LaunchAgent, a round of the automatic
@@ -120,6 +124,17 @@ cleaned automatically, and `satellites build-folder` says so.
   and its delete, it fails or builds from zero: run it again. The same
   holds for a build in Xcode's DerivedData, and for a test run that boots a
   clone in the seconds between a round's last look at it and its delete.
+- **In use is read from `lsof` and `ps`, as your user.** A file that a
+  process of another user has open is not seen; its command line is, but a
+  relative path in it is not resolved.
+- **A process that only names a folder must name it as the kernel or the
+  setting does.** One that names it another way (through
+  `/System/Volumes/Data`, in the other Unicode form), and has no file open
+  in it, is not seen.
+- **A build folder whose path `lsof` prints in another form is never
+  cleaned automatically**: one with a backslash, a tab, or a character that
+  `lsof` takes for unprintable, in its name or in the name of a folder
+  above it. Each round names it in a `kept` line.
 - **The automatic cleanup defends against accidents, not against intent.**
   It follows no symlink and enters no other disk. A process of your own
   user that swaps a folder on purpose, between the check and the rename, is
@@ -198,7 +213,8 @@ changed by hand.
   names its folder by device and inode. If macOS gives the disk another
   device number after a restart or an update, the folders that were marked
   before are no longer cleaned automatically: `satellites build-folder`
-  says so for each, and `satellites cleanup` offers them.
+  says so for each (its line names another cause: a folder that held
+  something before), and `satellites cleanup` offers them.
 - **A simulator that you protect while a round deletes test clones.** The
   round reads `PROTECTED_SIMS` again right before each delete, after
   simctl's last list. A line that you add in the instant after that read
@@ -218,8 +234,9 @@ changed by hand.
   looks old, and the automatic cleanup can delete a build folder of its own
   before its idle time is over. Only build output is lost.
 - **A LaunchAgent whose file was deleted by hand.** `satellites status` reads
-  the files, so it says "not installed" while the job still runs.
-  `satellites undo --apply` stops the job.
+  the files, so it says "not installed" while the job still runs, and
+  `satellites build-folder` and the preview answer as if no cleanup were
+  installed. `satellites undo --apply` stops the job.
 - **A LaunchAgent file that was changed by hand.** `setup --no-auto-cleanup`
   and `undo --apply` stop its job and keep the file, so macOS loads it
   again at the next login: remove the file, then run the command again.
@@ -231,8 +248,8 @@ changed by hand.
   rest under its hidden name, without the `.satellites-build` file: the log
   names it in a `kept` line, and you delete it by hand.
 - **A folder of another user inside a build folder** (a build with `sudo`)
-  cannot be removed: the round fails on it every hour, with a line in its
-  log, until you remove it.
+  goes with the build folder when you may remove what it holds. Else the
+  round fails on it every hour, with a line in its log, until you remove it.
 - **A disk that ignores ownership** shows every folder as yours, so the
   automatic cleanup cannot tell another user's folder there.
 - **A setup that runs more often than once an hour** reloads the
@@ -240,8 +257,9 @@ changed by hand.
 - **A test clone that is used, but not booted, while simctl lists the
   testing set for the last time** is deleted all the same.
 - **Records of job-sim that cannot be listed** (`~/.cache/satellites/sims`
-  without read permission) look like no records: a round then deletes no
-  leftover simulator, and says nothing.
+  without read permission, or as a symlink) look like no records: a round
+  then deletes no leftover simulator, and says nothing. `job-sim run`
+  makes no simulator while that folder is a symlink.
 - **A record of job-sim that is not text** fails that part of a round, and
   stops `satellites cleanup` and `job-sim list` with an error: remove it.
 - **The preview has no line for a folder that it will never delete**, such
@@ -249,17 +267,19 @@ changed by hand.
   cleanup` lists those.
 - **A tool that hangs and leaves its output open** (`simctl`, `lsof`,
   `job-sim`) can make a round wait longer than the time limit of that call.
-- **A log that would move to a pipe.** If `auto-cleanup.log.1` is a symlink
-  to a pipe, the round that wants to move its full log there hangs.
+- **A log that would move to a pipe.** If `auto-cleanup.log.1` is a pipe, or
+  a symlink to one, the round that wants to move its full log there hangs.
 - **An empty folder for every checkout.** The empty folder that a round
   leaves where it deleted a build folder is never deleted, so `~/.derived`
   gathers one for each checkout that ever built: remove them by hand.
 - **Old results in a build folder that stays in use.** `test-change`
   results go only with their whole build folder, so they pile up in a
   checkout that builds every day: `satellites cleanup` lists the idle ones.
-- **The preview reads the LaunchAgent's files.** `satellites auto-cleanup`
-  uses the config file and the state folder that the LaunchAgent's file
-  names, also when `SATELLITES_CONFIG` in your shell names another one.
+- **A round without an option for Xcode's caches reads the LaunchAgent's
+  files.** While the cleanup is installed, `satellites auto-cleanup`, with
+  or without `--apply`, uses the config file and the state folder that the
+  LaunchAgent's file names, also when `SATELLITES_CONFIG` in your shell
+  names another one.
 - **A shared build folder that is not there yet**, or that is a file or a
   symlink to nothing, gets no line from setup and status that nothing will
   be cleaned in it: `satellites build-folder` says so once it is there.
@@ -268,6 +288,60 @@ changed by hand.
 - **A `CLEANUP_TRACE_ROOTS` entry that names the shared build folder in
   another letter case** is not recognized as that folder, and the report
   offers the recordings inside it.
+- **"The oldest first" can go by the hand-out date.** On a nearly full disk,
+  a folder that was handed out less than 72 hours ago is put in order by
+  that date, not by its newest file: one idle 7 hours can go before one
+  idle 30 hours.
+- **A build folder with a subfolder that cannot be read** is kept, with a
+  `kept` line, and the round still ends with exit 0.
+- **On a full disk the empty folder can be missing** where a round deleted
+  a build folder, without a word. A build that kept the path then makes a
+  folder that is not cleaned: `satellites build-folder` says so.
+- **A disk that is mounted at Xcode's DerivedData**, or at the shared build
+  folder, is cleaned like that folder: the look for another disk starts in
+  the folders below it.
+- **A `DERIVED_DATA_ROOT` in Xcode's DerivedData that is named through
+  `/System/Volumes/Data`** is not known as a folder there, and is taken as
+  a shared build folder: name a folder outside Xcode's DerivedData.
+- **A symlink deeper in a simulator's folder that leads out of it** is not
+  followed, and what it leads to is not looked at. Only a `data` folder
+  that is such a symlink keeps the simulator.
+- **Xcode's testing set behind a symlink.** A round deletes no clone there,
+  but it asks `simctl` for the list first, and `simctl` follows the symlink.
+- **A simulator of Xcode's testing set cannot be protected with `setup
+  --protect`**, which looks in the default set. Listed by hand in
+  `PROTECTED_SIMS`, it is kept, but the active-work gate stays UNCERTAIN.
+- **A shared build folder behind a symlink, which setup makes.** Setup's
+  line says that `satellites cleanup` may suggest deletes in it, but setup
+  writes no `.satellites-root` file there, so nothing in it is cleaned.
+- **A setup that adopts the shared build folder has no note for the other
+  folders** in which nothing is cleaned (the simulators or Xcode's folders
+  behind a symlink): `satellites status` has those lines.
+- **A shared build folder that setup cannot write to.** The step that
+  adopts it fails, and the LaunchAgent is installed all the same:
+  `satellites status` says that nothing is cleaned there.
+- **A LaunchAgent that setup refuses.** Its note can still say that `setup
+  --auto-cleanup` adopts the shared build folder: fix what the `FAILED`
+  line names first.
+- **The dry run of setup does not read the settings and the log of the
+  automatic cleanup.** The run itself does, and can refuse the LaunchAgent
+  where the dry run showed the step.
+- **`setup --agents auto-cleanup`, run again, prints no opt-in line and
+  adopts no folder**: use `setup --auto-cleanup`.
+- **`--xcode-caches` with `--agents <list>`** needs `auto-cleanup` in the
+  list, also when it is installed: else setup says that it is not.
+- **A watch-mode LaunchAgent of an unreleased version** is one that deletes
+  in the words of `satellites status`. It deletes nothing, and setup never
+  makes it one that does without the opt-in.
+- **`test-change` does not say when its build folder is not cleaned.**
+  `satellites build-folder`, run in the checkout, says so.
+- **`satellites build-folder` that waited a minute for a lock in vain**
+  prints the folder, and nothing about whether it is cleaned.
+- **A build through the build lock in the instant a round moves its folder
+  away** can make the folder anew before the round leaves its empty one:
+  that folder is not cleaned, and `satellites build-folder` says so.
+- **The date of now can be written through a symlink**, if one takes the
+  place of the `.satellites-build` file in the instant after its check.
 - **A simulator that is only partly slim.** If simslim fails halfway and
   cannot switch the services back on, the job runs on that simulator, and
   `job-sim` prints the slim status that simslim reports. Run a failing test

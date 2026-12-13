@@ -61,11 +61,17 @@
 #     the config file is gone while the cleanup is installed, nothing says
 #     which simulators are protected: setup stops the cleanup before it makes
 #     a new config file, says so, and installs it again only with this
-#     option, and its opt-in line;
+#     option, and its opt-in line. A cleanup without its config file that
+#     setup has no record of (a LaunchAgent file that names this config
+#     file, or a job that launchd still has loaded) is not setup's to stop:
+#     setup makes no new config file then, and says how to stop it;
 #   - --no-auto-cleanup: stops that one job, then removes its LaunchAgent
 #     file, and does nothing else: it stands alone (with --dry-run at most),
 #     reads no setting, and makes nothing. The job is stopped also when its
-#     file was changed by hand; such a file is kept, and setup says so. A
+#     file was changed by hand; such a file is kept, and setup says so. Its
+#     last line says whether the cleanup is off: only when no job with its
+#     label is loaded, and no LaunchAgent file of it is left. A job or a file
+#     that setup did not install is left alone, and fails the step. A
 #     later plain setup does not install the cleanup again; nor does it after
 #     you removed the LaunchAgent's file by hand;
 #   - --xcode-caches: a second opt-in, only for an automatic cleanup that is
@@ -103,15 +109,17 @@
 #   active-work gate could never find those) and, only with --apply, adds all
 #   of their UDIDs to PROTECTED_SIMS in the config. Without --apply it changes
 #   nothing. It does nothing else (no build folder, no LaunchAgents): run
-#   `satellites setup` after it. A simulator is one that job-sim created only
-#   when job-sim's record of it is there, with the name that the simulator
-#   has now.
+#   `satellites setup` after it (and before it, when the config file is gone
+#   while an automatic cleanup is installed or loaded: it makes no new one
+#   then). A simulator is one that job-sim created only when job-sim's record
+#   of it is there, with the name that the simulator has now.
 # status is read-only: prerequisites, simulators, config, LaunchAgents, locks,
 #   simulators that job-sim left behind. For memguard and the automatic
 #   cleanup it shows the mode of the job that is loaded (the arguments that
 #   launchctl shows for it), and says when the file on disk holds another
 #   mode. For the automatic cleanup it also shows the last line of its log,
-#   and each folder in which it will delete nothing, with the reason.
+#   and each folder in which it will delete nothing, with the reason: as the
+#   loaded job reads them, with its own config file and its option.
 # undo shows what it would remove; undo --apply removes only what the
 #   manifest lists, one file at a time, and only if it is unchanged: the
 #   LaunchAgents (it stops each job first, also when its file is gone or was
@@ -359,16 +367,37 @@ OPT_IN_XCODE="Also clear Xcode's own caches, as Delete Derived Data does: every 
 # The mode of the automatic cleanup that setup installed, when it is one that deletes: its file
 # is there, and is no watcher of an earlier version (which ran with --dry-run). Else nothing.
 ac_mode() { case $(installed_mode auto-cleanup) in *xcode-caches) installed_mode auto-cleanup ;; esac; }
-# Never without a word: each folder in which the automatic cleanup will delete nothing, as "<folder>: <why>".
-uncleaned() { # shared-build-folder mode
+# With no config file, nothing says which simulators are protected, and a new one would arm an automatic cleanup that
+# is still there. Prints "setup" for one that setup installed (its manifest names it: setup stops it first); for one
+# that is not setup's to stop, what is there: a file that macOS would load, or a job that launchd has loaded (also
+# when launchctl cannot say). Nothing when the config file is there, or no such cleanup is.
+ac_unprotected() {
+  local f
+  f=$(agent_file auto-cleanup)
+  if [ -e "$SAT_CONFIG" ] || [ -L "$SAT_CONFIG" ]; then return 0; fi
+  if manifest_get agent "$f" >/dev/null; then
+    echo setup
+  elif grep -q '<string>--apply</string>' "$f" 2>/dev/null && grep -qF "<string>$SAT_CONFIG</string>" "$f"; then
+    echo "an automatic cleanup that reads it, and that this setup has no record of ($f)"
+  elif [ "$(agent_state local.satellites.auto-cleanup)" != gone ]; then
+    echo "a job local.satellites.auto-cleanup that launchd has loaded (or launchctl cannot say whether it has), and that this setup has no record of"
+  fi
+}
+# Never without a word: each folder in which the automatic cleanup will delete nothing, as "<before><folder><after>: <why>".
+# A shared build folder in Xcode's own DerivedData is refused, but what is in it can still go, as Xcode's caches: its
+# line has no such words around the folder, "DERIVED_DATA_ROOT <folder>: <why>".
+uncleaned() { # shared-build-folder mode before after
   local d why=""
   local -a more=("$HOME/Library/Developer/CoreSimulator/Devices") # the folder of the simulators, for the ones that jobs left behind
   [ ! -d "$1" ] || why=$(sat_root_trouble "$1") || why=""
-  [ "$2" != xcode-caches ] || case $why in "it is in Xcode's own DerivedData"*) why="" ;; esac # the second opt-in clears that folder whole
-  [ -z "$why" ] || echo "$1: $why"
-  [ "$2" != xcode-caches ] || more+=("$XCODE_DD" "$HOME/Library/Developer/XCTestDevices")
+  case $why in
+    '') ;;
+    "it is in Xcode's own"*) echo "DERIVED_DATA_ROOT $1: $why" ;;
+    *) echo "$3$1$4: $why" ;;
+  esac
+  case $2 in xcode-caches | unknown) more+=("$XCODE_DD" "$HOME/Library/Developer/XCTestDevices") ;; esac # unknown: the option of the loaded job
   for d in "${more[@]}"; do
-    [ ! -d "$d" ] || [ "$d" = "$1" ] || { why=$(sat_root_trouble "$d" plain) && [ -n "$why" ] && echo "$d: $why"; }
+    [ ! -d "$d" ] || [ "$d" = "$1" ] || { why=$(sat_root_trouble "$d" plain) && [ -n "$why" ] && echo "$3$d$4: $why"; }
   done
 }
 
@@ -401,6 +430,8 @@ status() {
         [ "$a:$code" != auto-cleanup:1 ] || line="the lines that start with \"failed\" in $LOG_DIR/$a.log; if it has none, $line"
         [ -z "$code" ] || [ "$code" = 0 ] || loaded="loaded, but its last run ended with exit $code (see $line)"
         runs=$(loaded_mode "$out")
+      elif [ "$(agent_state "local.satellites.$a")" != gone ]; then
+        loaded="unknown whether loaded (launchctl cannot say)"
       fi
       manifest_get agent "$f" >/dev/null || loaded="$loaded; NOT made by setup"
       mode=$(mode_of "$f")
@@ -419,12 +450,14 @@ status() {
       say "agent $a: not installed"
     fi
   done
-  # The automatic cleanup: the folders (as its LaunchAgent reads them) in which it deletes nothing,
-  # and why; and the last line of its log, which is the last line of its last round.
-  f=$LOG_DIR/auto-cleanup.log
-  if [ -f "$(agent_file auto-cleanup)" ]; then
-    uncleaned "$(agent_root)" "$(mode_of "$(agent_file auto-cleanup)")" |
-      while IFS= read -r line; do say "auto-cleanup root: nothing in ${line%%: *} is cleaned: ${line#*: }"; done
+  # The automatic cleanup: the folders in which it deletes nothing, and why, as its LaunchAgent reads them (its own
+  # config file) and with the option of the job that launchd has loaded (sat_cleanup_agent); and the last line of
+  # its log, which is the last line of its last round.
+  f=$LOG_DIR/auto-cleanup.log out=$(sat_cleanup_agent)
+  if [ -n "$out" ]; then
+    mode=${out%%$'\n'*} out=${out#*$'\n'}
+    uncleaned "$(sat_agent_root "$out")" "${mode#--}" "nothing in " " is cleaned" |
+      while IFS= read -r line; do say "auto-cleanup root: $line"; done
     line=""
     [ ! -f "$f" ] || [ -L "$f" ] || line=$(tail -1 "$f")
     case $line in '' | '#'*) ;; *) say "auto-cleanup log: $line" ;; esac
@@ -749,29 +782,33 @@ setup() {
   # The off switch does one thing, on any home folder: it reads no setting and makes nothing, so nothing else can stop it.
   if [ "$ac_off" -eq 1 ]; then
     [ "$argc" -eq $((1 + DRY)) ] || die "--no-auto-cleanup stands alone (with --dry-run at most): it stops the automatic cleanup, and does nothing else"
-    say "Satellites $VERSION setup: the automatic cleanup off$([ "$DRY" -eq 1 ] && echo ' (dry run: nothing changes)')"
+    say "Satellites $VERSION setup: switching the automatic cleanup off$([ "$DRY" -eq 1 ] && echo ' (dry run: nothing changes)')"
     f=$(agent_file auto-cleanup)
     if manifest_get agent "$f" >/dev/null; then
       undo_agent "$f" local.satellites.auto-cleanup "the automatic cleanup: its log, the build folders and everything else stay"
-    elif [ "$(agent_state local.satellites.auto-cleanup)" = gone ]; then
-      step kept "the automatic cleanup is not installed$([ ! -e "$f" ] || echo " by setup: $f is left alone")"
-    else
+    elif [ "$(agent_state local.satellites.auto-cleanup)" != gone ]; then
       step FAILED "a job local.satellites.auto-cleanup is loaded (or launchctl cannot say), and setup did not install it: it is left alone. Stop it by hand: launchctl bootout gui/$UID_NOW/local.satellites.auto-cleanup"
+    elif [ -e "$f" ] || [ -L "$f" ]; then
+      step FAILED "$f is there, and setup did not install it (its manifest $MANIFEST has no line for it): it is left alone, and macOS loads it at the next login. Look at it, and move it away; or, if a setup with another config file installed it, run this with that SATELLITES_CONFIG"
+    else
+      step kept "the automatic cleanup is not installed"
     fi
+    # Off means: no job with its label is loaded, and no file is left that macOS would load. Any other end is a failed step.
+    if [ "$DRY" -eq 1 ]; then :
+    elif [ "$fail" -eq 0 ]; then say "The automatic cleanup is off: no job of it is loaded, and no LaunchAgent file of it is left."
+    else say "The automatic cleanup is NOT off: see the line above that starts with FAILED."; fi
     exit "$fail"
   fi
   # An automatic cleanup whose config file is gone: nothing says which simulators are protected anymore, and a new
   # config file would arm it again. It counts as not installed: setup stops it before it makes that file (below), and
   # only the opt-in installs it again. One that the manifest does not know (it went with the config) is not setup's to
   # stop: setup then makes nothing.
-  f=$(agent_file auto-cleanup) ac_cur=$(ac_mode)
-  if [ ! -e "$SAT_CONFIG" ] && [ ! -L "$SAT_CONFIG" ]; then
-    if manifest_get agent "$f" >/dev/null; then
-      ac_lost=1 ac_cur=""
-    elif grep -q '<string>--apply</string>' "$f" 2>/dev/null && grep -qF "<string>$SAT_CONFIG</string>" "$f"; then
-      die "there is no config file ($SAT_CONFIG), but an automatic cleanup that reads it, and that this setup has no record of ($f). A new config file protects no simulator, and that cleanup would delete with it. Stop it (launchctl bootout gui/$UID_NOW/local.satellites.auto-cleanup) and move its file away; then run setup again, with --auto-cleanup if you want it back"
-    fi
-  fi
+  f=$(agent_file auto-cleanup) ac_cur=$(ac_mode) why=$(ac_unprotected)
+  case $why in
+    '') ;;
+    setup) ac_lost=1 ac_cur="" ;;
+    *) die "there is no config file ($SAT_CONFIG), but $why. A new config file protects no simulator, and that cleanup would delete with it. Stop it (launchctl bootout gui/$UID_NOW/local.satellites.auto-cleanup) and move its file away; then run setup again, with --auto-cleanup if you want it back" ;;
+  esac
   # Which agents: the list given, else the ones that setup installed before, else the two monitors.
   # A mode flag adds its agent, and so does --auto-cleanup. The automatic cleanup comes back only
   # as the person last chose it: not after --no-auto-cleanup, and not when its file is gone
@@ -911,8 +948,8 @@ setup() {
   done
   # Never without a word: an automatic cleanup that will delete nothing, or that setup does not bring back.
   case " $agents " in *" auto-cleanup "*)
-    [ "$adopted" -eq 1 ] || uncleaned "$derived" "${xc_flag:-$ac_cur}" |
-      while IFS= read -r line; do step note "the automatic cleanup will delete nothing in ${line%%: *}: ${line#*: }"; done ;;
+    [ "$adopted" -eq 1 ] || uncleaned "$derived" "${xc_flag:-$ac_cur}" "the automatic cleanup will delete nothing in " "" |
+      while IFS= read -r line; do step note "$line"; done ;;
   esac
   [ "$ac_lost" -eq 0 ] || step note "the config file $SAT_CONFIG $([ "$DRY" -eq 1 ] && echo is || echo was) gone, and with it the list of your protected simulators: protect them again (satellites setup --protect <UDID>). Setup stops the automatic cleanup for that reason: only satellites setup --auto-cleanup, with its opt-in line, installs it again"
   [ "$ac_stale" -eq 0 ] || step note "the automatic cleanup is not installed again: its LaunchAgent file is gone, or is the watcher of an earlier version. Opt in with satellites setup --auto-cleanup; or stop its job, and drop setup's record of it, with satellites setup --no-auto-cleanup"
@@ -1173,9 +1210,9 @@ protect_existing() {
     say "Nothing changed. To save this list: satellites setup --protect-existing --apply"
     exit 0
   fi
-  # A new config file must not arm an automatic cleanup that lost its own: setup stops that one first.
-  [ -e "$SAT_CONFIG" ] || ! grep -q '<string>--apply</string>' "$(agent_file auto-cleanup)" 2>/dev/null ||
-    die "there is no config file ($SAT_CONFIG), but the automatic cleanup is installed: run satellites setup first, which stops it before it makes a new config file"
+  # A new config file must not arm an automatic cleanup that lost its own: setup stops that one first, or says how.
+  [ -z "$(ac_unprotected)" ] ||
+    die "there is no config file ($SAT_CONFIG), but the automatic cleanup is installed, or its job is still loaded: run satellites setup first, which stops it before it makes a new config file, or says how to stop it"
   [ -f "$SAT_CONFIG" ] || run_step "config $SAT_CONFIG (from config.example)" copy_config || exit 1
   run_step "protect $n simulators in $SAT_CONFIG (a copy of the old file stays next to it)" protect "$udids" || exit 1
   exit "$fail"

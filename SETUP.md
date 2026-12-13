@@ -178,10 +178,11 @@ Then ask about each option on its own. Show `--dry-run` first, and run
   other shell, it prints the line to add; show it to the person. New
   terminals and agent sessions pick the lock up.
 - `--auto-cleanup`: the automatic cleanup, one more LaunchAgent. It has no
-  trial mode: every hour, from its first round, it deletes for good. The dry
-  run prints what the person opts in to, in a line that starts with
-  `opt-in`. Read that line to the person word for word, and run setup with
-  this option only after a clear "yes" to it:
+  trial mode: every hour, from its first round, it deletes for good. It is
+  experimental (no long run on a real Mac yet): say so. The dry run prints
+  what the person opts in to, in a line that starts with `opt-in`. Read
+  that line to the person word for word, and run setup with this option
+  only after a clear "yes" to it:
 
   > Satellites deletes by itself, with no Trash and no undo: build folders
   > that it made (satellites build-folder, test-change), when nothing in them
@@ -199,6 +200,8 @@ Then ask about each option on its own. Show `--dry-run` first, and run
   delete, and deletes nothing. Never run it with `--apply` yourself.
   `satellites setup --no-auto-cleanup` switches it off again: it stops the
   job, removes its file, and does nothing else, so give it no other option.
+  Its last line says whether the cleanup is off; if it says "NOT off", read
+  the `FAILED` line to the person.
   If setup says that the config file was gone and that it stopped the
   automatic cleanup, read that `note` line to the person: their protected
   simulators must be listed again, and only a new "yes" to the `opt-in`

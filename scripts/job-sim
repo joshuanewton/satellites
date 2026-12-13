@@ -39,7 +39,9 @@ Rules:
     look asks simctl, which takes time too, so after it the idle check and
     the in-use check run once more. It reads PROTECTED_SIMS again right
     before the delete. A config file that cannot be read, or that is a
-    symlink to nothing, keeps the simulator.
+    symlink to nothing, keeps the simulator. So does a config file that is
+    gone, when a round of the automatic cleanup that deletes started this
+    delete (SATELLITES_NEED_CONFIG): exit 64.
   - Every shutdown and delete that job-sim makes, on every path (the end of
     a run, after slimming, after a failed record), comes right after a new
     read of PROTECTED_SIMS. run reads it again too right before the command
@@ -74,8 +76,9 @@ signal N, 127 when it cannot start); 70 when the simulator was kept or could
 not be deleted, after a command that passed or before a command that never
 started (the simulator was protected by then); 64 bad options or settings;
 1 other errors. delete: 1 refused (a check says no); 70 not deleted for
-another reason: a check that could not be made (simctl's list, the in-use
-check, the protected simulators), or a delete that failed.
+another reason: a check that could not be made (simctl's list, the
+simulator's folder, the processes of its job, the in-use check, the
+protected simulators), or a delete that failed.
 
 Settings (environment, or ~/.config/satellites/config):
   JOB_SIM_PREFIX        name prefix (default "job-sim-"; 3-30 characters)
@@ -308,6 +311,7 @@ def report_checks(udid, state):
         else:
             why = "no device folder"
     except OSError as e:
+        COULD_NOT.append("its folder")
         why = f"cannot read: {e.strerror}"
     if why:
         return f"{why} (it must be idle {days:g} days: CLEANUP_SIM_IDLE_DAYS)"
@@ -332,6 +336,8 @@ def look(udid, owner_ok):
         if satlib.owner_alive(rec):
             return f"its job still runs (job-sim pid {rec.get('owner_pid')})", rec, None
         left = live_groups(rec.get("job", ""))
+        if left is None:
+            COULD_NOT.append("the processes of its job")
         if left is None or left:
             return ("processes of its job may still run (process groups: "
                     f"{', '.join(map(str, left)) if left else 'the process list or the group records cannot be read'}). "

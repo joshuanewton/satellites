@@ -32,7 +32,7 @@ can keep working in parallel.
 | | What you get | How it works |
 |---|---|---|
 | 🚦 | **Stop your Mac freezing when many builds run** | `satellites heavy-slot -- <command>` puts builds and test runs in a queue. The first one or two slots are always open; beyond them, a job starts only while the load and memory readings leave room. No job starts while the disk is nearly full: it waits until space is free. ([03](docs/03-heavy-job-queue.md)) |
-| 🧹 | **Disk space** | `satellites cleanup` lists old build output (also build folders that hold only downloaded packages and logs), test results, Instruments recordings and leftover simulators, with sizes. It deletes nothing itself, and gives a delete command only for items that it can prove are safe, inside folders that you opted into. The automatic cleanup is opt-in (`satellites setup --auto-cleanup`): every hour it deletes, for good, the build folders that Satellites itself made, once nothing in them changed for 72 hours (6 when the disk is nearly full), and simulators that its jobs left behind. A second opt-in (`--xcode-caches`) adds Xcode's own DerivedData and test clones, and `satellites setup --no-auto-cleanup` switches it off again. ([07](docs/07-storage-cleanup.md)) |
+| 🧹 | **Disk space** | `satellites cleanup` lists old build output (also build folders that hold only downloaded packages and logs), test results, Instruments recordings and leftover simulators, with sizes. It deletes nothing itself, and gives a delete command only for items that it can prove are safe, inside folders that you opted into. The automatic cleanup is opt-in (`satellites setup --auto-cleanup`). Experimental: its tests use a fake home folder and stub commands, and it has had no long run on a real Mac yet ([what is tested](docs/15-known-limits.md#what-is-tested-and-what-is-not)). Every hour it deletes, for good, the build folders that Satellites itself made, once nothing in them changed for 72 hours (6 when the disk is nearly full), and simulators that its jobs left behind. A second opt-in (`--xcode-caches`) adds Xcode's own DerivedData and test clones, and `satellites setup --no-auto-cleanup` switches it off again. ([07](docs/07-storage-cleanup.md)) |
 | 🛡️ | **Stop runaway tests using all your RAM** | `memguard` (installed by `satellites setup`) watches memory and stops a runaway job that Satellites started. Until you switch it on, it only logs what it would stop. ([06](docs/06-memory-guard.md)) |
 | 🪶 | **Reduce simulator RAM** | With `--slim`, `job-sim` uses the optional tool [simslim](https://github.com/MobAI-App/simslim) to turn off the simulator services that tests do not need. ([01](docs/01-slim-simulators.md)) |
 | 📱 | **Give every test run its own simulator** | `satellites job-sim run <name> -- <command>` creates a new simulator for the job and deletes it afterwards, so test runs do not share state. ([02](docs/02-disposable-simulators.md)) |
@@ -183,7 +183,8 @@ what you listed or opted in for it. Everything else is reported.
   command, which checks the item again first. A folder goes to the Trash, and
   the command prints how to put it back. Only `job-sim` deletes simulators,
   after the same checks.
-- **The automatic cleanup is off until you opt in, and deletes by origin.**
+- **The automatic cleanup (experimental) is off until you opt in, and
+  deletes by origin.**
   It deletes for good, with no Trash: build folders that Satellites itself
   made, and simulators that its jobs left behind. It does not judge a folder
   by its contents, so a file that you save in such a build folder goes with
