@@ -1,4 +1,4 @@
-# Half the simulator RAM
+# 44% less simulator RAM
 
 ## The problem
 

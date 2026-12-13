@@ -12,6 +12,10 @@ Xcode builds, test runs and iOS simulators run at the same time.
 > **Status:** alpha (0.1.1). See [Status](#status) and the
 > [known limits](docs/15-known-limits.md).
 
+**Example results** from one app on a 64 GB Mac: a test simulator used
+44% less memory (5.9 GB instead of 10.6 GB), and a test run for one change
+took about 5 minutes instead of 36. See [Example numbers](#example-numbers).
+
 ## The problem it solves
 
 Satellites grew out of running several AI coding agents on one headless Mac.
@@ -34,11 +38,11 @@ can keep working in parallel.
 | 🚦 | **No more freezes** | Your Mac stays responsive when many builds and test runs start at once. `satellites heavy-slot -- <command>` puts builds and test runs in a queue. The first one or two slots are always open; beyond them, a job starts only while the load and memory readings leave room. ([03](docs/03-heavy-job-queue.md)) |
 | 🧹 | **Free up disk space** | You see what is safe to delete, and how much space it frees. `satellites cleanup` lists old build output, test results and leftover simulators, with sizes. It deletes nothing itself, and gives a delete command only for items that it can prove are safe, inside folders that you opted into. ([07](docs/07-storage-cleanup.md)) |
 | 🛡️ | **Stop runaway tests** | A runaway test is stopped before it uses all your RAM. `memguard` (installed by `satellites setup`) watches memory and stops a runaway job that Satellites started. Until you switch it on, it only logs what it would stop. ([06](docs/06-memory-guard.md)) |
-| 🪶 | **Half the simulator RAM** | Test simulators use about half the memory. With `--slim`, `job-sim` uses the optional tool [simslim](https://github.com/MobAI-App/simslim) to turn off the simulator services that tests do not need. ([01](docs/01-slim-simulators.md)) |
+| 🪶 | **44% less simulator RAM** | In one measured run, a test simulator used 5.9 GB instead of 10.6 GB ([example numbers](#example-numbers)). With `--slim`, `job-sim` uses the optional tool [simslim](https://github.com/MobAI-App/simslim) to turn off the simulator services that tests do not need. ([01](docs/01-slim-simulators.md)) |
 | 📱 | **A clean simulator per run** | Every test run starts on a simulator of its own. `satellites job-sim run <name> -- <command>` creates a new simulator for the job and deletes it afterwards, so test runs do not share state. ([02](docs/02-disposable-simulators.md)) |
 | ⏱️ | **Unstick test runs** | A stuck test run is stopped for you. `satellites capped-run -- <command>` ends a run that takes too long or uses too much memory. ([06](docs/06-memory-guard.md#stop-stuck-test-runs-automatically)) |
 | 🔒 | **Builds share the CPU** | Builds no longer fight over the CPU. Experimental. `satellites setup --build-lock` makes `xcodebuild` runs take turns and caps their parallel test workers. ([04](docs/04-build-lock.md), [what is tested](docs/15-known-limits.md#what-is-tested-and-what-is-not)) |
-| ⚡ | **Tests in minutes** | Each change gets its test results in minutes. Experimental. `satellites test-change` builds once and runs a short test plan, which `satellites fast-test-plan` writes, plus the slower test classes that you name. The plan can wrongly leave a logic test out, so run your full suite before you merge. ([05](docs/05-fast-test-plan.md), [what is tested](docs/15-known-limits.md#what-is-tested-and-what-is-not)) |
+| ⚡ | **5-minute test runs, not 36** | In one measured app, each change got its test results in about 5 minutes instead of 36 ([example numbers](#example-numbers)). Experimental. `satellites test-change` builds once and runs a short test plan, which `satellites fast-test-plan` writes, plus the slower test classes that you name. The plan can wrongly leave a logic test out, so run your full suite before you merge. ([05](docs/05-fast-test-plan.md), [what is tested](docs/15-known-limits.md#what-is-tested-and-what-is-not)) |
 | 🩺 | **Know if your Mac has room** | You know whether your Mac can take more work. `satellites health` shows load, memory and disk, then one answer: `OK`, `WAIT`, `STOP`, `UNKNOWN` or `LOW-DISK`. ([09](docs/09-health-check-and-logging.md)) |
 | 📈 | **See what slowed your Mac** | You can see afterwards what slowed it down. `load-logger` (installed by `satellites setup`) records what was running when load or memory was high. ([09](docs/09-health-check-and-logging.md#see-what-slowed-your-mac-down)) |
 | ✅ | **Clean up safely** | You know that nothing is running before you clean up. `satellites active-work-gate` tells you whether a build or test is running right now. ([07](docs/07-storage-cleanup.md#check-nothing-is-running-before-you-clean-up)) |
