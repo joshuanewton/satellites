@@ -1178,6 +1178,7 @@ def broad_reason(path, never=None, seconds=None):
 # (sat_build_folder in config.sh). That file names its folder, by device and inode.
 
 BUILD_MARK, ROOT_MARK = ".satellites-build", ".satellites-root"
+IN_XCODE = "it is in Xcode's own DerivedData, which only the second opt-in clears (satellites setup --xcode-caches)"
 
 
 def first_line(where, name):
@@ -1211,11 +1212,16 @@ def build_marked(fd):
 
 def write_build_mark(fd, who, note="It was empty when Satellites handed it to xcodebuild. The automatic cleanup, if you opt in (satellites\n"
                      "setup --auto-cleanup), deletes it whole when nothing in it changed for 72 hours: keep nothing of your own in it.\n"):
-    """Write the origin file into an open folder. Raises OSError."""
+    """Write the origin file into an open folder that has none. It is made exclusively (O_EXCL): a
+    file of that name that is there, whatever it holds, is never opened, emptied or written.
+    Raises OSError (FileExistsError for such a file)."""
     text = f"{build_mark(fd, who)}\nThe line above names this folder, by device and inode: a copy of this file proves nothing.\n{note}"
-    mark = os.open(BUILD_MARK, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644, dir_fd=fd)
+    mark = os.open(BUILD_MARK, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=fd)
     try:
-        os.ftruncate(mark, os.write(mark, text.encode()))  # never empty in between: another build may read it at this moment
+        os.write(mark, text.encode())
+    except OSError:
+        os.unlink(BUILD_MARK, dir_fd=fd)  # a full disk: no half file of that name stays, which nothing would write again
+        raise
     finally:
         os.close(mark)
 
@@ -1237,14 +1243,19 @@ def root_trouble(path, marked=True):
     (DERIVED_DATA_ROOT), or None for one in which it does: a real folder of this user that no
     symlink leads to (side_way), not in Xcode's own DerivedData, not a root that Satellites never
     takes (never_ids), not a git checkout, and with the file .satellites-root of Satellites in
-    it. marked=False: without that file (setup asks so before it writes one)."""
+    it; and its path holds no "..": behind a symlink the disk resolves such a path to another
+    folder than its text names. marked=False: without that file (setup asks so before it writes
+    one). Every command asks this one question of the same path: the one that hands a build folder
+    out (build-folder), the round that deletes (auto-cleanup), setup and status."""
     xcode = os.path.realpath(os.path.join(HOME, "Library", "Developer", "Xcode", "DerivedData"))
+    if ".." in path.split(os.sep):
+        return 'its path holds "..", which can name two folders: name the folder itself in DERIVED_DATA_ROOT'
     try:
         why = side_way(path)
         if why:
             return why
         if (os.path.realpath(path) + os.sep).lower().startswith((xcode + os.sep).lower()):  # in any letter case
-            return "it is in Xcode's own DerivedData, which only the second opt-in clears (satellites setup --xcode-caches)"
+            return IN_XCODE
         if identity(path) in never_ids():
             return "it is your home folder, a folder above it, or a broad folder"
         if os.path.lexists(os.path.join(path, ".git")):

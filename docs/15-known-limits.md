@@ -13,9 +13,10 @@ macOS is tested.
 One check uses real tools. For every pull request and every push to `main`,
 the install check runs on a clean `macos-latest` runner: the read-only
 commands, one `job-sim run`, `setup` twice, one round of the automatic
-cleanup that launchd starts (on that runner it finds nothing to delete) and
-`undo --apply` with the real `launchctl`, and `xcodebuild -version` through
-the build lock. One run by
+cleanup that launchd starts (it must delete one aged build folder from
+`satellites build-folder`, keep the folder next to it, and end with exit 0)
+and `undo --apply` with the real `launchctl`, and `xcodebuild -version`
+through the build lock. One run by
 hand on one Mac, with version 0.1.0, also covered a slim job simulator and the
 time and memory limits of `capped-run`.
 
@@ -30,8 +31,8 @@ Three tools are **experimental**, because no test has run them for real:
 
 Nor have these run on a real Mac: `satellites cleanup delete` into the real
 Trash, memguard in acting mode as a LaunchAgent, a round of the automatic
-cleanup (`auto-cleanup`) that deletes a real build folder or a real test
-clone, and `setup --time-machine` with the real `tmutil`. No real build has
+cleanup (`auto-cleanup`) that deletes the output of a real build or a real
+test clone, and `setup --time-machine` with the real `tmutil`. No real build has
 shown that the `.satellites-build` file stays in its build folder through
 every kind of build; where a build removes it, that folder is no longer
 cleaned automatically, and `satellites build-folder` says so.
@@ -77,7 +78,8 @@ cleaned automatically, and `satellites build-folder` says so.
   delete` refuses it until it has been idle for 2 days
   ([what to do](02-disposable-simulators.md#how-it-works)). The automatic
   cleanup deletes it then, but only when it is shut down: nothing shuts a
-  booted leftover down for you.
+  booted leftover down for you. And it deletes none while a symlink leads
+  to the folder of the simulators (`~/Library/Developer/CoreSimulator/Devices`).
 - **The cleanup checks can miss work of yours.** A folder that `satellites
   cleanup` offers can still hold work that its checks do not recognize: a
   bare repository, a file that you put there by hand, or, in a Swift package
@@ -111,14 +113,13 @@ cleaned automatically, and `satellites build-folder` says so.
   and `xcodebuild` through the build lock, lock their build folder. A build
   that starts another way (Xcode itself, `xcrun xcodebuild`, a Mac without
   the build lock, an `xcodebuild` that runs on after its `test-change` was
-  killed) is protected only by the idle time, which starts anew each time
-  `satellites build-folder` hands the folder out. If such a build
-  starts more than 72 hours (6 on a nearly full disk) after that, for
-  example after a long wait in a queue, in the moment a round deletes its
-  folder, it fails or builds from zero: run it again. The same holds for a
-  build in Xcode's DerivedData that starts between a round's look for open
-  files and its delete, and for a test run that boots a clone in the
-  seconds between a round's last look at it and its delete.
+  killed) is seen by its open files and its command line, and by the idle
+  time, which starts anew each time `satellites build-folder` hands the
+  folder out. If such a build starts more than 72 hours (6 on a nearly full
+  disk) after that, in the seconds between a round's look for open files
+  and its delete, it fails or builds from zero: run it again. The same
+  holds for a build in Xcode's DerivedData, and for a test run that boots a
+  clone in the seconds between a round's last look at it and its delete.
 - **The automatic cleanup defends against accidents, not against intent.**
   It follows no symlink and enters no other disk. A process of your own
   user that swaps a folder on purpose, between the check and the rename, is
@@ -183,15 +184,16 @@ changed by hand.
   stays behind when a round dies, or when a file in it cannot be removed (a
   locked file): the next round tries again while the folder still holds its
   `.satellites-build` file, and the log names it in a line that starts with
-  `failed`. A folder with such a name and without that file is not removed:
-  the log names it in a `kept` line, and you delete it by hand, after a
-  look. If you switch the automatic cleanup off, or take `--xcode-caches`
-  back, nothing removes such a folder in that place anymore.
+  `failed`. A folder with such a name that is locked, in use or holds an
+  Xcode archive by then, or that has no such file, is not removed: the log
+  names it in a `kept` line, and you delete it by hand, after a look. If
+  you switch the automatic cleanup off, or take `--xcode-caches` back,
+  nothing removes such a folder in that place anymore.
 - **A build that waits for the cleanup.** While a round looks at a build
-  folder of Satellites (it locks each one for that, also without
-  `--apply`), a build of Satellites that wants that folder waits, at most a
-  minute. After that it runs without the lock on the folder, like a build
-  that Satellites did not start.
+  folder of Satellites that is old enough to go (it locks the folder for
+  that, also without `--apply`), a build of Satellites that wants that
+  folder waits, at most a minute. After that it runs without the lock on
+  the folder. The round sees that the folder was handed out, and keeps it.
 - **A disk that gets another device number.** The `.satellites-build` file
   names its folder by device and inode. If macOS gives the disk another
   device number after a restart or an update, the folders that were marked
@@ -209,9 +211,8 @@ changed by hand.
   own. On a mount that hangs, it hangs too, and launchd starts no other
   round meanwhile.
 - **Two rounds at the same time.** launchd runs one round at a time. A
-  round that you start by hand with `--apply` meanwhile can find a folder
-  that the other one is removing: both then log a line that starts with
-  `failed`, and the next round removes what is left.
+  round that you start by hand meanwhile keeps a folder that the other one
+  is removing, because it is locked, and says so.
 - **A clock that was wrong.** Idle time is read from the dates of the files.
   After the Mac ran with a date in the past, build output from that time
   looks old, and the automatic cleanup can delete a build folder of its own
@@ -219,6 +220,54 @@ changed by hand.
 - **A LaunchAgent whose file was deleted by hand.** `satellites status` reads
   the files, so it says "not installed" while the job still runs.
   `satellites undo --apply` stops the job.
+- **A LaunchAgent file that was changed by hand.** `setup --no-auto-cleanup`
+  and `undo --apply` stop its job and keep the file, so macOS loads it
+  again at the next login: remove the file, then run the command again.
+- **Two first builds in one new build folder at the same moment**, or one
+  that is killed in the instant it marks the folder, can leave it without a
+  valid `.satellites-build` file: `satellites build-folder` then says that
+  it is not cleaned.
+- **A file that appears in a folder while a round removes it** leaves the
+  rest under its hidden name, without the `.satellites-build` file: the log
+  names it in a `kept` line, and you delete it by hand.
+- **A folder of another user inside a build folder** (a build with `sudo`)
+  cannot be removed: the round fails on it every hour, with a line in its
+  log, until you remove it.
+- **A disk that ignores ownership** shows every folder as yours, so the
+  automatic cleanup cannot tell another user's folder there.
+- **A setup that runs more often than once an hour** reloads the
+  LaunchAgent each time, which can start its hour anew: then no round runs.
+- **A test clone that is used, but not booted, while simctl lists the
+  testing set for the last time** is deleted all the same.
+- **Records of job-sim that cannot be listed** (`~/.cache/satellites/sims`
+  without read permission) look like no records: a round then deletes no
+  leftover simulator, and says nothing.
+- **A record of job-sim that is not text** fails that part of a round, and
+  stops `satellites cleanup` and `job-sim list` with an error: remove it.
+- **The preview has no line for a folder that it will never delete**, such
+  as a build folder without a `.satellites-build` file: `satellites
+  cleanup` lists those.
+- **A tool that hangs and leaves its output open** (`simctl`, `lsof`,
+  `job-sim`) can make a round wait longer than the time limit of that call.
+- **A log that would move to a pipe.** If `auto-cleanup.log.1` is a symlink
+  to a pipe, the round that wants to move its full log there hangs.
+- **An empty folder for every checkout.** The empty folder that a round
+  leaves where it deleted a build folder is never deleted, so `~/.derived`
+  gathers one for each checkout that ever built: remove them by hand.
+- **Old results in a build folder that stays in use.** `test-change`
+  results go only with their whole build folder, so they pile up in a
+  checkout that builds every day: `satellites cleanup` lists the idle ones.
+- **The preview reads the LaunchAgent's files.** `satellites auto-cleanup`
+  uses the config file and the state folder that the LaunchAgent's file
+  names, also when `SATELLITES_CONFIG` in your shell names another one.
+- **A shared build folder that is not there yet**, or that is a file or a
+  symlink to nothing, gets no line from setup and status that nothing will
+  be cleaned in it: `satellites build-folder` says so once it is there.
+- **`satellites build-folder` in a checkout whose own folder was deleted**
+  gives every such checkout the same build folder.
+- **A `CLEANUP_TRACE_ROOTS` entry that names the shared build folder in
+  another letter case** is not recognized as that folder, and the report
+  offers the recordings inside it.
 - **A simulator that is only partly slim.** If simslim fails halfway and
   cannot switch the services back on, the job runs on that simulator, and
   `job-sim` prints the slim status that simslim reports. Run a failing test

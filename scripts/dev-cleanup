@@ -570,6 +570,8 @@ class Reporter:
                     if st.st_dev != root_dev:
                         self.emit("keep", cat, path, "on another disk", **facts)
                         continue
+                    if cat == "derived-data" and os.listdir(path) == [satlib.BUILD_MARK]:
+                        continue  # the empty folder that the automatic cleanup leaves where it deleted one: nothing to offer
                     not_ours = markers(path) if markers else None
                     # A report needs no full walk: two levels are enough to see recent use.
                     why = not_ours or self.busy(path, idle_s, max_depth=2 if report_only else None,

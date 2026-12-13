@@ -16,9 +16,11 @@
 # auto-cleanup --help), it deletes such a folder when nothing in it changed
 # for 72 hours, so keep nothing of your own in it. Each call gives that file
 # the date of now: a folder that is handed out counts as just used.
-# When the automatic cleanup will not delete the folder, build-folder prints
-# its path all the same, and says why in one line on stderr: the folder held
-# something before Satellites got it (or is a copy of a build folder), or
+# When the automatic cleanup that is installed will not delete the folder,
+# build-folder prints its path all the same, and says why in one line on
+# stderr: its LaunchAgent looks in another shared build folder (it reads
+# DERIVED_DATA_ROOT from its config file, never from your shell), the folder
+# held something before Satellites got it (or is a copy of a build folder), or
 # nothing is cleaned in its shared build folder (the line names the reason).
 #
 # It takes no options, and deletes nothing.
@@ -39,9 +41,22 @@ DD=$(sat_checkout_build_folder build-folder) || exit 64
 sat_build_folder "$DD" build-folder
 rc=$?
 [ -d "$DD" ] || { echo "build-folder: cannot make $DD" >&2; exit 1; }
-why=""
-[ "$rc" -ne 1 ] || why="it has no .satellites-build file that Satellites wrote for it (it held something before Satellites got it, or is a copy of a build folder, or not a real folder)"
-[ -n "$why" ] || { why=$(sat_root_trouble "${DD%/*}") && why=${why:+nothing in ${DD%/*} is cleaned: $why}; }
-[ -f "$HOME/Library/LaunchAgents/local.satellites.auto-cleanup.plist" ] || why=""  # quiet unless the cleanup is installed
-[ -z "$why" ] || echo "build-folder: the automatic cleanup will not delete $DD: $why. satellites cleanup lists it." >&2
+# Will the automatic cleanup delete this folder? Its LaunchAgent answers, when it is installed: with its own config
+# file, and with its option for Xcode's caches, which clears Xcode's DerivedData whole, with or without an origin file.
+agent=$HOME/Library/LaunchAgents/local.satellites.auto-cleanup.plist root=${DD%/*} why=""
+if grep -q '<string>--apply</string>' "$agent" 2>/dev/null; then
+  cfg=$(/usr/bin/plutil -extract EnvironmentVariables.SATELLITES_CONFIG raw -o - "$agent" 2>/dev/null)
+  theirs=$(sat_agent_root "$cfg")
+  case $(grep -c '<string>--xcode-caches</string>' "$agent"):$root/ in
+    1:"$HOME/Library/Developer/Xcode/DerivedData"/*) root=$HOME/Library/Developer/Xcode/DerivedData why=$(sat_root_trouble "$root" plain) ;;
+    *) if ! [ "$theirs" -ef "$root" ]; then
+        why="its LaunchAgent looks in ${theirs:-no folder (its config file does not load)}, not in $root (it reads DERIVED_DATA_ROOT from its config file $cfg, not from this shell)" root=""
+      elif [ "$rc" -eq 1 ]; then
+        why="it has no .satellites-build file that Satellites wrote for it (it held something before Satellites got it, or is a copy of a build folder, or not a real folder)" root=""
+      else
+        root=$theirs why=$(sat_root_trouble "$root")
+      fi ;;
+  esac
+  [ -z "$why" ] || echo "build-folder: the automatic cleanup will not delete $DD: ${root:+nothing in $root is cleaned: }$why. satellites cleanup lists it." >&2
+fi
 printf '%s\n' "$DD"

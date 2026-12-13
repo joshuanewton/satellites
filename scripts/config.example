@@ -69,7 +69,8 @@
 # in (satellites setup --auto-cleanup), looks in that same folder, and
 # deletes only the build folders in it that Satellites made (a
 # .satellites-build file in them). It has no settings of its own: its idle
-# times are fixed (satellites auto-cleanup --help).
+# times are fixed (satellites auto-cleanup --help). Name the folder itself:
+# nothing is cleaned in a path with ".." in it, or that a symlink leads to.
 # DERIVED_DATA_ROOT=
 
 # `satellites cleanup` (a report: it deletes nothing): more build-output

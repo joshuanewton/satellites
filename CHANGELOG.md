@@ -14,27 +14,37 @@ All notable changes to this project are listed here. The format follows
   for 72 hours (6 when the disk is nearly full), and simulators that
   `job-sim` left behind. It is off until you opt in, setup says in one line
   what you opt in to (with it, setup adopts a `~/.derived` that was there
-  before), and `satellites setup --no-auto-cleanup` switches it off again
+  before), and `satellites setup --no-auto-cleanup` switches it off again:
+  it stops the job first, also when its file was changed by hand, and does
+  nothing else. If the config file is gone, setup stops the cleanup, and
+  only a new opt-in brings it back
   ([how it works](https://github.com/joshuanewton/satellites/blob/main/docs/07-storage-cleanup.md#keep-your-disk-from-filling-up)).
 - **It deletes by origin, not by the look of a folder.** Satellites puts a
   `.satellites-build` file into a build folder that it gets while the folder
   is empty: in `test-change` and in the new `satellites build-folder`. The
   file names its folder, so a copy of it proves nothing. Without the second
   opt-in no other folder is deleted. While a build of Satellites runs in a
-  folder, it is locked, and the cleanup keeps it.
+  folder, it is locked, and the cleanup keeps it; it also keeps a folder in
+  which a process has a file open, or that a command line names. Where it
+  deleted a folder, it leaves an empty one with a new mark, so a build that
+  kept the path still gets a folder that is cleaned.
 - **`satellites build-folder` prints the build folder of a checkout,** for
   `xcodebuild -derivedDataPath "$(satellites build-folder)"`. Tell your
   agents to use it: a build folder that they name themselves is not cleaned
   automatically. When the folder that it prints will not be cleaned, it
-  says why in one line.
+  says why in one line. It answers for the LaunchAgent that is installed,
+  which reads the config file and not your shell.
 - **Xcode's own caches are a second opt-in.** `satellites setup
   --xcode-caches` adds the idle folders in Xcode's DerivedData (not one with
-  an open file) and the shut-down test clones, as "Delete Derived Data"
-  does; `--no-xcode-caches` takes it back.
+  an open file), as "Delete Derived Data" does, and every shut-down
+  simulator in Xcode's testing set that has the name of a test clone
+  ("Clone 1 of ..."); `--no-xcode-caches` takes it back.
 - **You can see what it does.** `satellites auto-cleanup` shows what the
-  next round would delete and deletes nothing, its log has a line for each
-  deleted item, and `satellites status` shows the last line of that log,
-  and says when nothing will be cleaned in your shared build folder.
+  next round of the loaded job would delete and deletes nothing. Its log
+  has a line for each deleted item and for each part that failed, and a
+  round with a failed part ends with exit 1. `satellites status` shows the
+  last line of that log, names the file that holds the reasons, and says
+  when nothing will be cleaned in your shared build folder.
 - **No heavy job starts on a nearly full disk.** `heavy-slot` waits, as it
   waits for memory, while less than `HEAVY_MIN_FREE_GB` is free (by default
   the STOP line of `satellites health`), and its message says disk. It holds
@@ -52,11 +62,14 @@ All notable changes to this project are listed here. The format follows
   (`CLEANUP_TRACE_IDLE_DAYS`). The temp folders stay untouched unless you
   list one.
 - The install check in CI also installs the automatic cleanup on a real
-  Mac, lets launchd run one round of it, reads its log, and removes it
-  again.
+  Mac and lets launchd run one round of it. That round must delete one aged
+  build folder, keep the folder next to it, and end without a failure.
 
 ### Changed
 
+- **`job-sim delete` tells "could not" from "must not".** It exits 70, not
+  1, when a check could not be made (simctl's list, the in-use check, the
+  protected simulators) or the delete failed. Exit 1 is a refusal.
 - **A checkout has one build folder, with a visible name.** Its name comes
   from the checkout's real path: a checkout that you reach through a symlink
   no longer gets a second folder, and a name that starts with a dot gets `_`

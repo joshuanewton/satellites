@@ -187,7 +187,8 @@ what you listed or opted in for it. Everything else is reported.
   It deletes for good, with no Trash: build folders that Satellites itself
   made, and simulators that its jobs left behind. It does not judge a folder
   by its contents, so a file that you save in such a build folder goes with
-  it. Xcode's own caches are a second opt-in, and `satellites setup
+  it. It keeps a folder that is locked, or in which a process has a file
+  open. Xcode's own caches are a second opt-in, and `satellites setup
   --no-auto-cleanup` switches it off again.
   [The known limits](docs/15-known-limits.md#limits-of-the-tools) say what
   it does not protect.

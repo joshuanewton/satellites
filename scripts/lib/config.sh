@@ -293,6 +293,14 @@ a = sys.argv[2:]
 print((satlib.side_way(a[0]) if a[1:] == ["plain"] else satlib.root_trouble(a[0], not a[1:])) or "", end="")' "$SAT_LIB" "$@"
 }
 
+# The shared build folder as the LaunchAgent of the automatic cleanup reads it: from its config
+# file alone (the one that its file names), never from the variables of a shell. Prints nothing
+# when that config does not load.
+sat_agent_root() { # config-file
+  env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin SATELLITES_CONFIG="$1" \
+    /bin/bash -c '. "$1" && sat_load_config && sat_path DERIVED_DATA_ROOT "$HOME/.derived"' _ "$SAT_LIB/config.sh" 2>/dev/null
+}
+
 # The build folder of the current folder (a checkout), in the shared build folder:
 # <folder name>-<hash of the full path>, both without symlinks; a name that starts with a dot
 # gets "_" in front (no cleanup looks at a hidden folder). Prints it. A shared build folder that
@@ -313,14 +321,17 @@ sat_checkout_build_folder() { # who
 # test-change) the folder is made when it is missing, and while it holds nothing it gets the
 # origin file .satellites-build, which names it (satlib.write_build_mark): everything that it
 # holds later was written after that, so the automatic cleanup may delete it whole
-# (scripts/auto-cleanup). A folder that holds something already never gets the file. Without
-# `who` (the xcodebuild of the build lock, a folder that test-change was given) nothing is made
-# or written: a folder that you name yourself stays yours.
+# (scripts/auto-cleanup). A folder that holds something already never gets the file, and a
+# file of that name that is there is never written again: whatever it holds, it is not ours.
+# Without `who` (the xcodebuild of the build lock, a folder that test-change was given) nothing
+# is made or written: a folder that you name yourself stays yours.
 # A folder with its origin file is then locked: a shared lock (flock) on the folder itself, on
 # fd 20 of this shell, which every command that this shell starts or becomes inherits. The
 # cleanup deletes a folder only when it gets that lock alone; while it holds the lock (it looks
-# at the folder, or moves it away), this waits, at most a minute. The file also gets the date
-# of now: the folder counts as just used, also after a caller that drops the lock (build-folder).
+# at the folder, or moves it away), this waits, at most a minute. Before each wait the file
+# gets the date of now: the folder counts as just used, also for the round that holds the lock
+# (it reads the date again before it moves the folder away) and after a caller that drops the
+# lock (build-folder).
 # Returns 0: its origin file is there, and it is locked. 1: it has none. 75: no lock in that
 # minute. With 1 and 75 nothing is held, and the caller goes on all the same.
 sat_build_folder() { # folder [who]
@@ -333,25 +344,28 @@ sat_build_folder() { # folder [who]
 sys.path.insert(0, sys.argv[1])
 import satlib
 path, who = sys.argv[2:4]
+def used():  # the date of now for the origin file of the folder -> False when the folder has none of its own
+    if not satlib.build_marked(20):
+        return False
+    try:
+        os.utime(satlib.BUILD_MARK, dir_fd=20)
+    except OSError:
+        pass
+    return True
 try:
+    used()  # before the lock: a round that holds it reads this date again before it moves the folder away
     fcntl.flock(20, fcntl.LOCK_SH | fcntl.LOCK_NB)
     there, held = os.lstat(path), os.fstat(20)
 except OSError as e:
     sys.exit(75 if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.ENOENT) else 69)
 if (there.st_dev, there.st_ino) != (held.st_dev, held.st_ino):
     sys.exit(75)  # the cleanup moved the folder away meanwhile: once more, with a new one
-# Empty, or with nothing but an origin file that is not its own (a write that died): written now.
-if who and not satlib.build_marked(20) and set(os.listdir(20)) <= {satlib.BUILD_MARK}:
+if who and not os.listdir(20):  # empty: marked now
     try:
         satlib.write_build_mark(20, who)
-    except FileNotFoundError:
-        sys.exit(75)  # two builds made the file at the same moment, and macOS failed one of them: once more
-if not satlib.build_marked(20):
-    sys.exit(1)
-try:
-    os.utime(satlib.BUILD_MARK, dir_fd=20)
-except OSError:
-    pass' "$SAT_LIB" "$1" "${2:-}" 2>/dev/null
+    except (FileNotFoundError, FileExistsError):
+        sys.exit(75)  # two builds made the file at the same moment: once more
+sys.exit(0 if used() else 1)' "$SAT_LIB" "$1" "${2:-}" 2>/dev/null
     rc=$?
     [ "$rc" -ne 0 ] || return 0
     exec 20<&-

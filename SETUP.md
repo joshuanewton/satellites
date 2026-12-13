@@ -187,8 +187,9 @@ Then ask about each option on its own. Show `--dry-run` first, and run
   > that it made (satellites build-folder, test-change), when nothing in them
   > changed for 72 hours (6 when the disk is nearly full), and simulators
   > that its jobs left behind. A file that you saved inside such a build
-  > folder goes with it. It deletes nothing else, unless you also opt in to
-  > Xcode's own caches (--xcode-caches).
+  > folder goes with it, and so do the test results that test-change keeps
+  > there. It deletes nothing else, unless you also opt in to Xcode's own
+  > caches (--xcode-caches).
 
   If `~/.derived` was there before, the dry run also has a line that starts
   with `would   adopt`: setup then makes that folder the one in which the
@@ -196,16 +197,21 @@ Then ask about each option on its own. Show `--dry-run` first, and run
   will delete nothing in a folder, read that line to the person too.
   `satellites auto-cleanup` shows at any time what the next round would
   delete, and deletes nothing. Never run it with `--apply` yourself.
-  `satellites setup --no-auto-cleanup` switches it off again, and removes
-  nothing else.
+  `satellites setup --no-auto-cleanup` switches it off again: it stops the
+  job, removes its file, and does nothing else, so give it no other option.
+  If setup says that the config file was gone and that it stopped the
+  automatic cleanup, read that `note` line to the person: their protected
+  simulators must be listed again, and only a new "yes" to the `opt-in`
+  line brings the cleanup back.
 - `--xcode-caches`: a second opt-in, only with or after `--auto-cleanup`. Ask
   for it on its own, with the words of its `opt-in` line, and only if the
   person wants Xcode's own build folders cleared too:
 
   > Also clear Xcode's own caches, as Delete Derived Data does: every folder
   > in Xcode's DerivedData in which nothing changed for 72 hours, also one
-  > that you named yourself, and shut-down test clones that were idle 6
-  > hours. A file that you saved in them goes with them.
+  > that you named yourself, and every shut-down simulator in Xcode's
+  > testing set that is named "Clone <number> of ..." and was idle 6 hours,
+  > whoever made it. A file that you saved in them goes with them.
 
   `satellites setup --no-xcode-caches` takes it back.
 - `--time-machine`: Time Machine skips Xcode build output (DerivedData,
