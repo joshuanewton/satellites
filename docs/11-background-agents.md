@@ -26,6 +26,9 @@ checkout, their edits mix.
   a private ref first. Ignored files are not in such a commit, so jobs should
   keep nothing important in them: see
   [the checks](07-storage-cleanup.md#remove-old-worktrees-without-losing-work).
+  No cleanup removes a worktree. The automatic cleanup can list them, with
+  what each one holds, in the repositories that you list for it
+  ([how](07-storage-cleanup.md#see-what-the-checkouts-of-your-agents-hold)).
 
 ### Deny risky commands in agent shells
 

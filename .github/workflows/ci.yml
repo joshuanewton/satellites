@@ -23,7 +23,7 @@ jobs:
       matrix:
         os: [macos-15, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - name: Check out
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -43,7 +43,8 @@ jobs:
         run: tests/lint.sh
 
       - name: Script tests (fake HOME, stubs, harmless processes; a skipped test fails)
-        timeout-minutes: 15
+        # The documented bound of the suite is 1300 seconds (AGENTS.md, CONTRIBUTING.md); the step gets more.
+        timeout-minutes: 25
         env:
           CI: "true"
         run: tests/run.sh

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""auto-cleanup: delete, by itself, what Satellites made and nobody uses anymore, so that the
-disk does not fill up. `satellites auto-cleanup` runs one round of it.
+"""auto-cleanup: delete, by itself, build output that nobody uses anymore, so that the disk does
+not fill up; and list, for the repositories that you name for it, the checkouts that your agents
+left behind (experimental, an inventory: a round removes no checkout, and says of none that it
+may go). `satellites auto-cleanup` runs one round of it.
 
   satellites auto-cleanup [--dry-run]           say what a round would delete; delete nothing
   satellites auto-cleanup --apply               one round: delete it, for good (no Trash, no undo)
@@ -20,29 +22,48 @@ names another config file or state folder than the LaunchAgent's (SATELLITES_CON
 SATELLITES_STATE_DIR), the first line says so, and --apply deletes nothing (exit 64). The last
 line of a round without --apply prints the command that runs the same round with --apply. In
 such a shell it prints none, and says why: a command with the LaunchAgent's config file would
-not keep a simulator that only the config file of your shell protects.
+not keep a simulator that only the config file of your shell protects. Where the round is the
+one of your shell (no LaunchAgent, or an option for Xcode's caches), that command holds every
+setting that the shell gave the round: also one that is empty, which takes the place of the
+one in the config file, and a value with a tab or a line break in it, written as $'...', so
+that the command stays on one line. Every word of it that holds more than letters, digits
+and _ . / - stands in single quotes, the value of a setting too: bash and zsh then read the
+command alike, and the round gets each setting byte for byte (zsh reads "=word" at the start
+of an unquoted value, and after a colon in it, as the path of the command of that name).
 
-A round deletes whole folders, by their origin and not by what they hold:
+In a build folder a round deletes fixed parts, and nothing else. The parts are these seven
+folders, under exactly these names, each with all that is in it:
+    Build/Intermediates.noindex    Build/Products    Index.noindex    ModuleCache.noindex
+    SDKStatCaches.noindex    SymbolCache.noindex    CompilationCache.noindex
+That is where Xcode writes what a build makes anew. The list is fixed: no setting adds a part.
+A round never deletes the build folder itself, a file at its top, SourcePackages (the packages
+that Xcode fetched, each with a git repository), Logs, test-change-runs (the results of
+test-change), or anything under another name: what is left of a build folder stays until you
+remove it (`satellites cleanup` lists an idle one, and offers it for the Trash while it holds
+no git data: so not with fetched packages in it). The parts go from:
   - build folders that Satellites made: folders directly in the shared build folder
     (DERIVED_DATA_ROOT, default ~/.derived) that hold their own file .satellites-build.
     Satellites writes that file only into an empty folder, when `satellites build-folder` or
     test-change hands the folder to xcodebuild, and the file names its folder (device and
-    inode): a copy of it in another folder proves nothing. So everything in such a folder was
-    written after that, and all of it goes: also a file that someone saved there. A folder
-    goes when nothing in it changed for 72 hours. While less free space is left than the
-    LOW-DISK line of `satellites health` (HEALTH_LOW_FREE_GB, or 15% of the disk, at most 50
-    GB), folders in which nothing changed for 6 hours go too, at the end of the round, after
-    everything else that it deletes: the oldest first, and only until enough is free again (a
-    round without --apply frees nothing, so it names all of them, each as one that goes only
-    while the disk is that full). In the place of a folder that it deleted, a round leaves an
-    empty one with an origin file of its own, and with the mode of that folder: a build that
-    kept the path gets a folder that is cleaned again. A folder that holds nothing but that
-    file stays. The shared build folder must hold the file .satellites-root (Satellites made
-    the folder, or setup adopted it), and be a real folder of yours that no symlink leads to,
-    named without "..": not a git checkout, not your home folder or a broad folder, and not
-    Xcode's DerivedData or a folder in it (also not with --xcode-caches; it is told by what
-    the folder is, however its path is written). Of any other one a round says why it
-    deletes nothing there;
+    inode): a copy of it in another folder proves nothing. The parts go when nothing in the
+    whole build folder changed for 72 hours. While less free space is left than the LOW-DISK
+    line of `satellites health` (HEALTH_LOW_FREE_GB, or 15% of the disk, at most 50 GB), the
+    parts of folders in which nothing changed for 6 hours go too, after everything else that
+    a round deletes: the oldest folder first, and only until enough is
+    free again (a round without --apply frees nothing, so it names all of them, each as one
+    that is cleaned only while the disk is that full). The shared build folder must hold the
+    file .satellites-root (Satellites made the folder, or setup adopted it), and be a real
+    folder of yours that no symlink leads to, named without "..": not a git checkout and not
+    inside one, not your home folder or a broad folder, and not Xcode's DerivedData or a folder
+    in it (also not with --xcode-caches; it is told by what the folder is, however its path
+    is written). Of any other one a round says why it deletes nothing there;
+  - only with --xcode-caches, in ~/Library/Developer/Xcode/DerivedData: the same parts of
+    every folder directly in it that holds Xcode's info.plist (a property list with a
+    WorkspacePath), when nothing in that folder changed for 72 hours; and the four cache
+    folders that Xcode keeps at the top of its DerivedData (ModuleCache.noindex,
+    SDKStatCaches.noindex, SymbolCache.noindex, CompilationCache.noindex), each when nothing in
+    it changed for 72 hours. A folder there without that info.plist is not looked at.
+And a round deletes simulators:
   - simulators that a job of job-sim left behind: each recorded simulator whose job-sim no
     longer runs is given to `satellites job-sim delete <UDID> --apply`, which decides (it must
     be shut down, idle CLEANUP_SIM_IDLE_DAYS and not in use; see: satellites job-sim --help),
@@ -52,66 +73,203 @@ A round deletes whole folders, by their origin and not by what they hold:
     is gone already, only its record is removed (a "forgot" line). The records are read in
     their folder, and none is read or removed through a symlink: not one in the place of
     that folder, and not one on the way to it from your home folder;
-  - only with --xcode-caches: every folder directly in ~/Library/Developer/Xcode/DerivedData
-    in which nothing changed for 72 hours, as Xcode's "Delete Derived Data" does, unless a
-    process has a file open in it or names it (lsof, ps); and every clone in Xcode's testing
-    set (~/Library/Developer/XCTestDevices, named "Clone <number> of ...") that is shut down,
-    in whose folder nothing changed for 6 hours (its data folder must be in it), and that no
+  - only with --xcode-caches: every clone in Xcode's testing set
+    (~/Library/Developer/XCTestDevices, named "Clone <number> of ...") that is shut down, in
+    whose folder nothing changed for 6 hours (its data folder must be in it), and that no
     process uses, with `xcrun simctl --set testing delete`. That name is all that tells a
     clone: a simulator of that name which someone else put into the testing set goes too. A
     clone is looked at again right before its delete; one that is booted or renamed, or that
-    PROTECTED_SIMS names, is kept. These two paths are fixed: no setting names them. Nothing is
-    deleted in one of them, or in the folder of the simulators, while another disk is mounted at it.
+    PROTECTED_SIMS names, is kept.
+The paths of Xcode's two folders are fixed: no setting names them. Nothing is deleted in one
+of them, or in the folder of the simulators, while another disk is mounted at it.
+
+git data stays, by its place and by its name. A round asks git nothing before a delete: what
+git would answer decides nothing. It deletes first, and starts git only for the list of the
+checkouts (below), which is its last part. SourcePackages, where Xcode keeps
+the checkouts and the repositories of Swift packages, is no part, so no round reaches it. And
+a part goes only when a look at names finds no git data near it or in it:
+  - no folder above the part holds an entry named .git: not the build folder, not Build in
+    it, not the shared build folder, and no folder above that one, up to your home folder
+    (for a folder outside your home folder: up to /). A .git in Build keeps the parts next
+    to Build too (the index, the caches), also while no part is in Build itself. A build
+    folder that lies inside a git checkout is not cleaned, and so none is while your home
+    folder itself is a checkout;
+  - nothing in the part is named .git, at any depth and in any letter case (a repository, a
+    linked worktree, a submodule: a file or a folder of that name); no folder in the part,
+    and not the part itself, holds both an entry named HEAD and one named objects (a
+    repository without a checkout); and no folder in it is named *.xcarchive (an Xcode
+    archive);
+  - nothing in the part is named .satellites-build or .satellites-root, in any letter case:
+    the files with which Satellites marks a build folder, and a shared one. A part that holds
+    one holds a build folder of Satellites (a DERIVED_DATA_ROOT that names a folder in a
+    part), and no round deletes a marked build folder whole;
+  - nothing in the part tells of a build folder that nobody marked, one that was named for a
+    build inside the part (xcodebuild -derivedDataPath, test-change --derived-data). A build
+    leaves these in its build folder, and each one keeps the part, in any letter case: a file
+    info.plist that is a property list with a WorkspacePath, as Xcode writes one into each
+    build folder (the Info.plist of an app names no workspace, and is none; an info.plist
+    that a round does not examine, because it is over 1 MB or folded too deep, may name one,
+    and keeps the part too); a folder named SourcePackages (the packages that Xcode fetched);
+    a folder named test-change-runs (the results of test-change); and an entry named
+    .satellites-run (the file that marks one run of test-change);
+  - every folder in the part can be read, and every info.plist in it: what a round cannot
+    read, it keeps.
+When one part of a build folder fails this look, no part of that build folder goes, and a
+"kept" line names the build folder and the reason: the folder stays as it is until you take
+that out of it. A folder or an info.plist that cannot be read is a "failed" line, and exit 1.
+A round looks for nothing else: a file that you saved inside a part, in no repository, goes
+with the part, as it does with Xcode's "Clean Build Folder".
+
+How a part goes, in this order. A round takes the lock of the build folder alone (below). It
+reads the date of every file and folder in the build folder: all of them must be old enough.
+It looks at each part (above), and asks whether a process uses the build folder (below).
+Then it renames each part, inside its own build folder, to a hidden name at the top of that
+folder (.satellites-deleting-part-<16 hex digits>): from then on no path of a build names the
+part. Under that name it looks at the part once more, and asks once more whether a process
+uses the build folder. Each look under that name reads the dates in the part once more, the
+last one right before the removal (below): a file that was written into the part since the
+round read the dates keeps it. If such a look finds something, every part goes back to its
+own name, and a line says why. Else the part is removed, from open folder to open folder: no
+symlink is followed, and nothing on another disk is entered. A full disk is no obstacle:
+nothing must be written before a part goes. A cache folder at the top of Xcode's DerivedData
+goes in the same way, with that folder in the place of the build folder. A round that is
+told to end (SIGTERM, the signal with which launchd stops a job; SIGHUP; Ctrl-C) puts the
+parts back under their own names first: all but one whose removal has begun, which stays
+under its hidden name. What a round that died left under such a hidden name is removed by a
+later round, but only when it is a real folder of yours with such a name directly in a build
+folder (or at the top of Xcode's DerivedData, with --xcode-caches), and after the same look;
+else it is named ("kept"), for a person to look at. A folder named
+.satellites-deleting-<16 hex digits> directly in the shared build folder or in Xcode's
+DerivedData is what version 0.2.0 left of a whole folder: a round names it, and never
+removes it.
+
+Right before each rename, and right before each removal (of a part, and of such a rest), a
+round asks once more, because the looks before it take seconds to minutes. Every folder on
+the way to the part must still be the one that the round opened, at its place: the shared
+build folder at its path, the build folder in it, Build in the build folder, and the part,
+each by its device and inode. No folder above the part may hold a .git by now, and neither
+may the Build folder of its build folder. And right before a removal the part is looked at
+once more, and the way to it is asked a last time after that look, which reads every file of
+the part: nothing but the removal itself comes after the last question. A folder that was
+moved away or replaced meanwhile (into a checkout, to the Trash), or git data that is there
+by then, ends the work
+in that build folder: the parts that are still there go back under their own names, and a
+"kept" line says why. Where the shared build folder itself was moved away, or is no longer
+one in which a round deletes (a .git above it by now), nothing more is deleted in it, and a
+"failed" line says so.
+
+Checkouts (experimental, an inventory). A coding agent makes a checkout of its own for each
+of its threads: a linked git worktree (git worktree add). A round removes no checkout, moves
+none and writes into none, with --apply or without, and no option and no setting makes it do
+so. It prints no command that removes one, and no verdict on one: no line says that a
+checkout can go. For the repositories that you list in AUTO_CLEANUP_WORKTREE_REPOS (none by
+default; each the main checkout of a repository, with its .git folder), each linked worktree
+gets one line with what a round found:
+    checkout  <size> <path> (checkout of <repository>: <its branch, or "no branch">, at
+              <commit>; last activity <date>; uncommitted: yes, no or unknown; unpushed: yes,
+              no or unknown[; locked])
+  - size: what its files hold on the disk. last activity: the newest date of a file or folder
+    in it, and of its HEAD, its index and its own git settings in the repository. A tool that
+    only reads leaves no date;
+  - uncommitted: "yes" when git status shows a file that is changed, staged or new, and also
+    when it shows only files that git ignores (the answer then says "only what git ignores").
+    In both cases it names the first three that git ignores, a folder that git ignores as a
+    whole by the name of that folder: build output is such a file, and so is an .env. "no"
+    when it shows nothing at all;
+  - unpushed: "yes" when its commit, or a commit that its private git folder names (its
+    reflog, which lists the commits that it was at; ORIG_HEAD, REBASE_HEAD, FETCH_HEAD), is on
+    no remote-tracking branch of the repository (refs/remotes). A round makes no fetch: it
+    goes by what the repository knew at its last fetch or push;
+  - "unknown", with the reason, wherever a round has a doubt. For either answer: git fails
+    when it is asked for it, or gives no answer in time. For both answers: git cannot read
+    the settings of the checkout, or they name a command (git is not run there); the
+    checkout and the repository do not name each other; its folder is gone, or cannot be
+    opened; an operation is in progress in it (a merge, a rebase, a cherry-pick, a revert, a
+    bisect), or its private git folder holds anything else that a checkout at rest does not
+    have, or cannot be read. For "uncommitted": a file in the checkout that git named neither as a file
+    of its commit nor as a new or an ignored one (a path that git skipped, as one that is
+    too long for it); a file that git was told not to look at (skip-worktree,
+    assume-unchanged); something in the folder of a submodule, which no status looks into; a
+    folder that cannot be read. For "unpushed": a commit that git cannot read; a reflog that
+    cannot be read, or that has a line which names no commit.
+The main checkout never has a line. The list is the last part of a round: it comes after
+everything that the round deletes, also on a nearly full disk, so no git is started before
+the last delete. A round looks at the checkouts that were made first at
+the head, and starts no look after CLEANUP_BUDGET_SECS seconds (default 900): a line says how
+many it did not look at. It asks the git of the LaunchAgent's PATH
+(/usr/bin:/bin:/usr/sbin:/sbin), whoever starts the round; that git must be 2.36 or newer.
+git is asked without your own git config and without the GIT_* variables of your shell,
+without your own ignore and attributes files (~/.config/git, or the folder that
+XDG_CONFIG_HOME names), with its file-system monitor and its hooks switched off, without
+optional locks (it writes nothing) and without replaced objects. Where the settings of a
+repository name a command that cannot be switched off (a filter, as git-lfs writes one),
+git is not run, and its checkouts are not listed; nor are the ones of a repository with a
+grafts file (.git/info/grafts). A round without --apply prints the list. A round with --apply
+prints it too, and writes it to ~/Library/Logs/satellites/auto-cleanup-checkouts.txt, in the
+place of the list before (not through a symlink, and not over a file that no round wrote).
+Its second line says when it was written. Once no repository is listed anymore, a round
+with --apply removes the list that an earlier round wrote (a file that no round wrote
+stays), and says so in one line; a list that it cannot remove is a "failed" line, and exit 1.
+The list stays when the LaunchAgent is removed. `satellites cleanup` makes the same look for
+the worktrees of the repositories in CLEANUP_REPOS, with the same git: its lines give the
+same two answers for a checkout.
+
 In use means locked, open or named. test-change, and xcodebuild through the build lock, hold
 a lock (flock) on their build folder while they run, and `satellites build-folder` gives the
 folder's file the date of now, before it waits for that lock. A round reads that date first:
 a folder that was handed out since then is not locked and not read. An older one it locks
-alone, without waiting, or keeps. Then it reads the folder, asks whether a process has a file
-open in it or names it (lsof, ps: when they cannot say, the folder stays, and that part of the
-round failed), and reads the date once more, right before it moves the folder away. It asks
-under the path that the kernel gives for the open folder, which is the one that lsof prints:
-how DERIVED_DATA_ROOT is written does not matter. An argument of a process is read without
-"//" and "/./", also inside quotes, and a relative one counts from the folder that the process
-works in. An operator of a shell (; & | > < or a parenthesis) ends an argument like a space,
-and starts the next one: "ls <folder>;" names the folder. A folder whose name lsof prints in
-another form (a backslash, a tab, what it takes for unprintable) stays: lsof could never show
-a file in it.
+alone, without waiting, or leaves alone. Then it reads the folder, asks whether a process has
+a file open in it or names it (lsof, ps: when they cannot say, the folder stays, and that
+part of the round failed), and reads the date once more, right before it renames a part and
+right after. It gives the lock back before it removes the parts under their hidden names: a
+build does not wait for that. It asks under the path that the kernel gives for the open
+folder, which is the one that lsof prints: how DERIVED_DATA_ROOT is written does not matter.
+An argument of a process is read without "//" and "/./", also inside quotes; a relative one
+counts from the folder that the process works in, and one that starts with "~/" from your
+home folder, as a shell reads it. An operator of a shell (; & | > < or a parenthesis) ends an
+argument like a space, and starts the next one: "ls <folder>;" names the folder. A folder
+whose name lsof prints in another form (a backslash, a tab, what it takes for unprintable)
+stays: lsof could never show a file in it.
 
-Kept in every round: a symlink, anything on another disk than its folder, a folder of another
-user, a folder whose name starts with a dot, an Xcode archive (a folder named *.xcarchive or
-Archives), and a folder that holds an .xcarchive. Without --xcode-caches a round deletes no
-folder without its own .satellites-build file, and no simulator without a record of job-sim.
-No setting adds a folder.
-
-How a folder goes: one rename, in its own folder, to the hidden name
-.satellites-deleting-<16 hex digits>; then it is removed, from open folder to open folder: no
-symlink is followed, and nothing on another disk is entered. Its file .satellites-build goes
-last (a folder of Xcode gets one for this), so the next round can prove what a round that
-died left under that name. It removes that rest after the checks of any folder (its lock, an
-Xcode archive, a process that uses it); what fails one of them is named ("kept"), and so is a
-folder with such a name and without its own file, for a person to look at. A full disk is no
-obstacle: nothing must be written before a folder goes. Right before the rename, and before
-the rest of a delete is removed, the path of the folder in which a round deletes must still
-name the folder that the round opened: one that was moved away meanwhile ends that part.
+Never deleted, in any round: a build folder itself; anything in it but the seven parts (and
+what a round left under a hidden name of its own); a part that is a symlink, on another disk
+than its build folder, or of another user; a part of a build folder that is locked, in use,
+not idle, inside a git checkout, or that fails the look at names (above); a part of a build
+folder that was moved, or that got a .git above it, since the round looked at it; a folder
+whose name starts with a dot; a build folder that is named *.xcarchive or Archives. Without
+--xcode-caches a round deletes nothing in a folder without its own .satellites-build file,
+and no simulator without a record of job-sim. No setting adds a folder or a part to what a
+round deletes: the repositories that you list for the checkouts add lines to a round, and no
+delete.
 
 A round with --apply appends its lines to ~/Library/Logs/satellites/auto-cleanup.log (it
 moves to .1 at 1 MB; neither it nor its folder is opened through a symlink), and prints them:
-one for each item that it deleted, with its size (a simulator has none), one for each item
-that it kept for a reason that you may want to know, one for each part that failed (a look that
-could not be made, as at a folder of yours that cannot be opened or read; a delete that did
-not work), and a last line. A round that
-cannot open that log deletes nothing, except on a full disk, where its deletes are what frees
-the space: it then counts the lines that the log did not take. A round without --apply only
+one for each build folder whose parts it deleted, with their names and their size (a
+simulator has no size), one for each item that it kept for a reason that you may want to
+know, one for each part that failed (a look that could not be made, as at a folder of yours
+that cannot be opened or read; a delete that did not work), and a last line. The lines of
+the checkouts go to their own file (above), and not to the log, which would get them every
+hour. The log has a line for a repository whose checkouts git could not list, for a list
+that could not be written or removed, and for the list of an earlier round that was removed;
+and its last line counts the checkouts, when their list was written. A round that cannot
+open that log deletes nothing, except on a full disk, where its deletes are what frees the
+space: it then counts the lines that the log did not take. A round without --apply only
 prints. With --apply nothing is deleted without a config file: it names the protected
 simulators. The job-sim that such a round starts deletes nothing without it either.
 
 Settings (environment, or ~/.config/satellites/config): DERIVED_DATA_ROOT, HEALTH_LOW_FREE_GB
-and PROTECTED_SIMS, as above, and the ones of `job-sim delete`. The idle times are fixed.
+and PROTECTED_SIMS, as above, and the ones of `job-sim delete`: so CLEANUP_SIM_IDLE_DAYS
+(default 2) is the idle time of a simulator that a job left behind. The idle times of the
+build folders, of Xcode's cache folders and of the test clones are fixed, and so are the
+parts. For the checkouts: AUTO_CLEANUP_WORKTREE_REPOS and CLEANUP_BUDGET_SECS, as above. A bad
+one stops the round (exit 64): a path that is not absolute, a time that is no number.
 
 Exit codes: 0 the round ran; 1 a part of it failed, or the log cannot be written; 64 bad
 options or settings, or --apply without a config file, or in a shell with another config file
 or state folder than the installed LaunchAgent's; 141 the reader of its lines went away
-(satellites auto-cleanup | head -1): the round ends there.
+(satellites auto-cleanup | head -1): the round ends there; 143 or 129 the round was told to
+end (SIGTERM or SIGHUP). The option --candidate of an earlier, unreleased version is gone
+(exit 64): no look of a round says that a checkout can go.
 """
 
 from __future__ import annotations
@@ -123,7 +281,7 @@ import json
 import os
 import re
 import secrets
-import shlex
+import signal
 import stat
 import subprocess
 import sys
@@ -137,13 +295,31 @@ ME = "satellites auto-cleanup"  # the command that a person runs: its name start
 GB, HOUR = 1073741824, 3600
 IDLE, IDLE_LOW, CLONE_IDLE = 72 * HOUR, 6 * HOUR, 6 * HOUR
 MARK = satlib.BUILD_MARK
-GONE = re.compile(r"\.satellites-deleting-[0-9a-f]{16}")  # a folder that a round renamed, and has not removed yet
+# The parts of a build folder that a round deletes: build output, told by its place. The list is fixed, and no
+# setting adds to it. A round never deletes a build folder itself, a file at its top, or a name that is not here:
+# not SourcePackages (the checkouts and repositories of Swift packages, which hold the only git data that Xcode
+# writes), not Logs, not test-change-runs.
+PARTS = ("Build/Intermediates.noindex", "Build/Products", "Index.noindex", "ModuleCache.noindex", "SDKStatCaches.noindex",
+         "SymbolCache.noindex", "CompilationCache.noindex")
+TOP_CACHES = PARTS[3:]  # the ones that Xcode keeps at the top of its own DerivedData, for all of its projects
+# The hidden name of a part that a round renamed, and has not removed yet: directly in its own build folder.
+REST = re.compile(r"\.satellites-deleting-part-[0-9a-f]{16}")
+# The hidden name that version 0.2.0 gave a whole folder before it removed it. A round names such a folder, and
+# never removes it: a round removes parts, and no folder that held other things too.
+OLD_REST = re.compile(r"\.satellites-deleting-[0-9a-f]{16}")
 DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW  # a real folder, never a symlink
 LIB = os.path.join(satlib.HOME, "Library")
 XCODE_DD, CLONES = os.path.join(LIB, "Developer", "Xcode", "DerivedData"), os.path.join(LIB, "Developer", "XCTestDevices")
 LOG = os.path.join(LIB, "Logs", "satellites", "auto-cleanup.log")
-OURS, CACHE = "build folder that Satellites made", "folder in Xcode's DerivedData"
-REST = "the rest of a delete that an earlier round began"
+OURS, CACHE = "build output in a build folder that Satellites made", "build output in a folder of Xcode's DerivedData"
+TOP = "cache folder at the top of Xcode's DerivedData"
+REST_OF = "the rest of a delete that an earlier round began"
+STAYS = "no part of this build folder goes while that is there"
+MOVED = "is not the folder that this round opened anymore (it was moved away, or replaced)"
+BACK = "every part of it is back under its own name, and nothing in it was deleted"
+REST_BACK = "the parts that were not removed yet are back under their own names, and nothing more in it was deleted"
+STUCK = 'it is kept, but not every part of it is back under its own name: see the line above that starts with "failed"'
+ARCHIVES, REPOS = 1, 2  # what keeps a folder that look reads
 
 
 def child(root_fd, name):
@@ -166,28 +342,114 @@ def child(root_fd, name):
     return None
 
 
-def look(fd):
-    """(why it is kept or None, its newest change, its size in bytes) for an open folder. Every
-    entry is read; no symlink is followed, or opened. Raises OSError when a folder cannot be read."""
+def nested(name, st, folder):
+    """What an entry of a part tells of a build folder of its own inside that part, or None. A build leaves these
+    in its build folder, and a round reaches none of them at the top of a build folder that it cleans: Xcode's
+    info.plist (a property list with a WorkspacePath: satlib.workspace_plist), a folder SourcePackages (the packages
+    that Xcode fetched), and of test-change the folder of its results and the file that marks one run. Told by the
+    name, in any letter case; the info.plist also by what it holds, because every app has an Info.plist, which names
+    no workspace. One that was not examined (over 1 MB, or folded too deep) may name one: it is such a sign too.
+    folder: the open folder of the entry. Raises OSError for an info.plist that cannot be read: nothing shows what
+    it is."""
+    low, is_dir = name.lower(), stat.S_ISDIR(st.st_mode)
+    if low == satlib.RUN_MARK or (low == satlib.RUNS and is_dir):
+        return "the results of test-change"
+    if low == "sourcepackages" and is_dir:
+        return "the packages that Xcode fetched"
+    if low == "info.plist" and stat.S_ISREG(st.st_mode):
+        names = satlib.workspace_plist(folder, name)
+        if names is None:
+            return "an info.plist that is too large or folded too deep to examine, which may be Xcode's"
+        return "Xcode's info.plist, with a WorkspacePath" if names else None
+    return None
+
+
+def look(fd, keeps=ARCHIVES, at=""):
+    """(why it is kept or None, its newest change, its size in bytes) for an open folder. Every entry is read. A
+    folder that holds another disk is kept. keeps says what else keeps it:
+    ARCHIVES: an Xcode archive in it (a folder named *.xcarchive).
+    REPOS (a part of a build folder, which a round removes for good; `at`: its name there, for the reason): git data,
+    told by its name alone (satlib.git_name). That is an entry named .git, of any kind, at any depth and in any
+    letter case (a repository, a linked worktree, a submodule), and a folder that holds both an entry named HEAD and
+    one named objects, the part itself included (a repository without a checkout). No git is asked: nothing is
+    started. And a build folder inside the part: one of Satellites, told by the name of the file that marks one
+    (.satellites-build; .satellites-root for a shared one), and one that nobody marked, told by what a build leaves
+    in its folder (nested). No round removes a build folder whole.
+    Raises OSError when a folder cannot be read: nothing shows then what it holds."""
     top = os.fstat(fd)
-    newest, size = top.st_mtime, 0
-
-    def fail(err):
-        raise err
-
-    for _, dirs, files, at in os.fwalk(".", onerror=fail, dir_fd=fd):
-        real = []
-        for name in dirs + files:
-            st = os.lstat(name, dir_fd=at)
-            if st.st_dev != top.st_dev:
-                return "it holds another disk", newest, size
-            if stat.S_ISDIR(st.st_mode):
-                if name.lower().endswith(".xcarchive"):
-                    return "it holds an Xcode archive", newest, size
-                real.append(name)
-            newest, size = max(newest, st.st_mtime), size + st.st_blocks * 512
-        dirs[:] = real  # the walk goes on in real folders only: it opens no symlink to a folder
+    newest, size, bare = top.st_mtime, 0, {}
+    for rel, name, st, folder in satlib.walk(fd):
+        low, where = name.lower(), f" ({os.path.join(at, rel)})" if keeps & REPOS else ""
+        if st.st_dev != top.st_dev:
+            return f"it holds another disk{where}", newest, size
+        kind = satlib.git_name(name, os.path.dirname(rel), bare) if keeps & REPOS else None
+        if kind == "git":
+            return f"it holds a git repository or checkout{where}", newest, size
+        if kind == "bare":
+            return f"it holds what looks like a git repository ({os.path.normpath(os.path.join(at, os.path.dirname(rel)))} has HEAD and objects)", newest, size
+        if keeps & REPOS and low in (MARK, satlib.ROOT_MARK):
+            return f"it holds a folder that Satellites marked as a build folder, or as a shared one{where}", newest, size
+        sign = nested(name, st, folder) if keeps & REPOS else None
+        if sign:
+            return f"it holds what looks like a build folder of its own{where[:-1]}: {sign})", newest, size
+        if keeps & ARCHIVES and stat.S_ISDIR(st.st_mode) and low.endswith(".xcarchive"):
+            return f"it holds an Xcode archive{where}", newest, size
+        newest, size = max(newest, st.st_mtime), size + st.st_blocks * 512
     return None, newest, size
+
+
+def named_git(fd):
+    """True when an open folder holds an entry named .git, in any letter case. Raises OSError when it cannot be read."""
+    return any(name.lower() == ".git" for name in os.listdir(fd))
+
+
+def build_git(fd):
+    """The name of the folder Build of an open build folder (in any letter case) when that folder holds an entry
+    named .git, else None. Build is then a git checkout or a repository, and no part of the build folder goes: not
+    the two parts in Build, and not the ones next to it, which the same build wrote. Raises OSError when Build
+    cannot be opened or read."""
+    for name in os.listdir(fd):
+        inner = child(fd, name) if name.lower() == "build" else None
+        if inner is not None:
+            try:
+                if named_git(inner):
+                    return name
+            finally:
+                os.close(inner)
+    return None
+
+
+def same(parent, name, fd):
+    """True while the entry `name` of an open folder is the open folder `fd`: the same device and inode. One that was
+    moved away meanwhile, or that another folder took the place of, is not."""
+    try:
+        return os.path.samestat(os.lstat(name, dir_fd=parent), os.fstat(fd))
+    except OSError:
+        return False
+
+
+def opened(fd, part):
+    """A part of an open build folder, by its name there: (the open folder that it is in, its own name, the open
+    part). None when it is not there as a part can be: the part, and every folder on the way to it, must be a real
+    folder of this user on the disk of the build folder (child), under exactly that name. Raises OSError for one
+    that cannot be opened, or listed."""
+    above = os.dup(fd)
+    try:
+        *way, last = part.split("/")
+        for step in way:
+            inner = child(above, step) if step in os.listdir(above) else None
+            if inner is None:
+                return None
+            os.close(above)
+            above = inner
+        inner = child(above, last) if last in os.listdir(above) else None
+        if inner is None:
+            return None
+        found, above = (above, last, inner), None
+        return found
+    finally:
+        if above is not None:
+            os.close(above)
 
 
 def data_out(folder):
@@ -201,8 +463,7 @@ def remove_tree(parent_fd, name, ident):
     """Remove the folder `name` of an open folder, with everything in it. It must be the folder
     `ident` (device, inode), looked at once it is open. It goes from open folder to open folder: a
     symlink is removed, never followed, and nothing on another disk is entered or removed. A
-    folder of this user that it may not write (0555) is made writable first. The origin file
-    of the folder goes last: until then the next round can prove whose the rest is.
+    folder of this user that it may not write (0555) is made writable first.
     Raises OSError at the first entry that cannot be removed: what is left stays as it is."""
     def empty(fd, depth):
         st = os.fstat(fd)
@@ -217,8 +478,7 @@ def remove_tree(parent_fd, name, ident):
             if st.st_dev != ident[0]:
                 raise OSError(errno.EXDEV, "it is on another disk", entry)
             if not stat.S_ISDIR(st.st_mode):
-                if depth or entry != MARK:
-                    os.unlink(entry, dir_fd=fd)
+                os.unlink(entry, dir_fd=fd)
                 continue
             inner = os.open(entry, DIR, dir_fd=fd)
             try:
@@ -233,30 +493,9 @@ def remove_tree(parent_fd, name, ident):
         if (st.st_dev, st.st_ino) != ident:
             raise OSError(errno.ESTALE, "it is not the folder that was checked", name)
         empty(top, 0)
-        if os.listdir(top):
-            os.unlink(MARK, dir_fd=top)
     finally:
         os.close(top)
     os.rmdir(name, dir_fd=parent_fd)
-
-
-def stand_in(root_fd, name, mode):
-    """An empty folder in the place of a build folder of Satellites that a round moved away, with an
-    origin file of its own: a build that kept the path, and does not ask build-folder again, gets a
-    folder that is cleaned like the one before. It gets the mode of that folder, so it is no more
-    open to others. Never fails: without it (a full disk, a build that made the folder at this
-    moment) the round goes on."""
-    try:
-        os.mkdir(name, 0o700, dir_fd=root_fd)
-        fd = os.open(name, DIR, dir_fd=root_fd)
-        try:
-            satlib.write_build_mark(fd, "auto-cleanup", "The automatic cleanup deleted the build folder that was here, and left this empty one: a build that still\n"
-                                    "names this path gets a folder that is cleaned again.\n")
-            os.fchmod(fd, mode)
-        finally:
-            os.close(fd)
-    except OSError:
-        pass
 
 
 def free_bytes(path):
@@ -285,21 +524,94 @@ def testing_set():
         return None
 
 
+# ---- checkouts (experimental, an inventory)
+# A checkout (a linked git worktree) is not something that Satellites made, and nothing but what it holds says
+# whether it may go: that is where work gets lost. So a round removes no checkout: nothing in this file removes
+# one, moves one or writes into one, and no option or setting asks for it. A round lists them, with what it found:
+# where the checkout is, its branch, its size, its last activity, and whether it holds uncommitted files and
+# unpushed commits. Each of those two answers is yes, no or unknown, and any doubt is "unknown". It prints no
+# command that removes a checkout, and no verdict on one. The look at one checkout is in satlib ("checkouts"):
+# the report of `satellites cleanup` makes the same look for its worktrees, so the two lists say the same of one
+# checkout. git is asked for these answers only, after the last delete of a round (Round.run), and always in the
+# same sealed way (satlib.git, satlib.WT_GIT).
+DAY = 24 * HOUR
+# The list of the checkouts, as the last round with --apply wrote it, and its first line: a file at that path which
+# does not start with it is no list of a round, and is never replaced or removed.
+REPORT = os.path.join(LIB, "Logs", "satellites", "auto-cleanup-checkouts.txt")
+REPORT_HEAD = ("# Satellites: the checkouts in the repositories that you listed for the automatic cleanup. It lists them, and "
+               "removes none (satellites auto-cleanup --help).")
+# Every git call of a round goes through this name (satlib.git: the git of the LaunchAgent's PATH, sealed): the look
+# at a checkout in satlib gets it handed in, and starts no git of its own.
+git = satlib.git
+plain = satlib.plain  # a line as a round prints and writes it: on one line, and as text
+
+
+def quoted(word):
+    """A word of the command that a round prints, as a shell reads it back, bash and zsh alike. A word of nothing
+    but letters, digits and _ . / - stands as it is. Every other one stands in single quotes, the value of a
+    setting too: zsh reads "=word" at the start of a value, and after a colon in it, as the path of the command of
+    that name (=sh is /bin/sh), and refuses a line with such a word that names no command; both shells read a "~"
+    there as a home folder. A word with a control character (a tab, a line break) or a byte that is no UTF-8 text
+    is written as $'...'. So the command stays on one line, `plain` changes nothing in it, and it names what the
+    round was given, byte for byte."""
+    if re.fullmatch(r"[A-Za-z0-9_./-]+", word):
+        return word
+    if not re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", word):
+        return "'" + word.replace("'", "'\"'\"'") + "'"
+    names = {"\t": "\\t", "\n": "\\n", "\r": "\\r", "\\": "\\\\", "'": "\\'"}
+    return "$'" + "".join(names.get(c) or (f"\\x{ord(c) & 0xff:02x}" if ord(c) < 32 or ord(c) == 127 or 0xd800 <= ord(c) <= 0xdfff else c) for c in word) + "'"
+
+
+def checkout_settings():
+    """(the repositories whose checkouts a round lists, the seconds after which a round starts no look at a checkout).
+    A bad one stops the round (exit 64)."""
+    return satlib.path_list("AUTO_CLEANUP_WORKTREE_REPOS"), satlib.number("CLEANUP_BUDGET_SECS", 900, minimum=1)
+
+
+def made(path):
+    """When a checkout was made, or last moved: the date of its .git file (0 when that file is gone)."""
+    try:
+        return os.lstat(os.path.join(path, ".git")).st_mtime
+    except OSError:
+        return 0.0
+
+
+def left(deadline):
+    """Seconds for the next git call: what is left of the time for the checkouts, at most 60, at least 5."""
+    return max(5.0, min(60.0, deadline - time.monotonic()))
+
+
+def ago(seconds):
+    """How long ago something was, in days or hours."""
+    n, unit = (seconds / DAY, "day") if seconds >= DAY else (seconds / HOUR, "hour")
+    return f"{n:.0f} {unit}{'' if round(n) == 1 else 's'} ago" if seconds >= HOUR else "less than an hour ago"
+
+
 class Round:
     def __init__(self, apply, log):
         self.apply, self.log, self.now = apply, log, time.time()
         self.items = self.size = self.maybe = 0  # what was deleted, or would be; of it, what only a nearly full disk deletes
         self.unwritten = self.failed = 0  # lines that the log did not take (a full disk); parts that failed
         self.listing, self.young = None, []  # the open files and command lines of every process (in_use); what low_disk looks at
+        self.told, self.sums, self.checked = None, [0, 0], ""  # checkouts: their lines, while a round lists them; how many, and their bytes; what the last line of a round says of them
+
+    def written(self, text):
+        """Append one line to the log, with the time (an empty log first gets the first line of every Satellites log).
+        Raises OSError when the log does not take all of it."""
+        head = satlib.LOG_HEAD + "\n" if os.fstat(self.log).st_size == 0 else ""
+        line = (head + time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n").encode()
+        if os.write(self.log, line) != len(line):
+            raise OSError(errno.ENOSPC, "the log took only a part of the line")
 
     def say(self, text, log=True):
-        """One line of the round: printed, and with --apply appended to the log, with the time
-        (an empty log first gets the first line of every Satellites log)."""
-        text = re.sub(r"[\x00-\x1f\x7f]", "?", text)  # a name with a line break in it stays on its line
+        """One line of the round: printed, and with --apply appended to the log, with the time. While a round lists
+        the checkouts, each line is kept for their list too (checkouts)."""
+        text = plain(text)  # a name with a line break in it stays on its line
+        if self.told is not None:
+            self.told.append(text)
         if self.apply and log:
             try:
-                head = satlib.LOG_HEAD + "\n" if os.fstat(self.log).st_size == 0 else ""
-                os.write(self.log, (head + time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n").encode())
+                self.written(text)
             except OSError:
                 self.unwritten += 1  # the round goes on: its deletes are what frees the space
         print(text, flush=True)
@@ -329,152 +641,396 @@ class Round:
         return self.listing.uses({path, os.path.realpath(path)}, udid, fd if fresh else None)
 
     def rooted(self, root, root_fd):
-        """Right before a folder is moved away, and before the rest of a delete is removed: the path of the root must
-        still name the folder that the round opened and checked. One that was moved away meanwhile is someone's copy
-        now, and what took its place was never looked at: the part ends there, and nothing more is deleted in it."""
+        """Right before a part is moved away, and before a part or the rest of a delete is removed (chain): the path
+        of the root must still name the folder that the round opened and checked. One that was moved away meanwhile
+        is someone's copy now, and what took its place was never looked at: the part of the round ends there, and
+        nothing more is deleted in it."""
         try:
-            same = os.path.samestat(os.lstat(root), os.fstat(root_fd))
+            there = os.path.samestat(os.lstat(root), os.fstat(root_fd))
         except OSError:
-            same = False
-        if not same:
-            raise RuntimeError(f"{root} is not the folder that this round opened anymore (it was moved away, or replaced)")
+            there = False
+        if not there:
+            raise RuntimeError(f"{root} {MOVED}")
 
-    def remove(self, root, root_fd, name, ident, label, why, size=None):
-        """Remove a folder that has its hidden name, and say so."""
+    def chain(self, root, root_fd, home, fd, part, above, hidden, pfd):
+        """Why nothing more is renamed or removed in an open build folder (home, fd), or None. A round asks right
+        before each rename and right before each removal: the looks before them read every file and ask lsof and
+        ps, which takes seconds to minutes, and by then a folder can have been moved (into a checkout, to the
+        Trash), or a .git can have been made. part: the name of the part in its build folder ("Build/Products"; ""
+        for what an earlier round left of one, whose own name is not known); above: the open folder that holds it
+        under its own name, or held it; hidden: its hidden name at the top of the build folder, once it has one;
+        pfd: the open part. Every folder on the way to the part must still be the one that the round opened and
+        looked at, at its place, by its device and inode: the shared build folder at its path (rooted), the build
+        folder in it, Build in the build folder (it must be `above`), and the part itself, under its own name in
+        `above` or under its hidden one in the build folder. And no folder above the part may hold a .git by now:
+        the build folder and Build by their names (named_git), also once the part has left Build; the shared build
+        folder and the folders above it as at the start of the round (satlib.root_trouble, or cache_trouble for
+        Xcode's DerivedData: a .git in it or above it, a symlink that leads to it by now). Nor may the Build folder
+        of the build folder hold one, also for a part that lies next to Build (build_git). For the shared build
+        folder this raises RuntimeError, as rooted does: nothing more is deleted in it. Raises OSError when a
+        folder cannot be opened or listed."""
         self.rooted(root, root_fd)
+        why = (satlib.cache_trouble if root == XCODE_DD else satlib.root_trouble)(root)
+        if why:
+            raise RuntimeError(f"nothing more is cleaned in {root}: {why}")
+        if fd != root_fd and not same(root_fd, os.path.basename(home), fd):
+            return f"{home} {MOVED}"
+        *way, last = part.split("/")
+        at, cur = home, os.dup(fd)
         try:
-            remove_tree(root_fd, name, ident)
-        except OSError as e:
-            return self.fail(os.path.join(root, name), f"was {label}: it could not be removed ({e.filename or name}: "
-                             f"{e.strerror or e}); the next round tries again")
-        self.gone(label, why, size)
+            for step in way:  # from the build folder to the folder of the part, by their names: real folders, none with a .git
+                if named_git(cur):
+                    return f"{at} holds a .git by now"
+                at, inner = os.path.join(at, step), child(cur, step)
+                if inner is None:
+                    return f"{at} {MOVED}"
+                os.close(cur)
+                cur = inner
+            if not os.path.samestat(os.fstat(cur), os.fstat(above)):
+                return f"{at} {MOVED}"
+            if fd != root_fd and named_git(cur):  # (the top of Xcode's DerivedData was asked above: cache_trouble)
+                return f"{at} holds a .git by now"
+        finally:
+            os.close(cur)
+        beside = build_git(fd) if fd != root_fd else None
+        if beside:
+            return f"{os.path.join(home, beside)} holds a .git by now"
+        if hidden is None:
+            return None if same(above, last, pfd) else f"{os.path.join(at, last)} {MOVED}"
+        return None if same(fd, hidden, pfd) else f"{os.path.join(home, hidden)} {MOVED}"
 
     def handed(self, fd):
         """Seconds since the origin file of an open build folder got the date of now: build-folder
         and test-change give it that date when they hand the folder out, before they wait for its lock."""
         return self.now - os.lstat(MARK, dir_fd=fd).st_mtime
 
-    def folder(self, root, root_fd, name, least, what, proof=None):
-        """One folder directly in an open folder. It goes when it is a real folder of this user on
-        that disk, `proof` holds for it, it is no Xcode archive and holds none, it holds no other
-        disk, nobody holds its lock, nothing in it changed for `least` seconds, and no process has
-        a file open in it or names it. Of a build folder of Satellites (`proof`) the date of the
-        origin file is read first, and again right before the folder is moved away: one that was
-        handed out since is no candidate, and is neither locked nor read. least None: the rest of
-        a delete, under its hidden name. It gets the same checks, the idle time aside, and stays,
-        with a line, when one fails. -> its idle time when only that was too short; else None."""
-        path, rest = os.path.join(root, name), least is None
+    def above(self, path, fd):
+        """Why no part goes in an open folder (a build folder), or None: it holds an entry named .git at its top, its
+        Build folder holds one (build_git), or a folder above it does (satlib.checkout_above), so its parts lie in a
+        git checkout, or in a repository. A look at names: no git is asked. Raises OSError when it cannot be told."""
+        if named_git(fd):
+            return "it holds a .git at its top: it is a git checkout itself, or a repository"
+        beside = build_git(fd)
+        if beside:
+            return f"its {beside} folder holds a .git: that folder is a git checkout, or a repository"
+        up = satlib.checkout_above(path)
+        return f"it is inside a git checkout ({up} holds a .git)" if up else None
+
+    def folder(self, root, root_fd, name, least, what, proof):
+        """One folder directly in an open folder. When `proof` shows that it is a build folder (the origin file of
+        Satellites, or Xcode's info.plist), its parts go (PARTS), and nothing else in it: when nobody holds its
+        lock, nothing in the whole folder changed for `least` seconds, no folder above a part holds a .git (above),
+        every part passes the look at names (look: no git data and no Xcode archive in it, and all of it can be
+        read), and no process has a file open in the folder or names it. Of a build folder of Satellites the date
+        of the origin file is read first, and again before and after the parts are moved away: one that was handed
+        out since is left alone. What an earlier round left of a part under a hidden name is removed first (rest),
+        whatever the idle time. -> its idle time when only that was too short; else None."""
+        path = os.path.join(root, name)
         try:
             fd = child(root_fd, name)
         except OSError as e:
             return self.fail(path, f"it cannot be opened ({e.strerror or e}): it was not looked at, and is kept")
         if fd is None:
             return None
-        pre, ours = f"{REST}: " if rest else "", proof is not None and not rest
+        ours, found = proof is satlib.build_marked, []
         try:
-            if proof is not None and not proof(fd):
-                return self.line("kept", path, "it has the name of a delete that a round began, but no origin file of Satellites "
-                                 "names it: look at it, and delete it by hand") if rest else None
+            if not proof(fd):
+                return None
+            names = os.listdir(fd)
+            rests = sorted(n for n in names if REST.fullmatch(n))
+            if not rests and not any(part.split("/")[0] in names for part in PARTS):
+                return None  # nothing in it that a round deletes
+            if ours and not rests and self.handed(fd) < least:
+                return self.handed(fd)
             if name.lower().endswith(".xcarchive") or name.lower() == "archives":
                 return self.line("kept", path, "it is an Xcode archive, by its name")
-            if ours and os.listdir(fd) == [MARK]:
-                return None  # nothing but its origin file (stand_in): it frees nothing, and keeps its path in the cleanup
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # held until the parts have their hidden names, or this folder is closed
+            except OSError:  # a build of Satellites runs in it, or another round works in it: in use
+                return None
+            why = self.above(path, fd)
+            if why:
+                return self.line("kept", path, f"{why}: {STAYS}")
+            for rest in rests:
+                self.rest(root, root_fd, path, fd, rest, lambda *_: self.in_use(path, fd))
             if ours and self.handed(fd) < least:
                 return self.handed(fd)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # held until this folder is closed
-            except OSError:  # a build of Satellites runs in it, or another round removes it: in use
-                return self.line("kept", path, pre + "it is locked: a build uses it, or another round removes it now", log=False) if rest else None
-            try:
-                why, newest, size = look(fd)
-            except OSError as e:  # a look that could not be made is no clean round: a failed line, and exit 1
-                return self.fail(path, pre + f"cannot read all of it ({e.filename or path}: {e.strerror or e}): it is kept")
+            for part in PARTS:
+                got = opened(fd, part)
+                if got is not None:
+                    found.append([part, *got, 0])  # the part, the open folder that it is in, its name there, the open part, its size
+            if not found:
+                return None  # no part is in it: nothing to read, and nothing to free
+            why, newest, _ = look(fd, 0)
             if why:
-                return self.line("kept", path, pre + why)
-            idle, st = self.now - newest, os.fstat(fd)
-            if not rest and idle < least:
+                return self.line("kept", path, why)
+            idle = self.now - newest
+            if idle < least:
                 return idle
+            for part in found:
+                if named_git(part[1]):
+                    return self.line("kept", path, f"the folder that holds its {part[0]} holds a .git: {STAYS}")
+                why, _, part[4] = look(part[3], ARCHIVES | REPOS, part[0])
+                if why:
+                    return self.line("kept", path, f"{why}: {STAYS}")
             used = self.in_use(path, fd)
             if used:
-                return self.line("kept", path, pre + used)
-            ident, low = (st.st_dev, st.st_ino), ""
-            if rest:  # it has its hidden name already
-                return self.remove(root, root_fd, name, ident, path, REST, size) if self.apply else self.gone(path, REST, size)
+                return self.line("kept", path, used)
+            why = self.above(path, fd)  # once more, after the looks, which can take minutes
+            if why:
+                return self.line("kept", path, f"{why}: {STAYS}")
             if ours and self.handed(fd) < least:
                 return None  # a build that waits for this lock gave the file the date of now
+            low = ""
             if ours and least == IDLE_LOW:  # the rule of a nearly full disk; a round without --apply frees no space, and names every such folder
                 low = "; less is free than the LOW-DISK line" if self.apply else "; only while less is free than the LOW-DISK line: the oldest first, until enough is free"
                 self.maybe += 1
-            self.delete(root, root_fd, name, ident, path, f"{what}, idle {idle / HOUR:.0f} h{low}", size, None if ours else fd)
+            label = f"{what}, idle {idle / HOUR:.0f} h{low}"
+            if not self.apply:
+                return self.gone(path, f"{label}: {', '.join(part[0] for part in found)}", sum(part[4] for part in found))
+            went, size = self.detach(root, root_fd, path, fd, found, lambda hidden: self.in_use(path, fd), least if ours else None, fd, least)
+            if went:
+                self.gone(path, f"{label}: {', '.join(went)}", size)
             return None
+        except BrokenPipeError:
+            raise
+        except OSError as e:  # a look that could not be made is no clean round: a failed line, and exit 1
+            return self.fail(path, f"cannot read all of it ({e.filename or path}: {e.strerror or e}): it is kept")
+        finally:
+            for part in found:
+                os.close(part[1])
+                os.close(part[3])
+            os.close(fd)
+
+    def detach(self, root, root_fd, home, fd, found, used, least, unlock, idle):
+        """Rename checked parts to hidden names at the top of their open build folder (home, fd), look at each one
+        once more under that name, and only then remove them. found: [(the part, the open folder that it is in, its
+        name there, the open part, its size)]. From the rename on, no path of a build names the part: what the look
+        finds under the hidden name is what is removed. used(hidden names): asks once more whether a process uses
+        the folder. least: the idle seconds of a build folder of Satellites, whose date is read once more (None: it
+        has no such date). Right before each rename, and right before each removal, the way to the part is asked
+        once more (chain), and right before its removal the part is looked at once more: a removal can come minutes
+        after the looks before it. idle: the seconds for which nothing in a part may have changed. Each look under
+        the hidden name reads the dates in the part once more (again): a file that was written into it since the
+        round read the dates of the build folder keeps it. A finding puts every part that is still there back under
+        its own name, and a line says why. unlock: the open folder whose lock is given back before the first
+        removal, which can take minutes: each hidden part holds a lock of its own until it is gone. -> (the parts
+        that went, their size in bytes)."""
+        def again(pfd, part):
+            """Why a part under its hidden name stays, or None: the look into it, and the dates that this look read."""
+            why, newest, _ = look(pfd, ARCHIVES | REPOS, part)
+            return why or (f"something in its {part} changed since the round read its dates" if self.now - newest < idle else None)
+
+        def back(parts):
+            """Put hidden parts back under their own names, the last one first. -> True when every one is back: a
+            line that starts with failed names each one that is not."""
+            stuck = []
+            for part, above, last, name, _, _, pfd, mode in reversed(parts):  # every one first: a line that cannot be printed ends the round
+                try:
+                    os.rename(name, last, src_dir_fd=fd, dst_dir_fd=above)
+                    os.fchmod(pfd, mode)
+                except OSError as e:
+                    stuck.append((name, part, e))
+            for name, part, e in stuck:
+                self.fail(os.path.join(home, name), f"was {part}: it could not be put back under its own name ({e.strerror or e}). Look at it, "
+                          "and move it back or delete it by hand")
+            return not stuck
+
+        def kept(label, why):
+            self.line("kept", label, why)
+
+        hidden, trouble, failed, fine, whole = [], None, False, False, True
+        try:
+            for part, above, last, pfd, size in found:
+                name, st = ".satellites-deleting-part-" + secrets.token_hex(8), os.fstat(pfd)
+                ident, mode = (st.st_dev, st.st_ino), stat.S_IMODE(st.st_mode)
+                try:
+                    trouble = self.chain(root, root_fd, home, fd, part, above, None, pfd)
+                    if trouble:
+                        break
+                    if mode & 0o700 != 0o700:  # a folder that may not be written (0555) cannot move to another folder
+                        os.fchmod(pfd, mode | 0o700)
+                    os.rename(last, name, src_dir_fd=above, dst_dir_fd=fd)
+                    hidden.append((part, above, last, name, ident, size, pfd, mode))
+                    if not same(fd, name, pfd):  # another folder took the name at that moment
+                        raise OSError(errno.ESTALE, "it is not the folder that was checked")
+                    fcntl.flock(pfd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # until it is removed: another round leaves it alone
+                    trouble = again(pfd, part)
+                except OSError as e:
+                    trouble, failed = f"its {part} could not be moved away, or not be read once more ({e.filename or last}: {e.strerror or e})", True
+                    if not hidden or hidden[-1][0] != part:  # it is where it was: with the mode that it had
+                        try:
+                            os.fchmod(pfd, mode)
+                        except OSError:
+                            pass
+                if trouble:
+                    break
+            trouble = trouble or used([part[3] for part in hidden])
+            if trouble is None and least is not None and self.handed(fd) < least:
+                trouble = ""  # a build asked for the folder meanwhile: it gets it as it was, without a line
+            fine = trouble is None
+        finally:
+            whole = fine or back(hidden)
+        if not fine:
+            if trouble:
+                (self.fail if failed else kept)(home, f"{trouble}: {BACK if whole else STUCK}")
+            return [], 0
+        went, total = [], 0
+        for n, (part, above, _, name, ident, size, pfd, _) in enumerate(hidden):
+            say = kept
+            try:  # right before each removal, which can come minutes after the looks: the way to the part, the part itself, and the way once more,
+                # because that last look reads every file of the part: nothing but the removal itself comes after the last question
+                why = self.chain(root, root_fd, home, fd, part, above, name, pfd) or again(pfd, part) or \
+                    self.chain(root, root_fd, home, fd, part, above, name, pfd)
+            except OSError as e:
+                why, say = f"its {part} could not be read once more ({e.filename or name}: {e.strerror or e})", self.fail
+            except (RuntimeError, KeyboardInterrupt, SystemExit):  # the shared build folder is not the one anymore (chain), or told to end: what is still there goes back first
+                back(hidden[n:])
+                raise
+            if why:
+                whole = back(hidden[n:])
+                say(home, f"{why}: {STUCK if not whole else BACK if n == 0 else REST_BACK}")
+                break
+            if n == 0 and unlock is not None:
+                fcntl.flock(unlock, fcntl.LOCK_UN)  # a build of Satellites that waits for this folder gets it now
+            try:
+                remove_tree(fd, name, ident)
+            except OSError as e:
+                self.fail(os.path.join(home, name), f"was {part}: it could not be removed ({e.filename or name}: {e.strerror or e}); the next round tries again")
+            except (KeyboardInterrupt, SystemExit):  # told to end while this part goes: the ones after it go back first
+                back(hidden[n + 1:])
+                raise
+            else:
+                went, total = went + [part], total + size
+        return went, total
+
+    def rest(self, root, root_fd, home, fd, name, used):
+        """What an earlier round left of a part under its hidden name (REST), directly in an open build folder
+        (home, fd), or at the top of Xcode's DerivedData: a round that died, or a file that could not be removed.
+        It is removed after the look of any part (look), and only when no other round holds its lock and no process
+        uses it (used); else it is named, for a person to look at, and never deleted. Right before its removal the
+        way to it is asked once more (chain), and it is looked at once more: the look at the processes takes time."""
+        path = os.path.join(home, name)
+        try:
+            pfd = child(fd, name)
+        except OSError as e:
+            return self.fail(path, f"{REST_OF}: it cannot be opened ({e.strerror or e}): it is kept")
+        if pfd is None:
+            return None  # a symlink or a file of that name, or a folder of another user: no rest of a delete
+        try:
+            try:
+                fcntl.flock(pfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return self.line("kept", path, f"{REST_OF}: it is locked: another round removes it now", log=False)
+            try:
+                why, _, size = look(pfd, ARCHIVES | REPOS)
+            except OSError as e:
+                return self.fail(path, f"{REST_OF}: cannot read all of it ({e.filename or path}: {e.strerror or e}): it is kept")
+            if why:
+                return self.line("kept", path, f"{REST_OF}: {why}. Look at it, and delete it by hand")
+            busy = used(path, pfd)
+            if busy:
+                return self.line("kept", path, f"{REST_OF}: {busy}")
+            if not self.apply:
+                return self.gone(path, REST_OF, size)
+            try:  # as for a part (detach): the way to it, the look into it, and the way once more, right before the removal
+                why = self.chain(root, root_fd, home, fd, "", fd, name, pfd) or look(pfd, ARCHIVES | REPOS)[0] or \
+                    self.chain(root, root_fd, home, fd, "", fd, name, pfd)
+            except OSError as e:
+                return self.fail(path, f"{REST_OF}: cannot read all of it once more ({e.filename or path}: {e.strerror or e}): it is kept")
+            if why:
+                return self.line("kept", path, f"{REST_OF}: {why}")
+            st = os.fstat(pfd)
+            try:
+                remove_tree(fd, name, (st.st_dev, st.st_ino))
+            except OSError as e:
+                return self.fail(path, f"{REST_OF}: it could not be removed ({e.filename or name}: {e.strerror or e}); the next round tries again")
+            return self.gone(path, REST_OF, size)
+        finally:
+            os.close(pfd)
+
+    def cache(self, root, root_fd, name, least):
+        """One of the cache folders that Xcode keeps at the top of its DerivedData (TOP_CACHES): a part of that
+        folder. It goes when nobody holds its lock, nothing in it changed for `least` seconds, it passes the look
+        at names (look), and no process has a file open in it or names it: by a rename to a hidden name at the top
+        of Xcode's DerivedData, and one more look (detach)."""
+        path = os.path.join(root, name)
+        try:
+            fd = child(root_fd, name)
+        except OSError as e:
+            return self.fail(path, f"it cannot be opened ({e.strerror or e}): it was not looked at, and is kept")
+        if fd is None:
+            return None
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return None  # another round works in it
+            try:
+                why, newest, size = look(fd, ARCHIVES | REPOS)
+            except OSError as e:
+                return self.fail(path, f"cannot read all of it ({e.filename or path}: {e.strerror or e}): it is kept")
+            if why:
+                return self.line("kept", path, why)
+            idle = self.now - newest
+            if idle < least:
+                return None
+            used = self.in_use(path, fd)
+            if used:
+                return self.line("kept", path, used)
+            label = f"{TOP}, idle {idle / HOUR:.0f} h"
+            if not self.apply:
+                return self.gone(path, label, size)
+            went, size = self.detach(root, root_fd, root, root_fd, [(name, root_fd, name, fd, size)],
+                                     lambda hidden: self.in_use(os.path.join(root, hidden[0]), fd), None, None, least)
+            return self.gone(path, label, size) if went else None
         finally:
             os.close(fd)
 
-    def delete(self, root, root_fd, name, ident, label, why, size, unmarked=None):
-        """Rename a checked folder to a hidden name in its own folder, then remove it. unmarked: the
-        open folder when it has no origin file (a folder of Xcode). It gets one under its hidden
-        name: the next round can then prove the rest of a delete that died. A build folder of
-        Satellites leaves an empty one under its own name (stand_in)."""
-        if not self.apply:
-            return self.gone(label, why, size)
-        self.rooted(root, root_fd)
-        hidden = ".satellites-deleting-" + secrets.token_hex(8)
-        try:
-            now = os.lstat(name, dir_fd=root_fd)
-            if (now.st_dev, now.st_ino) != ident:
-                raise OSError(errno.ESTALE, "it is not the folder that was checked")
-            os.rename(name, hidden, src_dir_fd=root_fd, dst_dir_fd=root_fd)
-            moved = os.lstat(hidden, dir_fd=root_fd)
-            if (moved.st_dev, moved.st_ino) != ident:  # another folder took the name at that moment: put it back
-                os.rename(hidden, name, src_dir_fd=root_fd, dst_dir_fd=root_fd)
-                raise OSError(errno.ESTALE, "it is not the folder that was checked")
-        except OSError as e:
-            return self.fail(label, f"it could not be moved away ({e.strerror or e}): it is kept")
-        if unmarked is None:
-            stand_in(root_fd, name, stat.S_IMODE(now.st_mode))
-        else:
-            try:
-                satlib.write_build_mark(unmarked, "auto-cleanup", "A round of the automatic cleanup began to delete this folder.\n")
-            except OSError:
-                pass  # a full disk, or a file of that name that was there: this round removes the folder all the same
-        self.remove(root, root_fd, hidden, ident, label, why, size)
-
-    def sweep(self, root, root_fd, least, what, proof=None):
-        """Every folder directly in an open folder; and what an earlier round left under a hidden
-        name. That rest goes only while its own origin file is still in it (it is removed last),
-        and after the checks of any folder (folder): else it is named, never deleted. -> [(idle
-        time, name)] of the folders that only were not idle for `least` seconds."""
-        young = []
+    def sweep(self, root, root_fd, least, what, proof):
+        """Every build folder directly in an open folder (folder). In Xcode's DerivedData also the cache folders at
+        its top (cache), and what an earlier round left of one under a hidden name (rest). A folder with the hidden
+        name of version 0.2.0, which renamed whole folders, is named and never deleted. -> [(idle time, name)] of
+        the build folders that only were not idle for `least` seconds."""
+        young, xcode = [], proof is not satlib.build_marked
         for name in sorted(os.listdir(root_fd)):
-            if GONE.fullmatch(name):
-                self.folder(root, root_fd, name, None, REST, satlib.build_marked)
+            if OLD_REST.fullmatch(name):
+                if stat.S_ISDIR(os.lstat(name, dir_fd=root_fd).st_mode):
+                    self.line("kept", os.path.join(root, name), "it has the name of a delete that version 0.2.0 began, of a whole folder: a round "
+                              "deletes parts of a build folder only, and finishes no such delete. Look at it, and delete it by hand")
+            elif xcode and REST.fullmatch(name):
+                self.rest(root, root_fd, root, root_fd, name, self.in_use)
+            elif xcode and name in TOP_CACHES:
+                self.cache(root, root_fd, name, least)
             elif not name.startswith("."):
                 idle = self.folder(root, root_fd, name, least, what, proof)
                 if idle is not None:
                     young.append((idle, name))
         return young
 
-    def roots(self, path, least, what, proof=None):
-        """The folders directly in one root: the shared build folder of Satellites (with `proof`),
-        or Xcode's DerivedData. A root in which nothing is cleaned gets a line that says why."""
+    def roots(self, path, least, what, proof):
+        """The build folders directly in one root: the shared build folder of Satellites (proof: the origin file),
+        or Xcode's DerivedData (proof: Xcode's info.plist). A root in which nothing is cleaned gets a line that
+        says why."""
         if not os.path.lexists(path):
             return  # no such folder: nothing to clean
-        why = satlib.root_trouble(path) if proof else satlib.side_way(path, True)
-        if why:  # Xcode's own DerivedData is refused as a shared build folder; what is in it can still go, as Xcode's caches
+        ours = proof is satlib.build_marked
+        why = satlib.root_trouble(path) if ours else satlib.cache_trouble(path)
+        if why:  # Xcode's own DerivedData is refused as a shared build folder; what is in it can still be cleaned, as Xcode's caches
             return self.line("kept", path, why if why == satlib.IN_XCODE else f"nothing in it is cleaned: {why}")
         fd = os.open(path, DIR)
         try:
             young = self.sweep(path, fd, least, what, proof)
-            self.young = young if proof else self.young  # low_disk looks at them again, at the end of the round
+            self.young = young if ours else self.young  # low_disk looks at them again, after everything else that the round deletes
         finally:
             os.close(fd)
 
     def low_disk(self, path):
-        """The last part of a round, below the LOW-DISK line: the build folders of Satellites that the first part
+        """The last deletes of a round, below the LOW-DISK line: the build folders of Satellites that the first part
         found idle for less than 72 hours, the oldest first, while they were idle 6 hours and too little is free. It
         comes after everything else that a round deletes: that may free enough, and a folder that a build may use
-        again soon is the last to go. A round without --apply frees nothing: it names each one, as a folder that
-        goes only while the disk stays that full."""
+        again soon is the last to be cleaned. Only the list of the checkouts comes after it. A round without --apply
+        frees nothing: it names each one, as a folder that is cleaned only while the disk stays that full."""
         if not self.young or satlib.root_trouble(path):
             return
         fd = os.open(path, DIR)
@@ -590,6 +1146,117 @@ class Round:
         finally:
             os.close(root_fd)
 
+    def checkouts(self):
+        """Checkouts: one line for each linked worktree of the repositories in AUTO_CLEANUP_WORKTREE_REPOS (none by
+        default), with what a round found in it. A round lists them, and removes none, with --apply or without; no
+        line says that one can go, and none holds a command. With --apply the lines are written to REPORT too, in the
+        place of the list before: nobody reads what a round prints when launchd starts it. And with --apply, and no
+        repository listed anymore, the list that an earlier round wrote goes: no round stands behind its lines."""
+        repos, budget = checkout_settings()
+        if not repos:
+            try:
+                if self.apply and drop_report():
+                    self.say(f"checkouts: no repository is listed anymore (AUTO_CLEANUP_WORKTREE_REPOS): the list that an earlier round wrote was removed ({REPORT})")
+            except OSError as e:
+                self.fail("checkouts", f"no repository is listed anymore, and the list that an earlier round wrote could not be removed ({REPORT}: "
+                          f"{e.strerror or e}): its lines are out of date")
+            return
+        self.told, self.sums, failed = [], [0, 0], self.failed
+        try:
+            asked, unseen = self.repositories(repos, budget)
+            (n, size), bad = self.sums, self.failed - failed
+            self.say(f"checkouts: {n} listed, {size / GB:.1f} GB by size" + (f"; {unseen} not looked at" if unseen else "") + (f"; {bad} failed" if bad else "")
+                     + ". This is an inventory (experimental): a round removes no checkout, and says of none that it can go. \"unpushed\" goes by what the "
+                     "repository knew at its last fetch or push (a round makes no fetch), \"last activity\" by the dates of the files (a tool that only reads "
+                     f"leaves none), and \"unknown\" stands where a round has a doubt. git: {asked}.", log=False)
+        finally:
+            told, self.told = self.told, None
+        if self.apply:
+            try:
+                write_report(told, time.time())  # the time of now, not the start of the round: the deletes before the list can take long
+                self.checked = f" Checkouts: {n} listed; a round removes none (the list: {REPORT})."
+            except OSError as e:
+                self.fail("checkouts", f"their list could not be written to {REPORT} ({e.strerror or e}): the lines that this round printed are all of it")
+
+    def repositories(self, repos, budget):
+        """The lines for the linked worktrees of the listed repositories, the ones that were made first at the head. A
+        round starts no look after `budget` seconds: one line then says how many checkouts it did not look at.
+        -> (the git that was asked, how many checkouts were not looked at)."""
+        deadline, found, seen_repos = time.monotonic() + budget, [], set()
+        asked, new_enough = satlib.git_asked(lambda args, given="": git(args, 30, given))
+        if not new_enough:
+            self.fail("checkouts", f"no checkout was looked at: that takes git {satlib.GIT_LEAST[0]}.{satlib.GIT_LEAST[1]} or newer, and a round asks {asked}")
+            return asked, 0
+        for repo in repos:
+            try:
+                key = satlib.identity(repo)
+            except OSError:
+                key = repo
+            if key in seen_repos:  # a repository that is listed twice is looked at once
+                continue
+            seen_repos.add(key)
+            found += [(made(e["worktree"]), e["worktree"], repo, e) for e in (self.repository(repo, deadline) or [])[1:] if e.get("worktree")]
+        found.sort(key=lambda checkout: checkout[:2])
+        for n, (_, path, repo, entry) in enumerate(found):
+            if time.monotonic() > deadline:
+                rest = len(found) - n
+                self.line("skipped", f"{rest} more checkout{'' if rest == 1 else 's'}", "not looked at: the time for the checkouts is over (CLEANUP_BUDGET_SECS, "
+                          f"{budget:g} s). A round starts with the ones that were made first each time: raise that setting to have these looked at too", log=False)
+                return asked, rest
+            self.checkout(repo, path, entry, deadline)
+        return asked, 0
+
+    def repository(self, repo, deadline):
+        """The checkouts of one repository in AUTO_CLEANUP_WORKTREE_REPOS, as git lists them, the main one first
+        (satlib.worktrees_listed). None, with a line that says why, for a path that is not the main checkout of a
+        repository of yours, where git must not run (its settings name a command), and where git cannot list them."""
+        gitdir = os.path.join(repo, ".git")
+        try:
+            why = "its path holds a line break, a control character, or a byte that is no text" if re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", repo) else \
+                'its path holds "..", which can name two folders: name the repository itself' if ".." in repo.split(os.sep) else \
+                "it is not there" if not os.path.lexists(repo) else satlib.side_way(repo)
+            if not why and not os.path.lexists(gitdir):
+                why = "it holds no .git folder, so it is not the main checkout of a git repository (a repository without one, a bare one, is not looked at)"
+            elif not why and (os.path.islink(gitdir) or not os.path.isdir(gitdir)):
+                why = ("its .git is not a folder: it is a linked checkout itself, a submodule, or a folder whose repository is somewhere else. List the "
+                       "main checkout of the repository, the folder that holds its .git folder")
+            elif not why and os.path.lexists(os.path.join(gitdir, "info", "grafts")):  # git has no option that reads the commits without it
+                why = ("it has a grafts file (.git/info/grafts), with which git reads other parents for a commit than the commit holds: nothing "
+                       "then shows which commits are pushed")
+        except OSError as e:
+            why = f"it cannot be read ({e.strerror})"
+        if not why:
+            code, out, err = git(["--git-dir", gitdir, "config", "--list", "-z"], left(deadline))  # its settings, as data: git runs nothing for that
+            if code != 0:
+                return self.fail(repo, f"git could not read its settings ({err or f'exit {code}'}): none of its checkouts was looked at")
+            command = satlib.command_setting(satlib.git_settings(out))
+            why = command and f"its git config names a command ({command}), and git is not run where it would run one"
+        if not why:
+            code, out, err = git([*satlib.WT_GIT, "--git-dir", gitdir, "worktree", "list", "--porcelain", "-z"], left(deadline))
+            if code != 0:
+                return self.fail(repo, f"git could not list its checkouts ({err or f'exit {code}'}): none was looked at")
+            entries = satlib.worktrees_listed(out)
+            try:
+                main = bool(entries) and "bare" not in entries[0] and os.path.samefile(entries[0].get("worktree", ""), repo)
+            except OSError:
+                main = False
+            why = None if main else "git does not list it as the main checkout of its repository"
+        if why:
+            return self.line("skipped", repo, f"its checkouts are not listed: {why}", log=False)
+        return entries
+
+    def checkout(self, repo, path, entry, deadline):
+        """One linked worktree of a listed repository: one line of the inventory, and no change to it. The line holds
+        where it is, its repository, its branch and commit as the repository records them, its size, its last
+        activity, and the two answers of the look at it (satlib.checkout_look): whether it holds uncommitted files,
+        and unpushed commits. It holds no verdict and no command: a person decides."""
+        uncommitted, unpushed, size, newest, _ = satlib.checkout_look(lambda args, given="": git(args, left(deadline), given),
+                                                                       os.path.join(repo, ".git"), path, entry)
+        when = "unknown" if newest is None else f"{time.strftime('%Y-%m-%d', time.localtime(newest))} ({ago(self.now - newest)})"
+        self.sums[0], self.sums[1] = self.sums[0] + 1, self.sums[1] + (size or 0)
+        self.line("checkout", path, f"checkout of {repo}: {satlib.checkout_at(entry)[0]}; last activity {when}; uncommitted: {uncommitted}; unpushed: {unpushed}"
+                  + ("; locked" if "locked" in entry else ""), size, log=False)
+
     def run(self, xcode, protected, then):
         """One round. then: what the last line of a round without --apply ends with: the command that runs the same round
         with --apply, or why it prints none."""
@@ -597,8 +1264,9 @@ class Round:
         parts = [("build folders that Satellites made", lambda: self.roots(root, IDLE, OURS, satlib.build_marked)),
                  ("simulators that jobs left behind", lambda: self.sims(protected))]
         if xcode:
-            parts += [("Xcode's DerivedData", lambda: self.roots(XCODE_DD, IDLE, CACHE)), ("Xcode's test clones", lambda: self.clones(protected))]
-        parts += [("build folders that Satellites made, on a nearly full disk", lambda: self.low_disk(root))]
+            parts += [("Xcode's DerivedData", lambda: self.roots(XCODE_DD, IDLE, CACHE, satlib.xcode_folder)), ("Xcode's test clones", lambda: self.clones(protected))]
+        # Every delete comes before the list of the checkouts, which alone asks git: a round starts no git before its last delete.
+        parts += [("build folders that Satellites made, on a nearly full disk", lambda: self.low_disk(root)), ("checkouts", self.checkouts)]
         for what, part in parts:
             try:
                 part()
@@ -609,24 +1277,92 @@ class Round:
         n = f"{self.items} item{'' if self.items == 1 else 's'}" + ("" if self.apply or not self.maybe else f" ({self.maybe} of them only while the disk "
                                                                     "is nearly full)") + f", {self.size / GB:.1f} GB by size"
         free = f"{free_bytes(satlib.HOME) / GB:.1f} GB free." + (f' {self.failed} failed (see the lines above that start with "failed").' if self.failed else "")
-        self.say(f"done: deleted {n}; {free}" if self.apply else f"done: would delete {n}; {free} Nothing was deleted. {then}")
+        self.say(f"done: deleted {n}; {free}{self.checked}" if self.apply else f"done: would delete {n}; {free} Nothing was deleted. {then}")
 
 
-def log_trouble():
+def log_trouble(path=LOG):
     """Why no line could be written to the log, or None. Neither the log nor a folder on the way
-    to it may be a symlink. Looks only: it makes nothing."""
-    folder = os.path.dirname(LOG)
+    to it may be a symlink. Looks only: it makes nothing. path: another file that a round writes
+    in the folder of the log (the list of the checkouts)."""
+    folder = os.path.dirname(path)
     while not os.path.lexists(folder):
         folder = os.path.dirname(folder)
     try:
-        why, st = satlib.side_way(folder), os.lstat(LOG) if os.path.lexists(LOG) else None
+        why, st = satlib.side_way(folder), os.lstat(path) if os.path.lexists(path) else None
     except OSError as e:
         return f"{e.filename}: {e.strerror}"
     if why or not os.access(folder, os.W_OK | os.X_OK):
         return f"{folder}: {why or 'you cannot write in it'}"
-    if st and not (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and os.access(LOG, os.W_OK)):
+    if st and not (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and os.access(path, os.W_OK)):
         return "it is not a file of yours, or it is a symlink"
     return None
+
+
+def write_report(lines, now):
+    """Write the list of the checkouts to REPORT, in the place of the list before: under a new name in the same
+    folder first, then with one rename, so the list is whole at every moment. now: the time of this write, which
+    the second line of the list names. Neither file is opened through a
+    symlink, and a file at REPORT that no round wrote (its first line is not REPORT_HEAD) is never replaced. A file
+    under such a new name that a round left behind when it died goes after an hour. Raises OSError."""
+    folder, name = os.path.split(REPORT)
+    why = log_trouble(REPORT)
+    if not why and os.path.lexists(REPORT) and satlib.first_line(folder, name) != REPORT_HEAD:
+        why = "a file is there that no round wrote"
+    if why:
+        raise OSError(why)
+    begun = re.compile(re.escape(f".{name}.") + "[0-9a-f]{16}")
+    for entry in filter(begun.fullmatch, os.listdir(folder)):
+        try:
+            st = os.lstat(os.path.join(folder, entry))
+            if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and now - st.st_mtime > HOUR:
+                os.unlink(os.path.join(folder, entry))
+        except OSError:
+            pass  # another round removed it at this moment
+    new = os.path.join(folder, f".{name}.{secrets.token_hex(8)}")
+    text = "\n".join([REPORT_HEAD, f"# A round with --apply wrote it at {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now))}. The installed "
+                      "cleanup writes it anew every hour, and removes it when no repository is listed anymore: a list that is much older is out of "
+                      "date (the cleanup is switched off, or its rounds do not get this far)."] + lines + [""]).encode()
+    fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        if os.write(fd, text) != len(text):
+            raise OSError(errno.ENOSPC, "the disk took only a part of it")
+        os.replace(new, REPORT)
+    except OSError:
+        try:
+            os.unlink(new)
+        except OSError:
+            pass
+        raise
+    finally:
+        os.close(fd)
+
+
+def drop_report():
+    """Remove the list of the checkouts that an earlier round wrote, once no repository is listed anymore: no round
+    stands behind its lines then, and nothing would write it anew. Only a list of a round goes (a real file of
+    yours whose first line is REPORT_HEAD): never a symlink, and never a file that no round wrote. -> True when a
+    list was removed; False when none is there. Raises OSError when a file of yours is there that cannot be read
+    (nothing shows whether a round wrote it), when its folder is one that a round does not write in, and when the
+    list cannot be removed: a list that stays is never left without a word."""
+    folder, name = os.path.split(REPORT)
+    try:
+        st = os.lstat(REPORT)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+        return False  # a symlink, a folder, a file of another user: no list that a round wrote
+    why = satlib.side_way(folder)
+    if why:
+        raise OSError(f"{folder}: {why}")
+    fd = os.open(REPORT, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        head = os.read(fd, len(REPORT_HEAD.encode()) + 1)
+    finally:
+        os.close(fd)
+    if head.split(b"\n")[0] != REPORT_HEAD.encode():
+        return False
+    os.unlink(REPORT)
+    return True
 
 
 def open_log():
@@ -647,10 +1383,24 @@ def open_log():
     return fd
 
 
+def told_to_end(signum, _frame):
+    """SIGTERM or SIGHUP: launchd stops the job (the cleanup is switched off, a logout), or the terminal of a round
+    closes. The round ends there by an exception, as it does with Ctrl-C: so the parts that have their hidden names,
+    and that no removal has begun in, go back under their own names first (detach). A second signal does not cut
+    that short."""
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
 def main(argv):
     if satlib.wants_help(argv):  # before the config is read: help needs none
         print(__doc__)
         return 0
+    if "--candidate" in argv:  # an option of an earlier, unreleased version: its command ends here, before the `git worktree remove` that followed it
+        print(f"{ME}: --candidate is gone: a round lists the checkouts, and no look of it says that one can go (see: satellites auto-cleanup --help)",
+              file=sys.stderr)
+        return 64
     bad = [f"unknown option {a}" for a in argv if a not in ("--apply", "--dry-run", "--xcode-caches", "--no-xcode-caches", "--check")]
     bad += [f"{a} and {b} exclude each other" for a, b in (("--apply", "--dry-run"), ("--xcode-caches", "--no-xcode-caches"))
             if a in argv and b in argv]
@@ -661,14 +1411,16 @@ def main(argv):
     satlib.refuse_root()
     apply, how = "--apply" in argv, [a for a in argv if a in satlib.MODES]
     # What this shell gives the round. The last line of a round without --apply prints the command for the same round with --apply: it names these.
+    # Also a setting that is there and empty: it takes the place of the one in the config file (satlib.load_config).
     mine = sorted(k for k in list(satlib.KEYS) + ["SATELLITES_CONFIG", "SATELLITES_STATE_DIR"]
-                  if os.environ.get(k) and re.match("SATELLITES_|DERIVED_DATA_ROOT|HEALTH_LOW_FREE_GB|PROTECTED_SIMS|CLEANUP_SIM_IDLE_DAYS|JOB_SIM_", k))
-    again = [f"{k}={shlex.quote(os.environ[k])}" for k in mine] + [shlex.quote(satlib.satellites_command()), "auto-cleanup --apply"]
+                  if k in os.environ and re.match("SATELLITES_|DERIVED_DATA_ROOT|HEALTH_LOW_FREE_GB|PROTECTED_SIMS|CLEANUP_SIM_IDLE_DAYS|JOB_SIM_|"
+                                                  "AUTO_CLEANUP_|CLEANUP_BUDGET_SECS", k))
+    again = [f"{k}={quoted(os.environ[k])}" for k in mine] + [quoted(satlib.satellites_command()), "auto-cleanup --apply"]
     job = None if how or "--check" in argv else satlib.cleanup_agent()
     instead = None  # what the last line of a round without --apply says in the place of that command, where it would drop a protection
     if job:  # the round of the LaunchAgent that is installed, shown or run now: its option, and the settings that it sees. A protection only adds:
         # PROTECTED_SIMS of this shell counts as well, and a shell with another config file or state folder gets no round that deletes, and no command for one.
-        keep, mine = [k for k in mine if k == "PROTECTED_SIMS"], [k for k in mine if k in satlib.KEYS and k != "PROTECTED_SIMS"]
+        keep, mine = [k for k in mine if k == "PROTECTED_SIMS" and os.environ[k]], [k for k in mine if k in satlib.KEYS and k != "PROTECTED_SIMS"]
         was = {"SATELLITES_CONFIG": satlib.CONFIG, "SATELLITES_STATE_DIR": satlib.STATE}
         for key in satlib.KEYS.union(was).intersection(os.environ) - {"PROTECTED_SIMS"}:
             del os.environ[key]
@@ -685,7 +1437,7 @@ def main(argv):
               f" (it runs with {job[0]}{job[2]})" + (f"; left out: {', '.join(mine)} of this shell, which the LaunchAgent does not see" if mine else "")
               + ("; PROTECTED_SIMS of this shell counts as well, here only: the LaunchAgent does not see it" if keep else "")
               + (f"; {gap}: this is the LaunchAgent's round, and --apply is refused in this shell" if differ else ""), flush=True)
-        again = [f"{k}={shlex.quote(now[k])}" for k in keep] + again[-2:]
+        again = [f"{k}={quoted(now[k])}" for k in keep] + again[-2:]
         if differ:  # a command for this round would name the LaunchAgent's files in the place of the ones of this shell, and so drop what only those protect
             what = {"SATELLITES_CONFIG": ("config file", "does not keep a simulator that only the config file of this shell protects"),
                     "SATELLITES_STATE_DIR": ("state folder", "goes by its records of job simulators, not by the ones of this shell")}
@@ -703,6 +1455,7 @@ def main(argv):
     for key, default, least in (("CLEANUP_SIM_IDLE_DAYS", 2, 0.01), ("JOB_SIM_TIMEOUT", 120, 1), ("JOB_SIM_SLIM_TIMEOUT", 150, 1),
                                 ("JOB_SIM_TIME_LIMIT", 21600, 1), ("JOB_SIM_GRACE", 10, 0)):
         satlib.number(key, default, minimum=least, allow_zero=not least)
+    checkout_settings()  # and the ones of the checkouts
     if "--check" in argv:
         if log_trouble():  # setup runs this check first: a cleanup that can write no log is not installed
             satlib.bad_setting(f"the log {LOG} cannot be written ({log_trouble()})")
@@ -721,6 +1474,9 @@ def main(argv):
                       "deletes must be written down", file=sys.stderr)
                 return 1
             log = -1  # a full disk takes no line (say counts them): the round runs, as its deletes are what frees the space
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) != signal.SIG_IGN:  # a hangup that was ignored when the round started (nohup) stays ignored
+            signal.signal(sig, told_to_end)
     round_ = Round(apply, log)
     how = [job[0]] if job else how or ["--no-xcode-caches"]
     round_.run("--xcode-caches" in how, protected, instead or "This deletes it: " + " ".join(again + ([] if job else how)))

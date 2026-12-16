@@ -184,18 +184,29 @@ Then ask about each option on its own. Show `--dry-run` first, and run
   that line to the person word for word, and run setup with this option
   only after a clear "yes" to it:
 
-  > Satellites deletes by itself, with no Trash and no undo: build folders
-  > that it made (satellites build-folder, test-change), when nothing in them
-  > changed for 72 hours (6 when the disk is nearly full), and simulators
-  > that its jobs left behind. A file that you saved inside such a build
-  > folder goes with it, and so do the test results that test-change keeps
-  > there. It deletes nothing else, unless you also opt in to Xcode's own
-  > caches (--xcode-caches).
+  > Satellites deletes by itself, with no Trash and no undo: the build
+  > output in build folders that it made (satellites build-folder,
+  > test-change), when nothing in such a folder changed for 72 hours (6 when
+  > the disk is nearly full), and simulators that its jobs left behind. The
+  > build output is seven folders, with all that is in them:
+  > Build/Intermediates.noindex, Build/Products, Index.noindex,
+  > ModuleCache.noindex, SDKStatCaches.noindex, SymbolCache.noindex and
+  > CompilationCache.noindex. A file that you saved in one of them goes with
+  > it. The build folder itself stays, with everything else in it. It
+  > deletes nothing else, unless you also opt in to Xcode's own caches
+  > (--xcode-caches).
 
   If `~/.derived` was there before, the dry run also has a line that starts
   with `would   adopt`: setup then makes that folder the one in which the
   cleanup deletes. If it prints a `note` line that the automatic cleanup
-  will delete nothing in a folder, read that line to the person too.
+  will delete nothing in a folder, read that line to the person too. If it
+  prints a `note` line that the automatic cleanup lists the checkouts of
+  their agents, the config file names repositories in
+  `AUTO_CLEANUP_WORKTREE_REPOS`: tell the person that this part only lists
+  (experimental, an inventory), and that no round removes a checkout. Never
+  add a repository to that list yourself: the person lists them. And never
+  remove a checkout that the list names: the list says what a checkout
+  holds, not that it can go, and the person decides.
   `satellites auto-cleanup` shows at any time what the next round would
   delete, and deletes nothing. Never run it with `--apply` yourself.
   `satellites setup --no-auto-cleanup` switches it off again: it stops the
@@ -212,11 +223,15 @@ Then ask about each option on its own. Show `--dry-run` first, and run
   for it on its own, with the words of its `opt-in` line, and only if the
   person wants Xcode's own build folders cleared too:
 
-  > Also clear Xcode's own caches, as Delete Derived Data does: every folder
-  > in Xcode's DerivedData in which nothing changed for 72 hours, also one
-  > that you named yourself, and every shut-down simulator in Xcode's
-  > testing set that is named "Clone <number> of ..." and was idle 6 hours,
-  > whoever made it. A file that you saved in them goes with them.
+  > Also clear Xcode's own caches: the same seven folders in every folder of
+  > Xcode's DerivedData that holds Xcode's info.plist, also in one that you
+  > named yourself, when nothing in that folder changed for 72 hours; the
+  > four cache folders at the top of Xcode's DerivedData
+  > (ModuleCache.noindex, SDKStatCaches.noindex, SymbolCache.noindex,
+  > CompilationCache.noindex), each when nothing in it changed for 72 hours;
+  > and every shut-down simulator in Xcode's testing set that is named
+  > "Clone <number> of ..." and was idle 6 hours, whoever made it. A file
+  > that you saved in one of those folders goes with it.
 
   `satellites setup --no-xcode-caches` takes it back.
 - `--time-machine`: Time Machine skips Xcode build output (DerivedData,
@@ -325,12 +340,20 @@ Leave out the rows for steps that did not happen. Then give the next steps:
   cleans only build folders that Satellites made, so tell agents to build
   with `-derivedDataPath "$(satellites build-folder)"` or with `satellites
   test-change`.
-  `~/Library/Logs/satellites/auto-cleanup.log` has a line for each item that
-  it deleted, and `satellites auto-cleanup` shows what the next round would
-  delete.
+  `~/Library/Logs/satellites/auto-cleanup.log` has a line for each build
+  folder whose build output it deleted, and `satellites auto-cleanup` shows
+  what the next round would delete. It deletes seven folders of build
+  output in such a build folder, and never the folder itself, its packages,
+  its logs or its test results: `satellites cleanup` lists what is left
+  of an idle one, and offers it for the Trash only while it holds no git
+  data (so not with fetched Swift packages in it: the person looks at
+  such a folder, and decides). It removes no checkout of the person.
+  Where the config file lists repositories for it, it also lists their
+  checkouts, with what each one holds, for the person.
 - Run `satellites cleanup` when the disk fills up: it lists what could go,
   with a delete command for each item that it can prove is safe, and deletes
-  nothing itself. A folder goes to the Trash, and the space comes free when
+  nothing itself. A folder that holds git data never gets a command. A
+  folder goes to the Trash, and the space comes free when
   the person empties it (`docs/07-storage-cleanup.md` says how on a Mac
   without a screen).
 - Queue and limit heavy agent jobs: see "Queue builds and limit test runs" in

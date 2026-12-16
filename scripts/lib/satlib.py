@@ -15,9 +15,15 @@
 - quiet_since(), InUse: the idle and in-use checks of dev-cleanup's report, also
   used by `job-sim delete`.
 - move_to_trash(): every folder that a person deletes with a Satellites command goes to the
-  user's Trash. (Only auto-cleanup removes a folder for good: one that Satellites made, or
-  on its second opt-in one of Xcode's caches.)
+  user's Trash. (Only auto-cleanup removes folders for good: fixed parts of a build folder
+  that Satellites made, or on its second opt-in of a folder of Xcode. Never the folder itself.)
 - build_marked(), root_trouble(): the two files that prove which build folders Satellites made.
+- git_name(), checkout_above(): the look at names that tells git data in what a cleanup would
+  delete or offer, and above it. No answer of git decides either.
+- xcode_folder(), cache_trouble(): the same for Xcode's own DerivedData.
+- git(), checkout_look(): one look at a linked git worktree, for both lists of them (the
+  inventory of auto-cleanup, the worktrees of dev-cleanup's report): what it holds, as yes, no
+  or unknown. Nothing here removes a checkout.
 - broad_reason(), log_open(), rotate_stderr(): folders that are never a root;
   logs that are rotated only when Satellites made them.
 """
@@ -32,11 +38,13 @@ import os
 import plistlib
 import re
 import secrets
+import shutil
 import signal
 import stat
 import subprocess
 import sys
 import time
+import unicodedata
 
 UUID_RE = re.compile(r"^[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}$")
 # Every setting that may stand in the config file. config.sh holds the same list (SAT_KEYS).
@@ -47,7 +55,8 @@ KEYS = frozenset("""
     HEAVY_MEM_DIVISOR HEAVY_MIN_FREE_GB HEAVY_WAIT_MAX HEAVY_DIR DERIVED_DATA_ROOT CLEANUP_DERIVED_ROOTS CLEANUP_RESULT_ROOTS
     CLEANUP_REPOS CLEANUP_TRACE_ROOTS CLEANUP_TRACE_IDLE_DAYS
     CLEANUP_DERIVED_IDLE_HOURS CLEANUP_SHARED_DERIVED_IDLE_HOURS CLEANUP_RESULTS_IDLE_DAYS CLEANUP_CLONE_IDLE_HOURS
-    CLEANUP_SIM_IDLE_DAYS CLEANUP_WORKTREE_IDLE_DAYS CLEANUP_BUDGET_SECS MEMGUARD_LIMIT_MB MEMGUARD_GROUP_MIN_MB
+    CLEANUP_SIM_IDLE_DAYS CLEANUP_WORKTREE_IDLE_DAYS CLEANUP_BUDGET_SECS AUTO_CLEANUP_WORKTREE_REPOS
+    MEMGUARD_LIMIT_MB MEMGUARD_GROUP_MIN_MB
     MEMGUARD_COMP_MB MEMGUARD_INTERVAL MEMGUARD_COOLDOWN MEMGUARD_PROTECT_NAMES MEMGUARD_ALERT_CMD MEMGUARD_OFF_FILE
     MEMGUARD_LOG HEALTH_WAIT_LOAD HEALTH_STOP_LOAD HEALTH_LOW_FREE_GB HEALTH_STOP_FREE_GB LOAD_LOG_THRESHOLD LOAD_LOG_FILE
     ACTIVE_WORK_PROCESSES ACTIVE_WORK_BLOCK_ON_BOOTED TEST_CHANGE_WORKSPACE TEST_CHANGE_PROJECT TEST_CHANGE_SCHEME
@@ -1161,16 +1170,49 @@ def checkout_above(path):
     """The nearest folder above `path` that holds a .git, or None: `path` then lies inside that
     git checkout, as a source folder does. It looks from the folder's parent upward: as far as
     the home folder for a folder inside it, else to the top of the disk tree. Both the path as
-    given and the path without symlinks are looked at."""
-    homes = {HOME, os.path.realpath(HOME)}
+    given and the path without symlinks are looked at, and the home folder is told by what it
+    is, not by how the path is written (through /System/Volumes/Data). A look at names: no
+    git is asked. Raises OSError when a folder on the way cannot be asked: nothing is proven
+    then."""
+    homes = set()
+    for home in (HOME, os.path.realpath(HOME)):
+        try:
+            homes.add(identity(home))
+        except OSError:
+            pass
     for start in (os.path.abspath(path), os.path.realpath(path)):
         up = os.path.dirname(start)
         while True:
-            if os.path.lexists(os.path.join(up, ".git")):
+            try:
+                os.lstat(os.path.join(up, ".git"))
                 return up
-            if up in homes or up == os.path.dirname(up):
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+            try:
+                home = identity(up) in homes
+            except FileNotFoundError:
+                home = False  # a folder that is not there (yet): the ones above it are looked at
+            if home or up == os.path.dirname(up):
                 break
             up = os.path.dirname(up)
+    return None
+
+
+def git_name(name, folder, pairs):
+    """The look at names that tells git data, for one entry of a folder: "git" for an entry named
+    .git, of any kind and in any letter case (a repository, a linked worktree, a submodule);
+    "bare" for the second of the two entries HEAD and objects in one folder (a repository without
+    a checkout); else None. No git is asked. The automatic cleanup asks this for every entry of a
+    part before it deletes the part, and the report of `satellites cleanup` for every entry of an
+    item before it offers the item for the Trash: one rule for both. folder: what tells the folder
+    of the entry apart (its path); pairs: a dict that the caller keeps for one walk."""
+    low = name.lower()
+    if low == ".git":
+        return "git"
+    if low in ("head", "objects"):
+        pair = pairs.setdefault(folder, set())
+        pair.add(low)
+        return "bare" if len(pair) == 2 else None
     return None
 
 
@@ -1192,7 +1234,10 @@ def broad_reason(path, never=None, seconds=None):
         return Unproven(f"cannot read it ({e.strerror})")
     if os.path.lexists(os.path.join(path, ".git")):
         return "a git checkout"
-    above = checkout_above(path)
+    try:
+        above = checkout_above(path)
+    except OSError as e:
+        return Unproven(f"cannot look for a git checkout above it ({e.filename}: {e.strerror})")
     if above:
         return f"it is inside a git checkout ({above})"
     try:
@@ -1209,14 +1254,18 @@ def broad_reason(path, never=None, seconds=None):
 
 # ---------------------------------------------------------------- build folders that Satellites made
 #
-# The automatic cleanup (scripts/auto-cleanup) deletes a build folder by its origin, which two
-# files prove: .satellites-root in the shared build folder (setup or test-change made that folder,
+# The automatic cleanup (scripts/auto-cleanup) deletes fixed parts of a build folder that
+# Satellites made, and never the folder itself. Two files prove such a folder:
+# .satellites-root in the shared build folder (setup, build-folder or test-change made that folder,
 # or setup adopted it), and .satellites-build in the build folder, written while it was empty
 # (sat_build_folder in config.sh). That file names its folder, by device and inode.
 
 BUILD_MARK, ROOT_MARK = ".satellites-build", ".satellites-root"
+# What test-change leaves in the build folder that it tests in: the folder of its results, and the file that marks one run in it.
+RUNS, RUN_MARK = "test-change-runs", ".satellites-run"
 IN_XCODE = ("it is in Xcode's own DerivedData, which is never a shared build folder of Satellites (name a folder outside it in "
-            "DERIVED_DATA_ROOT): what is in there goes only with the second opt-in, as Xcode's caches (satellites setup --xcode-caches)")
+            "DERIVED_DATA_ROOT): in there, only the second opt-in clears build output, in the folders of Xcode that are directly in it "
+            "(satellites setup --xcode-caches)")
 
 
 def first_line(where, name):
@@ -1249,7 +1298,9 @@ def build_marked(fd):
 
 
 def write_build_mark(fd, who, note="It was empty when Satellites handed it to xcodebuild. The automatic cleanup, if you opt in (satellites\n"
-                     "setup --auto-cleanup), deletes it whole when nothing in it changed for 72 hours: keep nothing of your own in it.\n"):
+                     "setup --auto-cleanup), deletes the build output in it when nothing in this folder changed for 72 hours: the\n"
+                     "folders Build/Intermediates.noindex, Build/Products, Index.noindex and the cache folders (satellites\n"
+                     "auto-cleanup --help). Keep nothing of your own in it.\n"):
     """Write the origin file into an open folder that has none. It is made exclusively (O_EXCL): a
     file of that name that is there, whatever it holds, is never opened, emptied or written.
     Raises OSError (FileExistsError for such a file)."""
@@ -1301,11 +1352,15 @@ def root_trouble(path, marked=True):
     (DERIVED_DATA_ROOT), or None for one in which it does: a real folder of this user that no
     symlink leads to (side_way), not Xcode's own DerivedData or a folder in it (told by what the
     folder is, not by its path: inside; with or without the second opt-in), not a root
-    that Satellites never takes (never_ids), not a git checkout, and with the file .satellites-root
+    that Satellites never takes (never_ids), not a git checkout and not inside one (a .git in
+    it, or in a folder above it: checkout_above), and with the file .satellites-root
     of Satellites in it; and its path holds no "..": behind a symlink the disk resolves such a path
-    to another folder than its text names. marked=False: without that file (setup asks so before it
-    writes one). Every command asks this one question of the same path: the one that hands a build
-    folder out (build-folder), the round that deletes (auto-cleanup), setup and status."""
+    to another folder than its text names. marked=False: without that file (asked before
+    Satellites writes one: when setup adopts a folder, and when setup, build-folder or
+    test-change makes one; so no folder inside a git checkout gets that file). Every command asks
+    this one question of the same path: the one that hands a build folder out (build-folder), the
+    round that deletes (auto-cleanup, which asks it again right before each rename and each
+    removal), setup and status."""
     if ".." in path.split(os.sep):
         return 'its path holds "..", which can name two folders: name the folder itself in DERIVED_DATA_ROOT'
     try:
@@ -1318,12 +1373,78 @@ def root_trouble(path, marked=True):
             return "it is your home folder, a folder above it, or a broad folder"
         if os.path.lexists(os.path.join(path, ".git")):
             return "it is a git checkout"
+        inside_of = checkout_above(path)
+        if inside_of:
+            return f"it is inside a git checkout ({inside_of} holds a .git)"
     except OSError as e:
         return f"it cannot be read ({e.strerror})"
     if marked and not first_line(path, ROOT_MARK).startswith("made by satellites "):
         return (f"its {ROOT_MARK} file is not one that Satellites wrote" if os.path.lexists(os.path.join(path, ROOT_MARK))
                 else f"it has no {ROOT_MARK} file of Satellites (satellites setup --auto-cleanup adopts it)")
     return None
+
+
+def cache_trouble(path):
+    """Why the automatic cleanup deletes nothing in Xcode's own DerivedData (its second opt-in),
+    or None: that folder must be a real folder of this user on the disk of the folder above it,
+    which no symlink leads to (side_way), and neither a git checkout nor inside one. Raises
+    nothing: what cannot be read is a reason."""
+    try:
+        why = side_way(path, True)
+        if why:
+            return why
+        if any(name.lower() == ".git" for name in os.listdir(path)):
+            return "it is a git checkout"
+        above = checkout_above(path)
+        return f"it is inside a git checkout ({above} holds a .git)" if above else None
+    except OSError as e:
+        return f"it cannot be read ({e.strerror})"
+
+
+def workspace_plist(fd, name="info.plist", owner=None):
+    """True when the entry `name` of an open folder is a property list with a WorkspacePath (a string): the
+    info.plist that Xcode writes into each build folder that it makes for a workspace. It must be a real file
+    (never a symlink), and with `owner` one of that user. A file that is no property list (one that is cut off in
+    the middle) is none: it proves nothing. None, not False, for a file that is there and was not examined: one of
+    over 1 MB, which is not read to its end, and a property list that is folded too deep to follow. Nothing shows
+    what such a file holds, so it proves no folder of Xcode (xcode_folder), and it keeps the part that holds it
+    (auto-cleanup: nested). Raises OSError when the file cannot be opened or read: nothing shows then what it
+    holds either."""
+    try:
+        file = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        if e.errno == errno.ELOOP:  # a symlink of that name
+            return False
+        raise
+    try:
+        st = os.fstat(file)
+        if not stat.S_ISREG(st.st_mode) or (owner is not None and st.st_uid != owner):
+            return False
+        with open(file, "rb", closefd=False) as f:
+            data = f.read(1_000_001)
+    finally:
+        os.close(file)
+    if len(data) > 1_000_000:
+        return None
+    try:
+        return isinstance(plistlib.loads(data).get("WorkspacePath"), str)
+    except (RecursionError, MemoryError):  # folded deeper than plistlib follows, or more than it can hold: not examined
+        return None
+    except Exception:  # no property list (plistlib names a file that is cut off in more than one way): it proves nothing
+        return False
+
+
+def xcode_folder(fd):
+    """True when an open folder holds Xcode's own info.plist: a real file of this user, a
+    property list with a WorkspacePath. Xcode writes it into each build folder that it makes
+    for a workspace (dev-cleanup tells its build folders by the same file). A file that cannot
+    be read, or that was not examined (workspace_plist), proves nothing either."""
+    try:
+        return bool(workspace_plist(fd, "info.plist", os.getuid()))
+    except OSError:
+        return False
 
 
 MODES = ("--xcode-caches", "--no-xcode-caches")
@@ -1424,6 +1545,419 @@ def rotate_stderr(name, limit=1_000_000):
         pass
 
 
+# ---------------------------------------------------------------- git
+#
+# The cleanups ask git about checkouts that Satellites did not make, and only to say what they
+# hold: the worktrees of the repos in CLEANUP_REPOS (dev-cleanup, which only reports them), and
+# the worktrees of the repos in AUTO_CLEANUP_WORKTREE_REPOS (auto-cleanup, for its inventory,
+# which comes last in a round: it starts no git before its last delete). No answer of git
+# decides a delete, or an offer for the Trash: git data in what would go is told by its name
+# (git_name), and keeps it. A repository's own settings can name commands
+# for git to run: a filter for its files, a file-system monitor, a folder of hooks, a text
+# converter, a program for a fetch. A cleanup must never run one:
+#   - every git call runs without the caller's GIT_* variables and without the git config of
+#     the system and of the user (GIT_ENV). So the only settings are the repository's own, and
+#     no transport and no fetch of missing objects is allowed. It also runs without the
+#     user's own ignore and attributes files (~/.config/git/ignore and attributes, or the
+#     ones in the folder that XDG_CONFIG_HOME names): git reads those two by default, with or
+#     without a config, and a file that only they hide must count as a new file;
+#   - a cleanup first reads those settings as data (`git config --list` runs nothing:
+#     git_settings), and runs nothing else where they name a command that cannot be switched
+#     off (command_setting);
+#   - every other call switches off the file-system monitor and the hooks (GIT_SEAL), takes no
+#     optional lock (so it writes nothing), and has git run nothing inside a submodule (it
+#     would run there with the settings of that submodule).
+GIT_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+GIT_ENV.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_SYSTEM=os.devnull, GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_ATTR_NOSYSTEM="1", GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1",
+               GIT_ALLOW_PROTOCOL="", XDG_CONFIG_HOME=os.devnull)
+GIT_SEAL = ("-c", "core.fsmonitor=", "-c", f"core.hooksPath={os.devnull}")
+# The settings that make `git status` or `git rev-list` run a command, and that GIT_SEAL and GIT_ENV
+# cannot switch off: the drivers that a repository names itself.
+COMMAND_SETTING = re.compile(r"filter\..*\.(clean|smudge|process)|diff\..*\.(textconv|command)|diff\.external")
+
+
+def command_setting(settings):
+    """The first of the git settings of a repository (git_settings) that names a command which a
+    cleanup cannot switch off, or None."""
+    return next((key for key in sorted(settings) if COMMAND_SETTING.fullmatch(key)), None)
+
+
+def git_settings(listing):
+    """{key: [values]} of what `git config --list -z` printed: the git settings that count in a
+    repository, read as data. A value is None for a key that stands without one (git reads
+    that as true)."""
+    settings = {}
+    for entry in filter(None, listing.split("\0")):
+        key, has_value, value = entry.partition("\n")
+        settings.setdefault(key, []).append(value if has_value else None)
+    return settings
+
+
+# ---------------------------------------------------------------- checkouts: what a linked git worktree holds
+#
+# One look at a checkout, for both lists of them: the inventory of the automatic cleanup
+# (auto-cleanup, AUTO_CLEANUP_WORKTREE_REPOS) and the worktrees of the report (dev-cleanup,
+# CLEANUP_REPOS). A checkout is not something that Satellites made, and nothing but what it
+# holds says whether it may go. So neither list removes one, and both say the same of one: where
+# it is, its branch, its size, its last activity, and whether it holds uncommitted files and
+# unpushed commits. Each of those two answers is yes, no or unknown, and any doubt is "unknown":
+# no caller turns one into a count, or into a "no". git is asked always in the same sealed way
+# (git, WT_GIT), and nothing here removes a checkout, moves one or writes into one.
+
+# What the private git folder of a checkout at rest holds. An entry of any other name is a doubt: both answers
+# are then "unknown". Three of these names are what git leaves behind when an operation has ended: AUTO_MERGE (a
+# tree, after a cherry-pick, a rebase, a revert or a stash pop), REBASE_HEAD (after a rebase with a conflict) and,
+# where rerere is switched on, a MERGE_RR that is empty. While such an operation is in progress, the folder holds
+# its own files too (WT_KNOWN). locked is the file of `git worktree lock`.
+WT_REST = frozenset(("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "AUTO_MERGE", "REBASE_HEAD", "commondir", "gitdir", "index", "logs", "refs",
+                     "config.worktree", "locked"))
+# The files in that folder that git writes when it works in the checkout: their dates count as activity in it. Not
+# its logs, and not the folder itself: a `git gc` in the repository writes those for every checkout.
+WT_STAMPS = ("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "index", "config.worktree")
+# The files in that folder that name commits, besides HEAD and the reflogs (named).
+WT_NAMES = ("ORIG_HEAD", "REBASE_HEAD", "FETCH_HEAD")
+# The entries of that folder which Satellites knows, and what each one says: the first of them that is there is named.
+WT_KNOWN = {name: f"{what} is in progress in it ({name} in its git folder)" for what, names in (
+    ("a rebase", "rebase-merge rebase-apply"), ("a cherry-pick", "CHERRY_PICK_HEAD"), ("a revert", "REVERT_HEAD"),
+    ("a cherry-pick or a revert", "sequencer"), ("a bisect", "BISECT_LOG BISECT_START"),
+    ("a merge", "MERGE_HEAD MERGE_MODE MERGE_MSG"), ("the resolution of a conflict", "MERGE_RR")) for name in names.split()}
+WT_KNOWN["modules"] = "a submodule is checked out in it, with a repository of its own that a round does not look into"
+WT_KNOWN["reftable"] = "its repository keeps its refs in the reftable format, in which a round cannot see whether the checkout has a ref of its own"
+WT_KNOWN["info"] = "it has a sparse checkout of its own (git sparse-checkout; info in its git folder): git keeps files of its commit out of it"
+WT_KNOWN["sharedindex"] = "its index is split in two files (core.splitIndex; sharedindex in its git folder), and a round reads the checkout only with a whole index"
+# git, as it is asked about a checkout: with the file-system monitor and the hooks switched off (GIT_SEAL), and with
+# nothing between its look and the files. A cache of the new files or a setting that hides them, and dates that git
+# was told to trust, are how a status shows nothing while a file is new or changed.
+WT_GIT = GIT_SEAL + ("-c", "core.untrackedCache=false", "-c", "status.showUntrackedFiles=all", "-c", "core.ignoreStat=false",
+                     "-c", "core.trustctime=true", "-c", "core.checkStat=default")
+# The PATH of the LaunchAgent of the automatic cleanup (its plist), and the git that it finds there. Every look at a
+# checkout asks that git, also one that a person starts in a shell with another git first in its PATH: the list on
+# the screen is then the list of the LaunchAgent, and the report and the automatic cleanup say the same of one
+# checkout. It must know `git worktree list -z` (GIT_LEAST).
+AGENT_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+GIT, GIT_LEAST = shutil.which("git", path=AGENT_PATH) or "git", (2, 36)
+
+
+class Unsure(Exception):
+    """A doubt about a checkout: git failed, or did not end in time, or something says that its answer would not be
+    the whole one. The answer is then "unknown", with these words."""
+
+
+def plain(text):
+    """A line as a cleanup prints and writes it: on one line, and as text. A control character becomes "?", and so
+    does a byte of a name that is no UTF-8 text. git is asked with -z, so a name in its answer is the name on the
+    disk, whatever it holds."""
+    return re.sub(r"[\x00-\x1f\x7f]", "?", text).encode("utf-8", "replace").decode("utf-8")
+
+
+def git(args, seconds=60.0, given=""):
+    """(exit code, stdout, the last line of stderr or "") of one git call; (None, "", why) when git could not run, or
+    did not end in `seconds`. given: what git reads from its standard input. It runs without a pager, without
+    optional locks (it writes nothing) and without replaced objects (git replace: a commit is what was made, and
+    pushed), and with GIT_ENV: without the GIT_* variables of the caller and the git config of the system and of
+    the user. And it runs in "/", never in the folder that the caller was started in: inside a checkout, git
+    answers some questions (ls-files) for that folder alone. Its output is read as it is, not as lines of text: a
+    name in it is the name on the disk, also one with a carriage return, or with bytes that are no UTF-8 text."""
+    try:
+        r = subprocess.run([GIT, "--no-pager", "--no-optional-locks", "--no-replace-objects", *args], capture_output=True, input=given.encode(),
+                           timeout=seconds, env=dict(GIT_ENV, PATH=AGENT_PATH), cwd=os.sep)
+    except subprocess.TimeoutExpired:
+        return None, "", f"it did not end in {seconds:.0f} s"
+    except (subprocess.SubprocessError, OSError) as e:
+        return None, "", str(e)
+    err = r.stderr.decode("utf-8", "replace").strip().splitlines()
+    return r.returncode, r.stdout.decode("utf-8", "surrogateescape"), err[-1] if err else ""
+
+
+def git_asked(run):
+    """(the git that answers, as words for a line; True when it is new enough for a look at checkouts: GIT_LEAST).
+    run(args, given=""): one git call, as git() answers it; each caller gives its own, with the time that it has
+    left."""
+    code, out, err = run(["--version"])
+    version = re.match(r"git version (\d+)\.(\d+)", out) if code == 0 else None
+    asked = f"{out.strip()} ({GIT})" if version else f"{GIT}, which gave no version ({err or f'exit {code}'})"
+    return asked, bool(version) and (int(version.group(1)), int(version.group(2))) >= GIT_LEAST
+
+
+def worktrees_listed(out):
+    """The worktrees of a repository as `git worktree list --porcelain -z` prints them, the main one first:
+    [{"worktree": its folder, "HEAD": its commit, "branch": its ref, and "locked", "prunable", "bare", "detached"}]."""
+    return [dict(field.split(" ", 1) if " " in field else (field, "") for field in block.split("\0") if field)
+            for block in out.split("\0\0") if block.strip("\0")]
+
+
+def status_changes(out):
+    """[(the two letters of its state, its path)] of what `git status --porcelain=v1 -z` printed: "??" a new file,
+    "!!" one that git ignores; a folder ends with "/". The entry of a renamed file is followed by the name that it
+    had before, which is no entry of its own."""
+    fields, found, n = out.split("\0"), [], 0
+    while n < len(fields):
+        entry, n = fields[n], n + 1
+        if len(entry) > 3:
+            found.append((entry[:2], entry[3:]))
+            n += 1 if "R" in entry[:2] or "C" in entry[:2] else 0
+    return found
+
+
+def at_rest(admin):
+    """(why the private git folder of a checkout is a doubt, or None; the newest date at which git worked in the
+    checkout, by the files of WT_STAMPS). It is a doubt when an operation is in progress, when it holds a ref of its
+    own, and when it holds an entry that a checkout at rest does not have: the lock of a git command that runs, or
+    that died; a file that Satellites does not know. No status shows what such a folder holds. Raises OSError."""
+    def fail(err):
+        raise err
+
+    names = sorted(os.listdir(admin))
+    stamp = max((os.lstat(os.path.join(admin, n)).st_mtime for n in WT_STAMPS if n in names), default=0.0)
+    odd = [n for n in names if n not in WT_REST and not (n == "MERGE_RR" and os.lstat(os.path.join(admin, n)).st_size == 0)]
+    if odd:
+        known = [n for n in WT_KNOWN if any(o == n or o.startswith(n + ".") for o in odd)]  # sharedindex.<hash> is the second file of a split index
+        return WT_KNOWN[known[0]] if known else (f"its git folder holds {odd[0]}, which a checkout at rest does not have: a git command may "
+                                                 "be at work in it, or one died there"), stamp
+    refs = os.walk(os.path.join(admin, "refs"), onerror=fail) if "refs" in names else ()  # git before 2.44 makes no such folder
+    for folder, _, files in refs:
+        if files:
+            return f"it has a ref of its own ({os.path.relpath(os.path.join(folder, files[0]), admin)}), which a round does not read", stamp
+    return None, stamp
+
+
+def named(admin):
+    """What the private git folder of a checkout names besides the commit of its HEAD: [(where, the commits)], for
+    its reflogs ("logs": each line holds the commit that the checkout came from, and the one that it went to) and
+    for ORIG_HEAD, REBASE_HEAD and FETCH_HEAD. Each file is opened as a plain file, never through a symlink, and read
+    line by line as git writes it: a line ends at a line feed, whatever else its text holds. git is not asked for
+    the reflog: it leaves out what it cannot read, without a word. Raises Unsure for a line that does not start with
+    a commit, and OSError for a file that cannot be read."""
+    def fail(err):
+        raise err
+
+    logs = os.path.join(admin, "logs")
+    files = [("logs", os.path.join(folder, name)) for folder, _, names in (os.walk(logs, onerror=fail) if os.path.lexists(logs) else ()) for name in names]
+    found = {}
+    for where, file in files + [(name, os.path.join(admin, name)) for name in WT_NAMES if os.path.lexists(os.path.join(admin, name))]:
+        fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with open(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(errno.EINVAL, "it is no plain file", file)
+            lines = f.read().split(b"\n")
+        for line in filter(None, lines):
+            commits = re.match(rb"([0-9a-f]{40,64})(?: ([0-9a-f]{40,64}))?(?=\s|$)", line)
+            if not commits:
+                raise Unsure(f"{os.path.relpath(file, admin)} in its git folder has a line that names no commit")
+            found.setdefault(where, set()).update(c.decode() for c in commits.groups() if c and c.strip(b"0"))
+    return sorted(found.items())
+
+
+def walk(fd):
+    """(its path from the top, its name, what lstat says of it, the open folder that it is in) for every entry of an
+    open folder, at any depth: the files of a folder before the folders in it, so that a file which says what its
+    folder is (the origin file of Satellites) comes before the folders next to it. That open folder is good only
+    until the next entry is asked for. No symlink is followed, or opened, and no folder on another disk is entered.
+    Raises OSError when a folder cannot be read."""
+    def fail(err):
+        raise err
+
+    dev = os.fstat(fd).st_dev
+    for folder, dirs, files, at in os.fwalk(".", onerror=fail, dir_fd=fd):
+        real = []
+        for name in files + dirs:
+            st = os.lstat(name, dir_fd=at)
+            if stat.S_ISDIR(st.st_mode) and st.st_dev == dev:
+                real.append(name)
+            yield os.path.normpath(os.path.join(folder, name)), name, st, at
+        dirs[:] = real  # the walk goes on in real folders of this disk only: it opens no symlink to a folder
+
+
+def seen(fd, covered, tick=None):
+    """(the size of an open checkout in bytes, its newest change, the first file in it that git did not name, or
+    None). Every entry is read. covered (or None: nothing is asked): says whether git named a path as a file of the
+    commit, as a new one, or as one that it ignores. The .git file of the checkout is its own. A folder is no file:
+    git names no empty one. tick() runs every 500 entries (a time budget may raise there). Raises OSError when a
+    folder cannot be read."""
+    newest, size, skipped = os.fstat(fd).st_mtime, 0, None
+    for n, (rel, _, st, _) in enumerate(walk(fd)):
+        if tick is not None and n % 500 == 0:
+            tick()
+        newest, size = max(newest, st.st_mtime), size + st.st_blocks * 512
+        if covered is not None and skipped is None and not stat.S_ISDIR(st.st_mode) and rel != ".git" and not covered(rel):
+            skipped = rel
+    return size, newest, skipped
+
+
+def checkout_at(entry):
+    """(the branch and the commit of a checkout, as its repository records them and as words for a line; the
+    commit, or "" before its first one). entry: its record in the list of the worktrees (worktrees_listed)."""
+    ref, head = entry.get("branch", ""), entry.get("HEAD", "")
+    head = head if re.fullmatch(r"[0-9a-f]{40,64}", head) and head.strip("0") else ""
+    at = (f"branch {ref[len('refs/heads/'):]}" if ref.startswith("refs/heads/") else f"no branch (its HEAD names {ref})" if ref else "no branch") \
+        + (f", at {head[:7]}" if head else ", no commit yet")
+    return at, head
+
+
+def checkout_state(run, gitdir, path, head):
+    """What git, and the private git folder of a checkout, say about it: (whether it holds uncommitted files,
+    whether it holds unpushed commits, the newest date at which git worked in it, what tells whether git named a
+    file of it, or None where that needs no look). Each of the two answers is "yes", "no" or "unknown", with
+    its reason: any doubt is "unknown". gitdir: the git folder of its repository (the .git folder of the main
+    checkout; the repository itself where it has no checkout). run(args, given=""): one git call (git). git gets
+    the place of the checkout (its .git file and its folder), so it never looks for a repository above it, and it
+    is asked only where the settings of the checkout name no command. Raises Unsure, and OSError, for what leaves
+    both answers unknown."""
+    place = ("--git-dir", os.path.join(path, ".git"), "--work-tree", path)
+
+    def asked(*args, seal=WT_GIT, given=""):
+        code, out, err = run([*seal, *place, *args], given)
+        if code != 0:
+            raise Unsure(f"git {args[0]} failed ({err or f'exit {code}'})")
+        return out
+
+    command = command_setting(git_settings(asked("config", "--list", "-z", seal=())))  # its settings, as data: git runs nothing for that
+    if command:
+        raise Unsure(f"its git config names a command ({command}), and git is not run where it would run one")
+    # The checkout and the repository must name each other: its .git file the private git folder, in the listed
+    # repository, and that folder the .git file. A copy of a checkout, or a folder that took its place, does not.
+    admin, common = (asked("rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir").split("\n") + ["", ""])[:2]
+    try:
+        with open(os.path.join(admin, "gitdir"), encoding="utf-8", errors="replace") as f:
+            back = os.path.join(admin, f.read().strip())
+        linked = os.path.samefile(common, gitdir) and os.path.samefile(os.path.dirname(admin), os.path.join(gitdir, "worktrees")) \
+            and os.path.samefile(back, place[1])
+    except OSError:
+        linked = False
+    if not linked:
+        raise Unsure("it is not the checkout that the repository has on record: its .git file and that record do not name each other")
+    why, stamp = at_rest(admin)
+    if why:
+        doubt = Unsure(why)
+        doubt.stamp = stamp
+        raise doubt
+    covered = None
+    try:
+        uncommitted, covered = _uncommitted(asked, path)
+    except (Unsure, OSError) as e:
+        uncommitted = f"unknown ({e if isinstance(e, Unsure) else f'cannot read {e.filename}: {e.strerror}'})"
+    try:
+        unpushed = _unpushed(asked, admin, head)
+    except (Unsure, OSError) as e:
+        unpushed = f"unknown ({e if isinstance(e, Unsure) else f'cannot read {e.filename}: {e.strerror}'})"
+    return uncommitted, unpushed, stamp, covered
+
+
+def _uncommitted(asked, path):
+    """Whether a checkout holds uncommitted files, as git status says: (the answer, what tells whether git named
+    a file of the checkout). Every file that is changed, staged or new counts, and every file that git ignores:
+    a folder that is ignored as a whole is one entry, and git does not read it. Of a submodule only its commit
+    counts ("dirty"): git runs nothing inside it. Raises Unsure for what no status shows: a file that git was
+    told not to look at, something in the folder of a submodule."""
+    found = status_changes(asked("status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all", "--ignore-submodules=dirty"))
+    ignored = [name for state, name in found if state == "!!"]
+    changed = [name for state, name in found if state != "!!"]
+    some = f"{', '.join(ignored[:3])}{', ...' if len(ignored) > 3 else ''}"  # the first three that git ignores: a folder that it ignores as a whole by its name
+    if changed:
+        return (f"yes ({len(changed)} changed or new: {changed[0]}{', ...' if len(changed) > 1 else ''}"
+                + (f"; and {len(ignored)} that git ignores: {some}" if ignored else "") + ")"), None
+    # What that status cannot show. Every file of the index must be a plain one ("H"): "S" is skip-worktree, a
+    # small letter assume-unchanged. And git looks at nothing in the folder of a submodule.
+    tracked, folders = set(), {name for name in ignored if name.endswith("/")}
+    for entry in filter(None, asked("ls-files", "-z", "-v", "-s").split("\0")):
+        meta, _, name = entry.partition("\t")
+        tracked.add(name)
+        if not meta.startswith("H "):
+            raise Unsure(f"git was told not to look at a file in it (skip-worktree or assume-unchanged: {name})")
+        sub = os.path.join(path, name)
+        if meta.split()[1:2] == ["160000"]:
+            folders.add(name + "/")
+            if not os.path.islink(sub) and os.path.isdir(sub) and os.listdir(sub):
+                raise Unsure(f"the folder of its submodule {name} holds something, and no git status looks into it")
+    names = {unicodedata.normalize("NFC", name) for name in tracked.union(ignored)}
+    folders = {unicodedata.normalize("NFC", name) for name in folders}
+
+    def covered(rel):
+        """True when git named this file: as a file of the commit, as one that it ignores, or in a folder that
+        it ignores as a whole (or that is the folder of a submodule)."""
+        rel = unicodedata.normalize("NFC", rel)
+        steps = rel.split(os.sep)
+        return rel in names or any(os.sep.join(steps[:n]) + "/" in folders for n in range(1, len(steps)))
+
+    if ignored:
+        return f"yes (only what git ignores: {some})", covered
+    return "no", covered
+
+
+def _unpushed(asked, admin, head):
+    """Whether a checkout holds unpushed commits: its commit (head, or "" before its first one), and every commit
+    that its private git folder names (named: its reflog, ORIG_HEAD, REBASE_HEAD, FETCH_HEAD), must be on a
+    remote-tracking branch of the repository, as of its last fetch or push. Raises Unsure for a commit that git
+    cannot read, and where git gives no number; named raises for a reflog that cannot be read."""
+    groups = named(admin)
+    every = sorted({c for _, commits in groups for c in commits}.union([head] if head else []))
+    if not every:
+        return "no (it has no commit yet)"
+    answers = [line.split(" ") for line in asked("cat-file", "--batch-check", given="".join(c + "\n" for c in every)).split("\n") if line]
+    if [answer[0] for answer in answers] != every:
+        raise Unsure("git cat-file gave no answer for each commit that it names")
+    missing = [answer[0] for answer in answers if answer[1:] == ["missing"]]
+    if missing:
+        where = next((where for where, commits in groups if missing[0] in commits), "HEAD")
+        raise Unsure(f"git cannot read a commit that {'its reflog' if where == 'logs' else where} names ({missing[0][:7]})")
+
+    def count(commits):
+        out = asked("rev-list", "--count", "--stdin", "--not", "--remotes", given="".join(c + "\n" for c in commits)).strip()
+        if not out.isdigit():
+            raise Unsure("git rev-list gave no number")
+        return int(out)
+
+    n = count([head]) if head else 0
+    if n:
+        return f"yes ({n} commit{'' if n == 1 else 's'} of it on no remote-tracking branch)"
+    n = count(every)
+    if n:
+        return f"yes ({n} commit{'' if n == 1 else 's'} that it was at, on no remote-tracking branch: its reflog, ORIG_HEAD, REBASE_HEAD or FETCH_HEAD names them)"
+    return "no"
+
+
+def checkout_look(run, gitdir, path, entry, tick=None):
+    """One linked worktree of a repository, and no change to it: (whether it holds uncommitted files, whether it
+    holds unpushed commits, its size in bytes, its newest change, why both answers are unknown or None). The two
+    answers are the ones of checkout_state, each "yes", "no" or "unknown" with its reason; and "unknown" too for a
+    file in it that git did not name, and for a folder that is gone or cannot be read. The size and the newest
+    change are None when its folder is gone, or cannot be read whole. gitdir: the git folder of its repository;
+    entry: its record in the list of the worktrees (worktrees_listed); run and tick: as for checkout_state and
+    seen. It holds no verdict: a person decides."""
+    head = checkout_at(entry)[1]
+    both = uncommitted = unpushed = size = newest = fd = None
+    if "prunable" in entry:  # no advice to prune: git worktree prune drops the record of every such checkout of the repository at once
+        both = "git has a record of it, but its folder is not there, or is not this checkout anymore"
+    else:
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            both = "it is not a real folder that you can open (a symlink, or a folder that is gone)"
+    if fd is not None:
+        try:
+            stamp, covered = 0.0, None
+            try:
+                uncommitted, unpushed, stamp, covered = checkout_state(run, gitdir, path, head)
+            except Unsure as e:
+                both, stamp = str(e), getattr(e, "stamp", 0.0)
+            except OSError as e:
+                both = f"cannot read {e.filename or 'its git folder'}: {e.strerror or e}"
+            try:
+                size, newest, skipped = seen(fd, covered, tick)
+                newest = max(newest, stamp)
+                if skipped is not None:
+                    uncommitted = f"unknown (it holds a file that git did not name: {skipped})"
+            except OSError as e:
+                size = newest = None
+                uncommitted = f"unknown (cannot read all of it: {e.filename or path}: {e.strerror or e})"
+        finally:
+            os.close(fd)
+    if both:
+        uncommitted = unpushed = f"unknown ({both})"
+    return uncommitted, unpushed, size, newest, both
+
+
 # ---------------------------------------------------------------- idle and in use
 #
 # The checks behind dev-cleanup's would-delete lines. `job-sim delete` runs the
@@ -1460,24 +1994,28 @@ def kernel_path(where):
 # The operators of a shell: ; & | && || > < and parentheses. One ends a word of a command line like a space, and
 # starts the next one.
 SHELL_OPS = ";&|<>()"
+# The home folder, as a command line names it with "~/": in small letters, like the command lines that InUse compares.
+HOMES = tuple({HOME.lower(), os.path.realpath(HOME).lower()})
 
 
 def _names(line, cwd, path):
     """True when a word of a command line names the path or something in it: an absolute word as it is, any other one
     as a path from the folder that its process works in (cwd; None when lsof does not show that folder: such a word is
-    not read). Both are read without "//", "/./" and "..". A word starts after a space, "=" or a quote (in the words
-    that a shell was given, sh -c, a path can stand in quotes), after an operator of a shell (SHELL_OPS: "ls path;"
-    names the path like "ls path ;", and so does "cat<path"), and after a line break, which ps prints as \\012. It is
-    read up to the next operator or space, up to the next space, and once more with what follows it: a name can hold
-    such a character, or spaces."""
+    not read so). A word that starts with "~/" is read as a path from the home folder too: a shell reads it so when
+    it runs that word (`sh -c 'cd ~/folder && ...'`). All are read without "//", "/./" and "..". A word starts after a
+    space, "=" or a quote (in the words that a shell was given, sh -c, a path can stand in quotes), after an operator
+    of a shell (SHELL_OPS: "ls path;" names the path like "ls path ;", and so does "cat<path"), and after a line
+    break, which ps prints as \\012. It is read up to the next operator or space, up to the next space, and once more
+    with what follows it: a name can hold such a character, or spaces."""
     line = line.replace("\\012", " ")
     for m in re.finditer(rf"""[\s='"{SHELL_OPS}](?=[^\s='"-])""", line):
         rest = line[m.end():m.end() + 1024]
-        base = os.sep if rest.startswith(os.sep) else cwd
-        for word in (re.split(rf"[\s{SHELL_OPS}]", rest, maxsplit=1)[0] or rest, rest.split(None, 1)[0], rest) if base else ():
-            named = os.path.normpath(os.path.join(base, word.lstrip(os.sep)))
-            if named.startswith(path) and named[len(path):len(path) + 1] in ("", "/", " ", '"', "'", *SHELL_OPS):
-                return True
+        ways = [(os.sep if rest.startswith(os.sep) else cwd, rest)] + [(home, rest[2:]) for home in HOMES if rest.startswith("~/")]
+        for base, rest in ways:
+            for word in (re.split(rf"[\s{SHELL_OPS}]", rest, maxsplit=1)[0] or rest, (rest.split(None, 1) or [""])[0], rest) if base else ():
+                named = os.path.normpath(os.path.join(base, word.lstrip(os.sep)))
+                if named.startswith(path) and named[len(path):len(path) + 1] in ("", "/", " ", '"', "'", *SHELL_OPS):
+                    return True
     return False
 
 

@@ -20,8 +20,8 @@
 #   - A build folder (-derivedDataPath) that has the file .satellites-build of
 #     Satellites (`satellites build-folder` or test-change made it) is locked:
 #     xcodebuild holds a lock on the folder (fd 20) while it runs, and the
-#     automatic cleanup (see: satellites auto-cleanup --help) keeps a locked
-#     folder. This holds for every call, also one that takes no slot. The
+#     automatic cleanup (see: satellites auto-cleanup --help) deletes nothing
+#     in a locked folder. This holds for every call, also one that takes no slot. The
 #     build lock makes no folder and writes no such file: a folder that you
 #     name yourself stays yours, and gets no lock.
 #   - If the lock cannot work at all (its folder cannot be made or written,

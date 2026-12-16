@@ -27,7 +27,7 @@ Look at the Mac:
   health            a verdict before heavy work: OK, WAIT, STOP, UNKNOWN or LOW-DISK
   cleanup           a report of what you could delete to free disk space; it deletes nothing
   cleanup delete    move one folder that the report lists to the Trash; a dry run unless you add --apply
-  auto-cleanup      one round of the automatic cleanup: what Satellites made and nobody uses anymore; it only says what it would delete unless you add --apply
+  auto-cleanup      one round of the automatic cleanup: the build output in the build folders that Satellites made and nobody uses anymore; it only says what it would delete unless you add --apply. Checkouts in the repositories that you list are only listed, never removed
   load-logger       write down what runs while the Mac is busy
   active-work-gate  say whether a build or a test run is active right now
 

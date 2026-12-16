@@ -10,25 +10,34 @@
 # last one. test-change uses the same folder.
 #
 # It makes the folder when it is missing, and the shared build folder too,
-# with its file .satellites-root. While the build folder is empty, it gets the
-# file .satellites-build, which names it: everything in it is then build
-# output. If you opted in to the automatic cleanup (see: satellites
-# auto-cleanup --help), it deletes such a folder when nothing in it changed
-# for 72 hours, so keep nothing of your own in it. Each call gives that file
-# the date of now: a folder that is handed out counts as just used.
-# When the automatic cleanup that is installed will not delete the folder,
+# with its file .satellites-root (that file is not written into a folder in
+# which no cleanup deletes: Xcode's own DerivedData, a broad folder, a folder
+# inside a git checkout). With that file in the shared build folder, the
+# report of `satellites cleanup` may offer an idle build folder there for
+# the Trash. While the build folder is empty, it gets the
+# file .satellites-build, which names it. If you opted in to the automatic
+# cleanup (see: satellites auto-cleanup --help), it deletes the build output
+# in such a folder when nothing in the folder changed for 72 hours: the
+# folders Build/Intermediates.noindex, Build/Products, Index.noindex and the
+# four cache folders, and never the folder itself. Keep nothing of your own
+# in it. Each call gives that file the date of now: a folder that is handed
+# out counts as just used.
+# When the automatic cleanup that is installed will not clean the folder,
 # build-folder prints its path all the same, and says why in one line on
 # stderr: its LaunchAgent looks in another shared build folder (it reads
 # DERIVED_DATA_ROOT from its config file, never from your shell), the folder
 # held something before Satellites got it (or is a copy of a build folder), or
-# nothing is cleaned in its shared build folder (the line names the reason).
-# Xcode's own DerivedData is never a shared build folder. For a folder in it
-# the line answers for the job that launchd has loaded: that job will not
-# delete the folder, or (with its second opt-in) deletes it as one of Xcode's
-# caches (a folder deeper in it only with the whole folder that holds it, and
-# none while a symlink leads to Xcode's DerivedData, or another disk is
-# mounted at it); or this is unknown, where launchctl does not show the job's
-# option.
+# nothing is cleaned in its shared build folder (the line names the reason:
+# as that it lies inside a git checkout).
+# Xcode's own DerivedData is never a shared build folder. For a folder
+# directly in it the line answers for the job that launchd has loaded: that
+# job will not clean the folder, or (with its second opt-in) cleans it as a
+# folder of Xcode, once Xcode's info.plist is in it (none while a symlink
+# leads to Xcode's DerivedData, another disk is mounted at it, or it lies in
+# a git checkout); or this is unknown, where launchctl does not show the
+# job's option. A folder deeper in Xcode's DerivedData is never cleaned:
+# where it lies in a part of a folder of Xcode (<folder>/Build/Products),
+# its .satellites-build file keeps that part, and the folder of Xcode around it.
 #
 # It takes no options, and deletes nothing.
 # Exit codes: 0 the path is printed; 1 the folder cannot be made; 64 an
@@ -48,26 +57,27 @@ DD=$(sat_checkout_build_folder build-folder) || exit 64
 sat_build_folder "$DD" build-folder
 rc=$?
 [ -d "$DD" ] || { echo "build-folder: cannot make $DD" >&2; exit 1; }
-# Will the automatic cleanup delete this folder? Its LaunchAgent answers, when it is installed: with its own config
+# Will the automatic cleanup clean this folder? Its LaunchAgent answers, when it is installed: with its own config
 # file, and with the option for Xcode's caches of the job that launchd has loaded (sat_cleanup_agent).
-job=$(sat_cleanup_agent) root=${DD%/*} why="" says="the automatic cleanup will not delete $DD"
+job=$(sat_cleanup_agent) root=${DD%/*} why="" says="the automatic cleanup will not clean $DD"
 if [ -n "$job" ]; then
   mode=${job%%$'\n'*} cfg=${job#*$'\n'}
   theirs=$(sat_agent_root "$cfg")
-  # In Xcode's own DerivedData only the second opt-in deletes, by its own rule: there the answer is that option.
+  # In Xcode's own DerivedData only the second opt-in cleans, by its own rule: there the answer is that option. The
+  # rule holds for the folders directly in Xcode's DerivedData, which is told by what the folder is and not by how
+  # its path is written: a folder deeper in it is never cleaned.
   inside=$([ "$mode" = --no-xcode-caches ] || sat_root_trouble "$root" unmarked)
+  [ "$root" -ef "$HOME/Library/Developer/Xcode/DerivedData" ] || mode=""
   case $mode:$inside in
-    --xcode-caches:"it is in Xcode's own"*) says="the automatic cleanup deletes $DD as one of Xcode's caches (--xcode-caches), and not as a build folder of Satellites" ;;
-    unknown:"it is in Xcode's own"*) says="it is unknown whether the automatic cleanup deletes $DD as one of Xcode's caches (launchctl does not show the option of its loaded job)" ;;
+    --xcode-caches:"it is in Xcode's own"*) says="the automatic cleanup cleans $DD as a folder of Xcode's DerivedData (--xcode-caches), once Xcode's info.plist is in it, and not as a build folder of Satellites" ;;
+    unknown:"it is in Xcode's own"*) says="it is unknown whether the automatic cleanup cleans $DD as a folder of Xcode's DerivedData (launchctl does not show the option of its loaded job)" ;;
     *) mode="" ;;
   esac
-  # That rule deletes whole folders directly in Xcode's DerivedData, which is told by what the folder is and not by how its
-  # path is written, and none while that one is no real folder of yours: a symlink leads to it, or another disk is mounted at it.
-  xcode=$([ -z "$mode" ] || sat_root_trouble "$HOME/Library/Developer/Xcode/DerivedData" plain)
-  [ "$mode" != --xcode-caches ] || [ "$root" -ef "$HOME/Library/Developer/Xcode/DerivedData" ] ||
-    says="the automatic cleanup deletes $DD only with the whole folder that holds it in Xcode's DerivedData, as one of Xcode's caches (--xcode-caches), and not as a build folder of Satellites"
+  # And it cleans none while that one is no real folder of yours (a symlink leads to it, or another disk is mounted
+  # at it), or lies in a git checkout.
+  xcode=$([ -z "$mode" ] || sat_root_trouble "$HOME/Library/Developer/Xcode/DerivedData" xcode)
   if [ -n "$xcode" ]; then
-    says="the automatic cleanup will not delete $DD" why=$xcode root=$HOME/Library/Developer/Xcode/DerivedData mode=""
+    says="the automatic cleanup will not clean $DD" why=$xcode root=$HOME/Library/Developer/Xcode/DerivedData mode=""
   elif [ -n "$mode" ]; then
     why=$inside # that rule alone answers: not the shared build folder of the LaunchAgent, and not the file .satellites-build
   elif ! [ "$theirs" -ef "$root" ]; then

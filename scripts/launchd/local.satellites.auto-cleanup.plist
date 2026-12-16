@@ -2,16 +2,22 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   The automatic cleanup: one round of auto-cleanup every hour, with its option
-  apply: it deletes, for good, what Satellites made and nobody uses anymore
-  (satellites auto-cleanup, with its option help, says what). `satellites
-  setup` installs it only when you ask for it (setup's option auto-cleanup),
+  apply: it deletes, for good, the build output in the build folders that
+  Satellites made, once nobody uses them anymore (satellites auto-cleanup,
+  with its option help, names the folders). It deletes no build folder
+  itself, starts no git before its last delete, and removes no checkout of
+  yours: for the repositories that you list in the config file, it writes a
+  list of their checkouts, and of what each one holds, as the last part of a
+  round. `satellites setup` installs it
+  only when you ask for it (setup's option auto-cleanup),
   to ~/Library/LaunchAgents, and fills in the placeholders, among them the
   path of your config file. The mode argument is no-xcode-caches unless you
   also opted in to Xcode's own caches (setup's option xcode-caches).
   Switch it off again: `satellites setup` with setup's option no-auto-cleanup,
   which stops this job and removes this file, and nothing else.
   ProcessType Background and LowPriorityIO: a round reads every file of the
-  build folders that it looks at, and must not slow down what you do.
+  build folders and checkouts that it looks at, and must not slow down what
+  you do.
 -->
 <plist version="1.0">
 <dict>

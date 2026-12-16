@@ -27,7 +27,8 @@ BUILD_LOCK_SLOTS BUILD_LOCK_WAIT_MAX BUILD_LOCK_DIR TEST_WORKERS_MAX XCODEBUILD_
 HEAVY_MEM_DIVISOR HEAVY_MIN_FREE_GB HEAVY_WAIT_MAX HEAVY_DIR DERIVED_DATA_ROOT CLEANUP_DERIVED_ROOTS CLEANUP_RESULT_ROOTS \
 CLEANUP_REPOS CLEANUP_TRACE_ROOTS CLEANUP_TRACE_IDLE_DAYS \
 CLEANUP_DERIVED_IDLE_HOURS CLEANUP_SHARED_DERIVED_IDLE_HOURS CLEANUP_RESULTS_IDLE_DAYS CLEANUP_CLONE_IDLE_HOURS \
-CLEANUP_SIM_IDLE_DAYS CLEANUP_WORKTREE_IDLE_DAYS CLEANUP_BUDGET_SECS MEMGUARD_LIMIT_MB MEMGUARD_GROUP_MIN_MB \
+CLEANUP_SIM_IDLE_DAYS CLEANUP_WORKTREE_IDLE_DAYS CLEANUP_BUDGET_SECS AUTO_CLEANUP_WORKTREE_REPOS \
+MEMGUARD_LIMIT_MB MEMGUARD_GROUP_MIN_MB \
 MEMGUARD_COMP_MB MEMGUARD_INTERVAL MEMGUARD_COOLDOWN MEMGUARD_PROTECT_NAMES MEMGUARD_ALERT_CMD MEMGUARD_OFF_FILE \
 MEMGUARD_LOG HEALTH_WAIT_LOAD HEALTH_STOP_LOAD HEALTH_LOW_FREE_GB HEALTH_STOP_FREE_GB LOAD_LOG_THRESHOLD LOAD_LOG_FILE \
 ACTIVE_WORK_PROCESSES ACTIVE_WORK_BLOCK_ON_BOOTED TEST_CHANGE_WORKSPACE TEST_CHANGE_PROJECT TEST_CHANGE_SCHEME \
@@ -39,6 +40,19 @@ sat_tilde() { # value -> the value with a leading "~/" (or a lone "~") replaced 
     \~/*) printf '%s/%s' "$HOME" "${1#\~/}" ;;
     *) printf '%s' "$1" ;;
   esac
+}
+
+# A comma-separated list of paths, as the Python scripts read one (satlib.path_list): each entry without the spaces
+# around it, and with its own leading "~/" replaced by $HOME. The config parser expands only the "~/" at the start
+# of a value, which is the one of the first entry. Prints the entries with "," between them.
+sat_tilde_list() { # value
+  local items item out=""
+  IFS=, read -r -a items <<<"$1"
+  for item in ${items[@]+"${items[@]}"}; do
+    item=${item#"${item%%[![:space:]]*}"} && item=${item%"${item##*[![:space:]]}"}
+    [ -z "$item" ] || out="${out:+$out,}$(sat_tilde "$item")"
+  done
+  printf '%s' "$out"
 }
 
 SAT_CONFIG=$(sat_tilde "${SATELLITES_CONFIG:-$HOME/.config/satellites/config}")
@@ -281,17 +295,21 @@ except Exception:
   case $? in 0) return 0 ;; 75) return 75 ;; *) return 69 ;; esac
 }
 
-# Why the automatic cleanup deletes no build folder in a shared build folder, on stdout; nothing
+# Why the automatic cleanup cleans no build folder in a shared build folder, on stdout; nothing
 # for a folder in which it does (satlib.root_trouble). With "unmarked": without the look for the
-# file .satellites-root (asked before that file is written). With "plain": for a folder at a fixed
-# place (Xcode's DerivedData, the folders of the simulators), only that it is a real folder of yours
-# at which no other disk is mounted (satlib.side_way). Returns 1 when it cannot look.
-sat_root_trouble() { # folder [unmarked | plain]
+# file .satellites-root (asked before Satellites writes that file: when setup adopts a folder for
+# the automatic cleanup, and when setup, build-folder or test-change makes the folder; so no
+# folder inside a git checkout gets it). With "plain": for a folder at a fixed
+# place (the folders of the simulators), only that it is a real folder of yours at which no other
+# disk is mounted (satlib.side_way). With "xcode": for Xcode's own DerivedData, also that it is
+# no git checkout, and not inside one (satlib.cache_trouble). Returns 1 when it cannot look.
+sat_root_trouble() { # folder [unmarked | plain | xcode]
   python3 -c 'import sys
 sys.path.insert(0, sys.argv[1])
 import satlib
 a = sys.argv[2:]
-print((satlib.side_way(a[0], True) if a[1:] == ["plain"] else satlib.root_trouble(a[0], not a[1:])) or "", end="")' "$SAT_LIB" "$@"
+print((satlib.side_way(a[0], True) if a[1:] == ["plain"] else satlib.cache_trouble(a[0]) if a[1:] == ["xcode"]
+       else satlib.root_trouble(a[0], not a[1:])) or "", end="")' "$SAT_LIB" "$@"
 }
 
 # The shared build folder as the LaunchAgent of the automatic cleanup reads it: from its config
@@ -300,6 +318,14 @@ print((satlib.side_way(a[0], True) if a[1:] == ["plain"] else satlib.root_troubl
 sat_agent_root() { # config-file
   env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin SATELLITES_CONFIG="$1" \
     /bin/bash -c '. "$1" && sat_load_config && sat_path DERIVED_DATA_ROOT "$HOME/.derived"' _ "$SAT_LIB/config.sh" 2>/dev/null
+}
+
+# A list of paths as the LaunchAgent of the automatic cleanup reads it: from its config file alone (the one that its
+# file names), never from the variables of a shell, and entry by entry (sat_tilde_list). Prints nothing for a
+# setting without a value, and when that config does not load.
+sat_agent_list() { # config-file KEY
+  env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin SATELLITES_CONFIG="$1" \
+    /bin/bash -c '. "$1" && sat_load_config && sat_tilde_list "${!2:-}"' _ "$SAT_LIB/config.sh" "$2" 2>/dev/null
 }
 
 # The automatic cleanup that deletes, as its LaunchAgent is installed (satlib.cleanup_agent): two lines, the option
@@ -318,7 +344,8 @@ if job:
 # <folder name>-<hash of the full path>, both without symlinks; a name that starts with a dot
 # gets "_" in front (no cleanup looks at a hidden folder). Prints it. A shared build folder that
 # is not there is made first, with its file .satellites-root, unless it is a folder that the
-# cleanup takes for no shared build folder (Xcode's own DerivedData, a broad folder: sat_root_trouble).
+# cleanups take for no shared build folder (Xcode's own DerivedData, a broad folder, a folder
+# inside a git checkout: sat_root_trouble).
 sat_checkout_build_folder() { # who
   local shared here name why
   shared=$(sat_path DERIVED_DATA_ROOT "$HOME/.derived") || return 64
@@ -333,17 +360,17 @@ sat_checkout_build_folder() { # who
 # A build folder that Satellites hands to xcodebuild, and its lock. With `who` (build-folder,
 # test-change) the folder is made when it is missing, and while it holds nothing it gets the
 # origin file .satellites-build, which names it (satlib.write_build_mark): everything that it
-# holds later was written after that, so the automatic cleanup may delete it whole
-# (scripts/auto-cleanup). A folder that holds something already never gets the file, and a
+# holds later was written after that, so the automatic cleanup may delete the build output in
+# it, by its place (scripts/auto-cleanup). A folder that holds something already never gets the file, and a
 # file of that name that is there is never written again: whatever it holds, it is not ours.
 # Without `who` (the xcodebuild of the build lock, a folder that test-change was given) nothing
 # is made or written: a folder that you name yourself stays yours.
 # A folder with its origin file is then locked: a shared lock (flock) on the folder itself, on
 # fd 20 of this shell, which every command that this shell starts or becomes inherits. The
-# cleanup deletes a folder only when it gets that lock alone; while it holds the lock (it looks
-# at the folder, or moves it away), this waits, at most a minute. Before each wait the file
+# cleanup deletes in a folder only when it gets that lock alone; while it holds the lock (it looks
+# at the folder, and moves its build output away), this waits, at most a minute. Before each wait the file
 # gets the date of now: the folder counts as just used, also for the round that holds the lock
-# (it reads the date again before it moves the folder away) and after a caller that drops the
+# (it reads the date again before and after it moves the build output away) and after a caller that drops the
 # lock (build-folder).
 # Returns 0: its origin file is there, and it is locked. 1: it has none. 75: no lock in that
 # minute. With 1 and 75 nothing is held, and the caller goes on all the same.
@@ -372,7 +399,7 @@ try:
 except OSError as e:
     sys.exit(75 if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.ENOENT) else 69)
 if (there.st_dev, there.st_ino) != (held.st_dev, held.st_ino):
-    sys.exit(75)  # the cleanup moved the folder away meanwhile: once more, with a new one
+    sys.exit(75)  # the folder was moved away meanwhile: once more, with a new one
 if who and not os.listdir(20):  # empty: marked now
     try:
         satlib.write_build_mark(20, who)

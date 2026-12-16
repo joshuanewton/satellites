@@ -11,8 +11,14 @@ line and, below it, the command that deletes that one item by hand. Every
 other item gets a line that says why it is kept ("keep") or left to you
 ("report"). The checks behind a would-delete line are in
 docs/07-storage-cleanup.md. The automatic cleanup, if you opt in to it, does
-not use these checks: it deletes what Satellites itself made and, on a
-second opt-in, Xcode's own caches (see: satellites auto-cleanup --help).
+not use these checks, and asks git nothing before a delete: it deletes fixed
+folders of build output inside the build folders that Satellites itself made
+and, on a second opt-in, inside Xcode's own DerivedData (see: satellites
+auto-cleanup --help). What it leaves of an idle build folder (the packages
+that Xcode fetched, its logs, the results of test-change) is listed here
+like any build folder, while it still is one by the rule below (Xcode's
+info.plist is in it), and offered for the Trash only while it holds no git
+data: so not with fetched packages in it.
 
   --only     only these categories (see below)
   --json     one JSON object instead of the text, for agents (see below)
@@ -24,9 +30,12 @@ second opt-in, Xcode's own caches (see: satellites auto-cleanup --help).
 delete moves one folder (or one raw Instruments recording, a file) that the
 report lists with a would-delete line to your Trash (~/.Trash), and nothing
 else. It takes PATH exactly as the report prints it, and runs the report's
-checks again for that item. Without --apply it is a dry run. It prints the
-item's new name in the Trash and the command that puts it back. If your home
-folder has no Trash yet (an account that never used the Finder), delete
+checks again for that item. Right before the move it looks once more into
+the item, and at the folders above it: git data that arrived in it during
+the checks, or a .git that was made above it, keeps it where it is. Without
+--apply it is a dry run. It prints the item's new name in the Trash and the
+command that puts it back. If your home folder has no Trash yet (an account
+that never used the Finder), delete
 --apply makes ~/.Trash first, for you only (mode 700). If the Trash is not a
 folder of yours, or is on another disk than the item, it refuses and moves
 nothing. The space comes free when you empty the Trash. A simulator is
@@ -36,9 +45,12 @@ same checks.
 Categories (with the setting for the idle time, and its default):
   derived-data  would-delete: the build folders in your build-folder roots,
                 idle CLEANUP_SHARED_DERIVED_IDLE_HOURS (72). A root is
-                DERIVED_DATA_ROOT (default ~/.derived) when `satellites setup`
-                or test-change made it, or a folder that you list in
-                CLEANUP_DERIVED_ROOTS. A build folder is Xcode build output:
+                DERIVED_DATA_ROOT (default ~/.derived) while it holds the
+                .satellites-root file of Satellites (`satellites setup`,
+                test-change or `satellites build-folder` made the folder,
+                or `satellites setup --auto-cleanup` adopted it), or a
+                folder that you list in CLEANUP_DERIVED_ROOTS. A build
+                folder is Xcode build output:
                 it holds an info.plist with a WorkspacePath, or
                 Build/Intermediates.noindex, or only the Swift packages that
                 Xcode downloaded and its logs (SourcePackages with Xcode's
@@ -48,14 +60,28 @@ Categories (with the setting for the idle time, and its default):
                 unless you list it (then idle CLEANUP_DERIVED_IDLE_HOURS, 24;
                 as DERIVED_DATA_ROOT alone it is only reported);
                 a folder that is not Xcode build output, or that holds an
-                Xcode archive; and a build folder that holds a git repository,
-                a symlink that leads out of it, or a Swift package checkout
-                (SourcePackages/checkouts) that is not as git made it: with a
-                changed, a new or an ignored file, with a commit that is on no
-                remote branch and no tag, with a stash, with a file that git
-                was told not to look at (skip-worktree, assume-unchanged), with
-                a .git that is a file, with another repository inside, or with
-                git settings that could run a command (git is not run there).
+                Xcode archive; a build folder that holds a symlink that leads
+                out of it; and a build folder that holds git data, which is
+                told by its name, as in the automatic cleanup (git is not
+                asked): an entry named .git, at any depth and in any letter
+                case (a repository, a linked worktree, a submodule), or a
+                folder that holds both HEAD and objects (a repository without
+                a checkout). So a build folder with the Swift packages that
+                Xcode fetched is only reported, with its size: each checkout
+                in SourcePackages/checkouts has a .git, and
+                SourcePackages/repositories holds a repository for each
+                package. A folder in any folder of SourcePackages that is
+                no git data by those names (the sources of a package from a
+                registry, which never had a .git; a checkout whose git
+                folder is gone) keeps its build folder report-only too: no
+                name says whether someone edited them. Nor is anything
+                offered in a root that
+                lies inside a git checkout (a .git in a folder above it, up
+                to your home folder; for a root outside your home folder: up
+                to /). The look into a folder, and at the folders above it,
+                is made twice: before the report lists the processes and
+                measures the folder, which takes seconds to minutes, and
+                once more after that, right before the would-delete line.
                 Two roots, one inside a build folder of the other: only the
                 folder at the top gets a line, and its command takes the rest.
   test-results  would-delete: test-change run folders that test-change marked
@@ -81,10 +107,22 @@ Categories (with the setting for the idle time, and its default):
                 recordings in the user temp folder, idle 1 hour, unless you
                 list that folder.
   worktrees     reported only: linked git worktrees of the repos in
-                CLEANUP_REPOS, idle CLEANUP_WORKTREE_IDLE_DAYS (14). git runs
-                no command that a repository's own settings name: where
-                they name one that cannot be switched off (a filter), git
-                is not run, and the report says so.
+                CLEANUP_REPOS, idle CLEANUP_WORKTREE_IDLE_DAYS (14) by the
+                date of every file in them. Name the folder of a repository
+                (its main checkout, one of its worktrees, or a repository
+                without a checkout). Each line holds what the automatic
+                cleanup says of a checkout in its inventory, from the same
+                look (satellites auto-cleanup --help): its branch and
+                commit, and whether it holds uncommitted files and unpushed
+                commits. Each of those two answers is yes, no or unknown,
+                with its reason, and any doubt is unknown: a file that git
+                was told not to look at, a rebase in progress. A commit
+                that only the reflog of a worktree names counts as
+                unpushed. git is asked as there: the git
+                in /usr/bin (2.36 or newer), without your own git config.
+                It runs no command that a repository's own settings name:
+                where they name one that cannot be switched off (a filter),
+                git is not run, and the report says so.
 An item in use is kept: a process has a file open inside it, or names it (or
 something inside it) on its command line. That holds for the processes that
 started the command too: `cleanup delete` leaves out only its own words,
@@ -122,7 +160,6 @@ import glob
 import json
 import os
 import plistlib
-import re
 import shlex
 import stat
 import subprocess
@@ -147,7 +184,7 @@ CATEGORIES = ["derived-data", "test-results", "instruments", "test-clones", "sim
 KIND = {"derived-data": "derived-data", "test-results": "results", "instruments": "instruments",
         "test-clones": "test-clone", "simulators": "simulator", "worktrees": "worktree"}
 HOUR = 3600
-RUN_MARK = ".satellites-run"
+RUN_MARK = satlib.RUN_MARK
 XCODE_CACHES = {"ModuleCache.noindex", "SDKStatCaches.noindex", "SymbolCache.noindex", "CompilationCache.noindex"}
 TRACE_PATTERNS = ("*.trace", "instruments*.ktrace")  # what xctrace writes: a .trace document, a raw recording
 SAT = satlib.satellites_command()
@@ -159,54 +196,14 @@ NOT_LISTED_PATH = ("the report does not list it. cleanup delete takes only a fol
 
 
 # ---- git
-# cleanup asks git about folders that it did not make: the Swift package checkouts in build
-# output, and the worktrees of the repos in CLEANUP_REPOS. A repository's own settings can name
-# commands for git to run: a filter for its files, a file-system monitor, a folder of hooks, a
-# text converter, a program for a fetch. cleanup must never run one:
-#   - every git call runs without the caller's GIT_* variables and without the git config of
-#     the system and of the user (GIT_ENV). So the only settings are the repository's own, and
-#     no transport and no fetch of missing objects is allowed;
-#   - cleanup first reads those settings as data (`git config --list` runs nothing), and runs
-#     nothing else where they are not proven harmless (odd_setting for a package checkout,
-#     which decides a delete; command_setting for a worktree, which is only reported);
-#   - every other call switches off the file-system monitor and the hooks (GIT_SEAL), takes no
-#     optional lock (so it writes nothing), and does not look into submodules (git would run
-#     there with their settings).
-GIT_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-GIT_ENV.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_SYSTEM=os.devnull, GIT_CONFIG_GLOBAL=os.devnull,
-               GIT_ATTR_NOSYSTEM="1", GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1",
-               GIT_ALLOW_PROTOCOL="")
-GIT_SEAL = ("-c", "core.fsmonitor=", "-c", f"core.hooksPath={os.devnull}")
-# The settings that git clone and Xcode write into a package checkout (with the two that say
-# how a newer git stores objects and refs). None of them names a command.
-PLAIN_SETTING = re.compile(
-    r"core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|longpaths)"
-    r"|extensions\.(objectformat|refstorage)|remote\..*\.(url|fetch)|branch\..*\.(remote|merge)"
-    r"|lfs\.repositoryformatversion")
-GIT_FALSE = ("", "false", "no", "off", "0")
-# The settings that make `git status` or `git rev-list` run a command, and that GIT_SEAL and GIT_ENV
-# cannot switch off: the drivers that a repository names itself.
-COMMAND_SETTING = re.compile(r"filter\..*\.(clean|smudge|process)|diff\..*\.(textconv|command)|diff\.external")
-
-
-def odd_setting(settings):
-    """For a package checkout: the first of its git settings that could run a command, or that
-    Satellites does not know (not one of PLAIN_SETTING; core.fsmonitor only when it is off), or
-    None. Only a checkout without such a setting is proven: git may be asked about it."""
-    for key, values in sorted(settings.items()):
-        if key == "core.fsmonitor":
-            if all(v is not None and v.strip().lower() in GIT_FALSE for v in values):
-                continue
-        elif PLAIN_SETTING.fullmatch(key):
-            continue
-        return key
-    return None
-
-
-def command_setting(settings):
-    """For a repo in CLEANUP_REPOS: the first of its git settings that names a command which
-    cleanup cannot switch off, or None."""
-    return next((key for key in sorted(settings) if COMMAND_SETTING.fullmatch(key)), None)
+# cleanup asks git about the worktrees of the repos in CLEANUP_REPOS, which it only reports. No
+# answer of git decides an offer for the Trash: git data in an item is told by its name
+# (ownership, satlib.git_name), and keeps the item report-only, a Swift package checkout in build
+# output like any other. A repository's own settings can name commands for git to run, and
+# cleanup must never run one: satlib ("git") has the rules. The look at a worktree is the one
+# that the automatic cleanup makes for its inventory (satlib, "checkouts"): the same git, asked
+# in the same sealed way, with the same answers. cleanup first reads the settings of a
+# repository as data, and runs nothing else where they name a command that cannot be switched off.
 
 
 class Stop(Exception):
@@ -233,10 +230,12 @@ def is_archive(name):
 
 
 HELD = "; a person decides"  # the end of a reason that makes an item report-only
+NO_COMMAND = "so the report gives no delete command for it"  # the end of a reason that leaves an item to a person, for where it lies
 
 
 def root_marked(root):
-    """True when the folder holds the ownership file that setup or test-change wrote there: a
+    """True when the folder holds the ownership file that setup, test-change or build-folder wrote
+    there (when it made the folder; setup also when it adopts one for the automatic cleanup): a
     real file of yours (never a symlink) whose first line starts with "made by satellites ". A
     file of that name with other text proves nothing."""
     return satlib.first_line(root, satlib.ROOT_MARK).startswith("made by satellites ")
@@ -291,7 +290,7 @@ def derived_markers(path):
             with open(os.path.join(path, "info.plist"), "rb") as f:
                 if isinstance(plistlib.load(f).get("WorkspacePath"), str):
                     return None
-        except (OSError, ValueError, AttributeError, plistlib.InvalidFileException):
+        except Exception:  # no property list (one that is cut off in the middle): it proves nothing
             pass
     if "Build" in names and "Intermediates.noindex" in os.listdir(os.path.join(path, "Build")):
         return None
@@ -301,21 +300,31 @@ def derived_markers(path):
             "the SourcePackages and Logs that Xcode keeps)")
 
 
-def ownership(item, checkouts):
+def ownership(item):
     """For the walk of a would-delete candidate: why an entry inside `item` makes it report-only.
-    The folders in a SourcePackages/checkouts folder are Swift package checkouts. The walk only
-    gathers them in `checkouts`: git says afterwards whether each one is as git made it
-    (Reporter.unclean_checkout). The .git at the top of a checkout is the checkout's own, and no
-    reason. Every other .git is one, at any depth: also inside a checkout (a repository in a
-    folder that the checkout ignores, a submodule)."""
+    Git data, by its name alone, as the automatic cleanup tells it (satlib.git_name; no git is
+    asked): an entry named .git, of any kind, at any depth and in any letter case (a repository,
+    a linked worktree, a submodule: so also the .git at the top of a Swift package checkout, as
+    nothing but what such a checkout holds says whether it may go), and a folder that holds both
+    HEAD and objects (a repository without a checkout, the item itself included). The sources of
+    a package without git data: a folder directly in a folder of a SourcePackages folder, under
+    any names, that is no git data by those names (a package from a registry, which SwiftPM
+    keeps in registry/downloads; a checkout whose git folder is gone, or that was copied without
+    it), as no name says whether someone edited them. And a symlink that resolves outside the
+    item, and an Xcode archive."""
+    pairs = {}
+
     def inspect(folder, name, st):
         rel = os.path.relpath(os.path.join(folder, name), item)
-        above = rel.lower().split(os.sep)[:-1]  # the folders between the item and this entry
-        at = next((i for i in range(len(above) - 1) if above[i:i + 2] == ["sourcepackages", "checkouts"]), None)
-        if at is not None and len(above) == at + 2 and stat.S_ISDIR(st.st_mode):
-            checkouts.append(os.path.join(folder, name))
-        elif name.lower() == ".git" and (at is None or len(above) != at + 3):
-            return f"holds a git repository ({rel}){HELD}"
+        kind = satlib.git_name(name, folder, pairs)
+        if kind == "git":
+            return f"holds a git repository or checkout ({rel}){HELD}"
+        if kind == "bare":
+            return f"holds what looks like a git repository ({os.path.relpath(folder, item)} has HEAD and objects){HELD}"
+        if stat.S_ISDIR(st.st_mode) and rel.lower().split(os.sep)[-3:-2] == ["sourcepackages"]:
+            inner = {n.lower() for n in os.listdir(os.path.join(folder, name))}
+            if ".git" not in inner and not {"head", "objects"} <= inner:  # git data in it has its own reason, above
+                return f"holds a folder among its Swift packages that is not a git checkout ({rel}){HELD}"
         if stat.S_ISLNK(st.st_mode):
             target = os.path.realpath(os.path.join(folder, name))
             if target != item and not target.startswith(item + os.sep):
@@ -390,6 +399,7 @@ class Reporter:
     def __init__(self, collect=False, sizes=True, asked=None):
         self.suggested = 0
         self.offered = {}  # {path or UDID: True when its line is a would-delete line} for every line so far
+        self.checks = {}  # {path: the look that gave it its would-delete line, to make once more} (again): cleanup delete asks right before the move
         self.quiet = 0  # above 0: look only (offers_build); no line is printed, kept or counted
         self.items = [] if collect else None  # collect: the items for --json and delete, nothing printed
         self.sizes = sizes
@@ -421,65 +431,16 @@ class Reporter:
     # ---- facts about one item ----
     def busy(self, path, seconds, max_depth=None, owned=False, folder=True):
         """None when nothing inside changed for `seconds` and it holds no Xcode archive, else why not.
-        owned (a would-delete candidate): also why not when it holds a git repository, a Swift
-        package checkout that is not clean, or a symlink that resolves outside it (such a reason
-        ends with HELD). folder=False (a simulator's folder): only the idle check, the same one
-        that `job-sim delete` runs. Never follows symlinks or leaves the disk. last_change: the
-        newest change that it saw. max_depth: only for an item that is reported and never
-        suggested (see satlib.quiet_since)."""
+        owned (a would-delete candidate): also why not when it holds git data, by its name, or a
+        symlink that resolves outside it (ownership: such a reason ends with HELD). No git is
+        asked. folder=False (a simulator's folder): only the idle check, the same one that
+        `job-sim delete` runs. Never follows symlinks or leaves the disk. last_change: the newest
+        change that it saw. max_depth: only for an item that is reported and never suggested (see
+        satlib.quiet_since)."""
         self.last_change = None
-        real, checkouts = os.path.realpath(path), []
-        inspect = None if not folder else ownership(real, checkouts) if owned else archives
+        inspect = None if not folder else ownership(os.path.realpath(path)) if owned else archives
         why, self.last_change = satlib.quiet_since(path, seconds, max_depth, tick=self.check_budget, inspect=inspect)
-        return why or self.unclean_checkout(real, checkouts)
-
-    def unclean_checkout(self, item, checkouts):
-        """Why a Swift package checkout inside `item` keeps the item report-only, or None when git
-        says that every one of them is as git made it: no changed file, no new one, no file
-        that git ignores (a .gitignore can hide the only copy of a file), no file that git was
-        told not to look at (skip-worktree, assume-unchanged: an edit there shows in no status),
-        no commit that is on no remote branch and no tag, and no stash. git gets the place of
-        the repository, so it never looks for one above the checkout, and that place must be a
-        real folder (a .git file names a repository somewhere else). git is asked only about a
-        checkout whose own settings are proven to name no command (odd_setting), and then as
-        every git call here runs (see GIT_ENV)."""
-        for path in checkouts:
-            self.check_budget()
-            rel = os.path.relpath(path, item)
-            gitdir = os.path.join(path, ".git")
-            if not os.path.lexists(gitdir):
-                return f"holds a folder among its Swift package checkouts that is not a git checkout ({rel}){HELD}"
-            if os.path.islink(gitdir) or not os.path.isdir(gitdir):
-                return f"holds a Swift package checkout whose .git is not a folder ({rel}){HELD}"
-            place = ("--git-dir", gitdir, "--work-tree", path)
-            settings = self.git_settings(path, *place)
-            odd = odd_setting(settings) if settings is not None else None
-            if odd:
-                return ("holds a Swift package checkout whose git config has a setting that could run a command, "
-                        f"or that Satellites does not know ({odd}, in {rel}), so git was not run there{HELD}")
-            changes = None if settings is None else self.git(
-                path, *place, "status", "--porcelain", "--untracked-files=all", "--ignored", "--ignore-submodules=all")
-            if changes is None:
-                return f"git could not say whether a Swift package checkout is clean ({rel}){HELD}"
-            lines = [line for line in changes.splitlines() if line.strip()]
-            if any(not line.startswith("!!") for line in lines):
-                return f"holds a Swift package checkout with local changes ({rel}){HELD}"
-            if lines:
-                return f"holds a Swift package checkout with ignored files ({rel}){HELD}"
-            # What that status cannot show. Every file of the index must be a plain one ("H"): "S" is
-            # skip-worktree, a small letter assume-unchanged. And every commit that HEAD, a branch,
-            # the stash or another ref of the checkout holds must also be on a remote branch or a tag.
-            files = self.git(path, *place, "ls-files", "-v", "-z")
-            local = self.git(path, *place, "rev-list", "--count", "--all", "--not", "--remotes", "--tags")
-            if files is None or local is None:
-                return f"git could not say whether a Swift package checkout is clean ({rel}){HELD}"
-            if any(not entry.startswith("H ") for entry in files.split("\0") if entry):
-                return ("holds a Swift package checkout with a file that git does not look at (skip-worktree or "
-                        f"assume-unchanged, in {rel}){HELD}")
-            if local.strip() != "0":
-                return ("holds a Swift package checkout with a commit that is on no remote branch and no tag, or "
-                        f"with a stash ({rel}){HELD}")
-        return None
+        return why
 
     def size(self, path):
         """Bytes (du), -1 when du fails, None when sizes are off."""
@@ -538,7 +499,9 @@ class Reporter:
         items are (for --json). `pattern` is one glob pattern or a tuple of them. is_file: True for
         regular files only, False for folders only, None for both. With `only`, look at that one
         path and skip every other one. With `inside` (a real path), root must lie inside that
-        registered root by its real path."""
+        registered root by its real path. A root that lies inside a git checkout (a .git in a
+        folder above it: satlib.checkout_above) gets report lines only: what is in it can be a
+        file of that checkout."""
         raw = root
         root = self.safe_root(cat, root)
         if root is None:
@@ -547,6 +510,12 @@ class Reporter:
             self.emit("keep", cat, raw, f"its real path {root} is outside the root {inside}; a symlink is never followed",
                       key=raw, name=os.path.basename(raw), what=f"a folder that the {cat} check looks in", kind="root")
             return
+        if report_only is None:  # a would-delete line only where no folder above the root holds a .git: in a checkout, a file can be one of the checkout
+            try:
+                above = satlib.checkout_above(root)
+                report_only = above and f"inside a git checkout ({above} holds a .git), so the report gives no delete command for it"
+            except OSError as e:
+                report_only = f"nothing shows whether it is inside a git checkout ({e.filename}: {e.strerror}), so the report gives no delete command for it"
         root_dev = os.lstat(root).st_dev
         idle = []
         hours = f"idle {idle_s / HOUR:.0f}h"
@@ -571,22 +540,22 @@ class Reporter:
                         self.emit("keep", cat, path, "on another disk", **facts)
                         continue
                     if cat == "derived-data" and os.listdir(path) == [satlib.BUILD_MARK]:
-                        continue  # the empty folder that the automatic cleanup leaves where it deleted one: nothing to offer
+                        continue  # a build folder that holds nothing but its origin file: nothing to offer
                     not_ours = markers(path) if markers else None
                     # A report needs no full walk: two levels are enough to see recent use.
                     why = not_ours or self.busy(path, idle_s, max_depth=2 if report_only else None,
                                                 owned=not report_only)
-                    if why:
-                        self.emit("report" if why.endswith(HELD) else "keep", cat, path, why,
+                    if why:  # an item that is left to a person (its git data, say) is listed with its size: that is what the person decides by
+                        self.emit("report" if why.endswith(HELD) else "keep", cat, path, why, self.size(path) if why.endswith(HELD) else None,
                                   last_used=self.last_change, **facts)
                     else:
-                        idle.append((path, self.last_change))
+                        idle.append((path, self.last_change, (st.st_dev, st.st_ino)))
                 except OSError as e:
                     self.emit("keep", cat, path, f"cannot read: {e.strerror}", **facts)
         if not idle:
             return
         self.scan()  # after the walk, so that the listing is as fresh as it can be
-        for path, last in idle:
+        for path, last, ident in idle:
             facts = dict(key=path, name=os.path.basename(path), what=what, last_used=last)
             aliases = {path, os.path.join(raw, os.path.relpath(path, root))}
             if self.in_use(aliases):
@@ -602,9 +571,41 @@ class Reporter:
                     self.emit("keep", cat, path, f"{e}; cleanup delete moves a folder only to the Trash",
                               seen=why, **facts)
                     continue
+                size = self.size(path)
+
+                def again(path=path, ident=ident):
+                    return self.again(root, path, idle_s, markers, ident)
+
+                late = again()  # after the listing of the processes and the measuring, right before the line that offers the item
+                if late:
+                    self.emit("report" if late.endswith((HELD, NO_COMMAND)) else "keep", cat, path, late, size, **facts)
+                    continue
+                self.checks[path] = again  # `cleanup delete` asks once more, right before the move to the Trash
                 command = [SAT, "cleanup", "delete", path, "--apply"]
-                self.emit("would-delete", cat, path, why, self.size(path), seen=why,
+                self.emit("would-delete", cat, path, why, size, seen=why,
                           hand=" ".join(shlex.quote(a) for a in command), command=command, **facts)
+
+    def again(self, root, path, idle_s, markers, ident):
+        """Why an item that passed every check gets no would-delete line after all, or None: the look of before,
+        made once more. The report asks right before it gives that line: after it listed the processes (lsof, ps)
+        and measured the item (du), which takes seconds to minutes, in which git data can arrive in the item, or a
+        .git above it. `cleanup delete` asks once more right before the move to the Trash. The item must still be
+        the one that was looked at (ident: its device and inode), at its path, with no symlink on the way to it.
+        Its root may hold no .git by now, and no folder above the root may (satlib.checkout_above). And the look
+        into the item is made once more: what it is (markers), no change in it, no git data by its names, no
+        symlink that leads out of it, no Xcode archive (busy). No git is asked."""
+        try:
+            st = os.lstat(path)
+            if (st.st_dev, st.st_ino) != ident or os.path.realpath(path) != path:
+                return "it is not the item that the report looked at anymore (it was moved away, or replaced)"
+            if os.path.lexists(os.path.join(root, ".git")):
+                return f"its root is a git checkout by now ({root} holds a .git), {NO_COMMAND}"
+            above = satlib.checkout_above(root)
+            if above:
+                return f"inside a git checkout by now ({above} holds a .git), {NO_COMMAND}"
+            return (markers(path) if markers else None) or self.busy(path, idle_s, owned=True)
+        except OSError as e:
+            return f"cannot read: {e.strerror}"
 
     def offers_build(self, root, idle_s, path):
         """True when the build folder `path` of an opted-in root has a would-delete line: in this
@@ -755,85 +756,77 @@ class Reporter:
                 self.emit("would-delete", cat, label, why, self.size(path), seen=why,
                           hand=" ".join(shlex.quote(a) for a in command), command=command, **facts)
 
-    # ---- git, and worktrees (report only) ----
-    def git(self, where, *args, seal=GIT_SEAL):
-        """stdout of one git call, with a time limit. None on failure. It runs with GIT_ENV, without
-        a pager and without optional locks, and with the file-system monitor and the hooks
-        switched off (see "git" at the top of this file)."""
-        try:
-            r = subprocess.run(["git", "--no-pager", "--no-optional-locks", *seal, "-C", where, *args],
-                               capture_output=True, text=True, errors="replace", timeout=self.left(60), env=GIT_ENV)
-        except (subprocess.SubprocessError, OSError):
-            return None
-        return r.stdout if r.returncode == 0 else None
-
-    def git_settings(self, where, *place):
-        """{key: [values]} of the git settings that count in this repository, read as data: git
-        lists them, and runs nothing for that. A value is None for a key that stands without
-        one (git reads that as true). None when git cannot list them."""
-        out = self.git(where, *place, "config", "--list", "-z", seal=())  # without GIT_SEAL: only what the files say
-        if out is None:
-            return None
-        settings = {}
-        for entry in filter(None, out.split("\0")):
-            key, has_value, value = entry.partition("\n")
-            settings.setdefault(key, []).append(value if has_value else None)
-        return settings
+    # ---- worktrees (report only) ----
+    def repo_worktrees(self, run, repo):
+        """(the git folder of a repository in CLEANUP_REPOS; its worktrees as git lists them, the main one first; why
+        they were not listed, or None). The path may be the main checkout of the repository, one of its linked
+        worktrees, or a repository without a checkout. Its settings are read first, as data (git runs nothing for
+        that): where they name a command that cannot be switched off (a filter), git is asked nothing else. Nor is
+        it where the repository has a grafts file: nothing then shows which commits are pushed."""
+        place = os.path.join(repo, ".git")
+        place = place if os.path.lexists(place) else repo  # a repository without a checkout is its own git folder
+        code, out, _ = run(["--git-dir", place, "config", "--list", "-z"])
+        if code != 0:
+            return None, None, "not a git repository, or git timed out"
+        names = satlib.command_setting(satlib.git_settings(out))
+        if names:
+            return None, None, f"its git config names a command ({names}), so git was not run there; look at its worktrees by hand"
+        code, out, _ = run([*satlib.GIT_SEAL, "--git-dir", place, "rev-parse", "--path-format=absolute", "--git-common-dir"])
+        gitdir = out.split("\n")[0] if code == 0 else ""
+        if not gitdir:
+            return None, None, "not a git repository, or git timed out"
+        if os.path.lexists(os.path.join(gitdir, "info", "grafts")):  # git has no option that reads the commits without it
+            return None, None, ("it has a grafts file (info/grafts in its git folder), with which git reads other parents for a commit than the "
+                                "commit holds: nothing then shows which commits are pushed; look at its worktrees by hand")
+        code, out, err = run([*satlib.WT_GIT, "--git-dir", gitdir, "worktree", "list", "--porcelain", "-z"])
+        if code != 0:
+            return None, None, f"git could not list its worktrees ({err or f'exit {code}'}); look at them by hand"
+        return gitdir, satlib.worktrees_listed(out), None
 
     def worktrees(self, idle_days):
+        """The linked worktrees of the repositories in CLEANUP_REPOS in which nothing changed for so many days: lines
+        to read, never a command. Each one gets the look that the automatic cleanup gives a checkout in its
+        inventory (satlib.checkout_look), with the same git, asked in the same sealed way: so the two lists say
+        the same of one checkout. Whether it holds uncommitted files, and unpushed commits, is yes, no or unknown,
+        and any doubt is unknown: a line never counts "0 changed" where git status only shows nothing. Its idle
+        time goes by the date of every file in it."""
         what = "a linked worktree of a repo in CLEANUP_REPOS"
-        for repo in satlib.path_list("CLEANUP_REPOS"):
+        repos = satlib.path_list("CLEANUP_REPOS")
+        if not repos:
+            return
+
+        def run(args, given=""):
+            return satlib.git(args, self.left(60), given)
+
+        asked, new_enough = satlib.git_asked(run)
+        for repo in repos:
             self.check_budget()
             about = dict(key=repo, name=os.path.basename(repo), what="a repo in CLEANUP_REPOS", kind="repo")
-            settings = self.git_settings(repo)
-            names = command_setting(settings) if settings is not None else None
-            if names:
-                self.emit("attention", "worktrees", repo, f"its git config names a command ({names}), so git was "
-                          "not run there; look at its worktrees by hand", **about)
+            gitdir, entries, why = self.repo_worktrees(run, repo) if new_enough else (None, None, (
+                f"its worktrees were not looked at: that takes git {satlib.GIT_LEAST[0]}.{satlib.GIT_LEAST[1]} or newer, and the report asks {asked}; "
+                "look at them by hand"))
+            if why:
+                self.emit("attention", "worktrees", satlib.plain(repo), why, **about)
                 continue
-            out = None if settings is None else self.git(repo, "worktree", "list", "--porcelain")
-            if out is None:
-                self.emit("attention", "worktrees", repo, "not a git repository, or git timed out", **about)
-                continue
-            entries = [dict(line.split(" ", 1) if " " in line else (line, "") for line in block.splitlines())
-                       for block in out.strip().split("\n\n") if block.strip()]
             for e in entries[1:]:  # the first entry is the main worktree
                 self.check_budget()
                 wt = e.get("worktree", "")
-                facts = dict(key=wt, name=os.path.basename(wt), what=what)
-                # A worktree can have settings of its own (config.worktree): read them too.
-                settings = self.git_settings(wt)
-                names = command_setting(settings) if settings is not None else None
-                if names:
-                    self.emit("attention", "worktrees", wt, f"its git config names a command ({names}), so git "
-                              "was not run there; look at it by hand", **facts)
+                if not wt:
                     continue
-                gitdir = "" if settings is None else (self.git(wt, "rev-parse", "--git-dir") or "").strip()
-                if not gitdir:
-                    self.emit("attention", "worktrees", wt, "not a usable worktree (run git worktree prune?)", **facts)
+                label, facts = satlib.plain(wt), dict(key=wt, name=os.path.basename(wt), what=what)
+                uncommitted, unpushed, size, newest, both = satlib.checkout_look(run, gitdir, wt, e, tick=self.check_budget)
+                if newest is None:  # its folder is gone, or cannot be read whole: no date says how long it was idle
+                    self.emit("attention", "worktrees", label, satlib.plain(
+                        f"not a usable worktree: {both}; look at that record by hand before anything drops it" if both else
+                        f"it was not read whole (uncommitted: {uncommitted}; unpushed: {unpushed}); look at it by hand"), **facts)
                     continue
-                gitdir = os.path.join(wt, gitdir)
-                st = self.git(wt, "status", "--porcelain", "--ignored", "--ignore-submodules=all")
-                if st is None:
-                    self.emit("attention", "worktrees", wt, "git status failed or timed out", **facts)
-                    continue
-                changed = [line[3:].split(" -> ")[-1].strip('"') for line in st.splitlines() if not line.startswith("!!")]
-                ignored = sum(1 for line in st.splitlines() if line.startswith("!!"))
-                # Last use: git activity (index, HEAD) and the dates of the changed files.
-                candidates = [wt, os.path.join(gitdir, "index"), os.path.join(gitdir, "HEAD")]
-                candidates += [os.path.join(wt, p) for p in changed]
-                stamps = [os.lstat(p).st_mtime for p in candidates if os.path.lexists(p)]
-                days = (time.time() - max(stamps)) / 86400 if stamps else 0
+                days = (time.time() - newest) / 86400
                 if days < idle_days:
                     continue
-                unpushed = (self.git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes") or "?").strip()
-                why = (f"idle {days:.0f} days, branch {e.get('branch', 'detached').replace('refs/heads/', '')}, "
-                       f"{len(changed)} changed, {unpushed} unpushed commits, {ignored} ignored files or folders"
-                       f"{', submodules not looked at' if os.path.lexists(os.path.join(wt, '.gitmodules')) else ''}"
-                       f"{', locked' if 'locked' in e else ''}")
-                self.emit("old", "worktrees", wt, why, self.size(wt), seen=why,
-                          why_not="a worktree can hold work that exists nowhere else; a person decides",
-                          last_used=max(stamps) if stamps else None, **facts)
+                why = satlib.plain(f"idle {days:.0f} days, {satlib.checkout_at(e)[0]}; uncommitted: {uncommitted}; unpushed: {unpushed}"
+                                   f"{'; locked' if 'locked' in e else ''}")
+                self.emit("old", "worktrees", label, why, size, seen=why,
+                          why_not="a worktree can hold work that exists nowhere else; a person decides", last_used=newest, **facts)
 
 
 def open_log(path):
@@ -846,8 +839,8 @@ def derived_roots(idle):
     """[(root, idle seconds, held)] for the build-folder roots. held is None for a root that the
     person opted into: only there may a folder get a would-delete line. Else held says why its
     folders are only reported. Opted in: a folder in CLEANUP_DERIVED_ROOTS, and the shared
-    build folder (DERIVED_DATA_ROOT) while it holds the file that setup or test-change wrote
-    there. Xcode's own DerivedData is opted in by the list only: a file in it proves nothing,
+    build folder (DERIVED_DATA_ROOT) while it holds the file that Satellites wrote there
+    (root_marked). Xcode's own DerivedData is opted in by the list only: a file in it proves nothing,
     even when setup made the folder as DERIVED_DATA_ROOT."""
     listed = satlib.path_list("CLEANUP_DERIVED_ROOTS")
     shared = satlib.path_setting("DERIVED_DATA_ROOT", "~/.derived")
@@ -1051,6 +1044,14 @@ def delete(path, apply):
             print(f"there is no Trash folder yet: --apply makes {trash} first, for you only (mode 700).")
         return 0
     no_trash = not os.path.lexists(os.path.join(satlib.HOME, ".Trash"))
+    # Right before the move: the look into the item, and at the folders above it, once more. The checks above took
+    # their time (every file of the item, lsof, ps), and git data can have arrived in it meanwhile, or a .git above it.
+    try:
+        late = c.checks[path]() if path in c.checks else NOT_LISTED_PATH
+    except Budget:
+        return refuse("the time budget ran out before the checks ended")
+    if late:
+        return refuse(late)
     try:
         dest = satlib.move_to_trash(path)
     except satlib.TrashError as e:

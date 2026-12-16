@@ -21,14 +21,25 @@ space" in [docs/07-storage-cleanup.md](docs/07-storage-cleanup.md).
    back); tell the person that the space comes free when they empty the Trash.
    Do not empty it yourself. On a Mac without a screen, the same page says
    how the person does it.
-4. Never delete by other means (`rm`, `simctl delete`, Finder). Show the
-   person the other items, with their `why_not`.
+4. Never delete by other means (`rm`, `simctl delete`, `git worktree
+   remove`, Finder). Show the person the other items, with their `why_not`.
+   A folder that holds git data is never `safe_to_delete`: so not a build
+   folder with fetched Swift packages. The person looks at it, and decides.
 5. The automatic cleanup is the person's choice. You may tell them about it
    (`satellites setup --auto-cleanup`: it deletes by itself, with no Trash and
    no undo, and setup prints in one line what). Never opt in for them, never
    add `--xcode-caches`, and never run `satellites auto-cleanup --apply`
    yourself. Without `--apply`, `satellites auto-cleanup` only shows what a
    round would delete.
+6. Checkouts (linked git worktrees) are the person's to remove. The
+   automatic cleanup removes none. For the repositories that the person
+   listed in `AUTO_CLEANUP_WORKTREE_REPOS`, `satellites auto-cleanup` has a
+   `checkout` line for each one: where it is, its size, its last activity,
+   and whether it holds uncommitted files or unpushed commits (yes, no or
+   unknown). That is an inventory: no line says that a checkout can go,
+   and none holds a command. Show those lines to the person. Never run `git
+   worktree remove` for one yourself, and never add a repository to that
+   list.
 
 ## The person asked you to build or test an app on this Mac
 
@@ -40,10 +51,15 @@ xcodebuild build -scheme MyApp -derivedDataPath "$(satellites build-folder)"
 
 `satellites test-change` uses the same folder by itself. Satellites marks
 such a folder as its own while it is empty, and the automatic cleanup, if
-the person opted in, deletes it when nothing in it changed for 72 hours. A
-build folder that you name yourself is not cleaned automatically, and fills
-the disk.
-Keep nothing of your own in a build folder: everything in it goes with it.
+the person opted in, deletes the build output in it when nothing in it
+changed for 72 hours: seven folders by name (`Build/Products`,
+`Build/Intermediates.noindex`, `Index.noindex` and the cache folders), and
+never the folder itself. A build folder that you name yourself is not
+cleaned automatically, and fills the disk.
+Keep nothing of your own in a build folder: what is in one of those seven
+folders goes with it. Make no git repository and no worktree in a build
+folder either, and name no second build folder inside one: one in its
+build output keeps the whole folder, and it is then never cleaned.
 
 ## The person asked you to change Satellites itself
 
@@ -52,7 +68,7 @@ Keep nothing of your own in a build folder: everything in it goes with it.
 
   ```sh
   tests/lint.sh
-  tests/run.sh        # or: timeout 900 tests/run.sh
+  tests/run.sh        # or: timeout 1300 tests/run.sh
   ```
 
 - The tests use a fake home folder and stubs. Never test a script against real

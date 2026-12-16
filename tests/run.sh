@@ -12,9 +12,10 @@
 # folders and stub simulators under tests/.tmp. git commits only in fixture
 # repositories that the tests make there. Nothing here touches real
 # simulators, LaunchAgents or files outside tests/.tmp. Run it under a time
-# limit: timeout 900 tests/run.sh. With CI=true, a skipped test is a failure.
-# Run one at a time: the in-use checks look at every process on the Mac, so a
-# second run (with the same fixture UDIDs) makes the first one refuse deletes.
+# limit: timeout 1300 tests/run.sh. With CI=true, a skipped test is a failure.
+# Run one at a time: the in-use checks look at every process on the Mac. (The
+# UDIDs of the fixture simulators differ from run to run, so a second run does
+# not make the first one refuse deletes; it still makes both slower.)
 #
 #   tests/run.sh            all tests
 #   tests/run.sh NAME...    only the named tests (for example: capped_run memguard).
@@ -32,12 +33,15 @@ SAT_BIN=$REPO/bin/satellites # the commands that Satellites prints start with th
 STUBS=$REPO/tests/stubs
 TMP_ROOT=$REPO/tests/.tmp/run-$$
 BASE_PATH=/usr/bin:/bin:/usr/sbin:/sbin
-PROT=AAAAAAAA-0000-4000-8000-000000000001
-OTHER=BBBBBBBB-0000-4000-8000-000000000002
-JOB=CCCCCCCC-0000-4000-8000-000000000003
-LEAK=DDDDDDDD-0000-4000-8000-000000000004
-NOREC=EEEEEEEE-0000-4000-8000-000000000005
-BUSY=FFFFFFFF-0000-4000-8000-000000000006
+# The UDIDs of the fixture simulators are made up, and hold the process id of this run: two runs on one Mac
+# never share one. (An in-use check reads the arguments of every process, also those of another run.)
+fixture_udid() { printf '%s-0000-4000-8000-%012X\n' "$1$1$1$1$1$1$1$1" "$(($$ * 100 + $2))"; } # letter number
+PROT=$(fixture_udid A 1)
+OTHER=$(fixture_udid B 2)
+JOB=$(fixture_udid C 3)
+LEAK=$(fixture_udid D 4)
+NOREC=$(fixture_udid E 5)
+BUSY=$(fixture_udid F 6)
 pass=0 failed=0 current=""
 # The optional deny list of private words, and the maintainer's switch for the check of the commit
 # identities (see privacy_scanner), read before new_env clears SATELLITES_*.
@@ -52,11 +56,12 @@ new_env() { # name -> a fresh fake HOME and stub state; clears every setting; cd
   T=$TMP_ROOT/$1
   mkdir -p "$T/home" "$T/state"
   mkdir -p "$T/home/.Trash" && chmod 700 "$T/home/.Trash" # every macOS home folder has one
+  # XDG_CONFIG_HOME goes too: git reads your own ignore and attributes files there, and no fixture may depend on them.
   for v in $(env | sed -n 's/^\([A-Z][A-Z0-9_]*\)=.*/\1/p'); do
     case $v in
       PROTECTED_SIMS | JOB_SIM_* | SATELLITES_* | HEAVY_* | BUILD_LOCK* | TEST_WORKERS_MAX | XCODEBUILD_REAL | \
-        MEMGUARD_* | CLEANUP_* | DERIVED_DATA_ROOT | TEST_CHANGE_* | SIMSLIM_* | HEALTH_* | LOAD_LOG_* | STUB_* | \
-        ACTIVE_WORK_* | ZDOTDIR) unset "$v" ;;
+        MEMGUARD_* | CLEANUP_* | AUTO_CLEANUP_* | DERIVED_DATA_ROOT | TEST_CHANGE_* | SIMSLIM_* | HEALTH_* | LOAD_LOG_* | STUB_* | \
+        ACTIVE_WORK_* | ZDOTDIR | XDG_CONFIG_HOME) unset "$v" ;;
     esac
   done
   export HOME=$T/home STUB_STATE=$T/state PATH="$STUBS:$BASE_PATH" SHELL=/bin/zsh
@@ -466,7 +471,7 @@ print("".join(k + " " for k in sorted(satlib.KEYS)))' "$REPO")
   check "every setting that config.example names is a known setting" is "$missing" ""
   # Every setting that a script reads from the environment may also stand in the config file.
   missing=""
-  for k in $(grep -ohE '\b(PROTECTED_SIMS|JOB_SIM_[A-Z_]+|SIMSLIM_[A-Z_]+|BUILD_LOCK[A-Z_]*|TEST_WORKERS_MAX|XCODEBUILD_REAL|HEAVY_[A-Z_]+|DERIVED_DATA_ROOT|CLEANUP_[A-Z_]+|MEMGUARD_[A-Z_]+|HEALTH_[A-Z_]+|LOAD_LOG_[A-Z_]+|ACTIVE_WORK_[A-Z_]+|TEST_CHANGE_[A-Z_]+)\b' \
+  for k in $(grep -ohE '\b(PROTECTED_SIMS|JOB_SIM_[A-Z_]+|SIMSLIM_[A-Z_]+|BUILD_LOCK[A-Z_]*|TEST_WORKERS_MAX|XCODEBUILD_REAL|HEAVY_[A-Z_]+|DERIVED_DATA_ROOT|CLEANUP_[A-Z_]+|AUTO_CLEANUP_[A-Z_]+|MEMGUARD_[A-Z_]+|HEALTH_[A-Z_]+|LOAD_LOG_[A-Z_]+|ACTIVE_WORK_[A-Z_]+|TEST_CHANGE_[A-Z_]+)\b' \
     "$S"/[a-z]* "$S/lib/satlib.py" 2>/dev/null | sort -u); do
     case $k in BUILD_LOCK_HELD | HEAVY_SLOT_HELD | HEAVY_SLOT_FD | MEMGUARD_TEST_TABLE) continue ;; esac # no settings: the scripts set them, the tests do, or (HEAVY_SLOT_FD) it is a constant
     case " $b" in *" $k "*) ;; *) missing="$missing $k" ;; esac
@@ -520,6 +525,7 @@ test_config_example_lines() {
       HEALTH_*) cmd="health-check -q" ;;
       JOB_SIM_*) cmd="job-sim list" ;;
       SIMSLIM_* | PROTECTED_SIMS) cmd="simslim-guard profiles" ;;
+      AUTO_CLEANUP_*) cmd="auto-cleanup --check" ;;
       *) cmd="dev-cleanup --json --only worktrees" ;;
     esac
     check "config.example, with only the '# ' removed from '$line': the parsers and ${cmd%% *} load it" loads "$cmd"
@@ -2519,7 +2525,7 @@ test_fast_test_plan() {
 
 test_dev_cleanup() {
   new_env dev_cleanup
-  local R=$T/roots/shared L=$T/roots/listed U=$T/roots/unmarked X=$HOME/Library/Developer/Xcode/DerivedData
+  local R=$HOME/roots/shared L=$HOME/roots/listed U=$HOME/roots/unmarked X=$HOME/Library/Developer/Xcode/DerivedData
   mkdir -p "$R" "$L" "$U"
   echo "made by satellites setup" >"$R/.satellites-root"
   mkdd "$R/build-a"
@@ -2532,6 +2538,7 @@ test_dev_cleanup() {
   mkdir -p "$R/archive-like/Products"
   /usr/bin/plutil -create xml1 "$R/archive-like/Info.plist"
   /usr/bin/plutil -insert ApplicationProperties -dictionary "$R/archive-like/Info.plist"
+  mkdir -p "$R/cut-plist/Build" && printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>WorkspacePath</key><string>/tmp/My' >"$R/cut-plist/info.plist"
   mkdd "$L/listed-a"
   mkdd "$U/unmarked-a"
   mkdd "$X/App-abc"
@@ -2551,6 +2558,7 @@ test_dev_cleanup() {
   check "an .xcarchive is never suggested" has "$T/out" "keep .*MyApp.xcarchive (an Xcode archive folder"
   check "a folder that holds an .xcarchive is never suggested" has "$T/out" "keep .*holds-archive (holds an Xcode archive"
   check "an archive's Info.plist is not a DerivedData info.plist" has "$T/out" "keep .*archive-like (not Xcode DerivedData"
+  check "an info.plist that is cut off in the middle proves nothing, and does not end the report" has "$T/out" "keep .*cut-plist (not Xcode DerivedData"
   check "Xcode's own DerivedData is only reported" has "$T/out" "report .*App-abc"
   check "the report deleted nothing" [ -d "$R/build-a" ] && check "nor the listed folder" [ -d "$L/listed-a" ]
   DERIVED_DATA_ROOT=$R "$S/dev-cleanup" --apply --only derived-data >"$T/out" 2>&1
@@ -2574,21 +2582,21 @@ test_dev_cleanup() {
   check "a negative idle time is refused" is "$?" 64
 
   # A root's name is literal: "dd [x]" never matches the sibling "dd x".
-  mkdir -p "$T/roots/dd [x]" "$T/roots/dd x"
-  echo "made by satellites setup" >"$T/roots/dd [x]/.satellites-root"
-  mkdd "$T/roots/dd [x]/in-1"
-  mkdd "$T/roots/dd x/sibling-1"
-  old "$T/roots/dd [x]" "$T/roots/dd x"
-  DERIVED_DATA_ROOT="$T/roots/dd [x]" "$S/dev-cleanup" --only derived-data >"$T/out" 2>&1
-  check "a root with [ ] in its name: its own folder is suggested, quoted" has "$T/out" "by hand: $SAT_BIN cleanup delete '$T/roots/dd \[x\]/in-1' --apply"
+  mkdir -p "$HOME/roots/dd [x]" "$HOME/roots/dd x"
+  echo "made by satellites setup" >"$HOME/roots/dd [x]/.satellites-root"
+  mkdd "$HOME/roots/dd [x]/in-1"
+  mkdd "$HOME/roots/dd x/sibling-1"
+  old "$HOME/roots/dd [x]" "$HOME/roots/dd x"
+  DERIVED_DATA_ROOT="$HOME/roots/dd [x]" "$S/dev-cleanup" --only derived-data >"$T/out" 2>&1
+  check "a root with [ ] in its name: its own folder is suggested, quoted" has "$T/out" "by hand: $SAT_BIN cleanup delete '$HOME/roots/dd \[x\]/in-1' --apply"
   check "the sibling that the name would match as a pattern is never seen" hasnt "$T/out" "sibling-1"
 
   # A non-ASCII folder with an open file is in use, also when the caller's locale is C.
   mkdd "$R/Café-1"
   old "$R/Café-1"
-  (exec 3<"$R/Café-1/info.plist"; exec sleep 30) &
+  (exec 3<"$R/Café-1/info.plist"; echo open >"$T/held"; exec sleep 30) &
   local holder=$!
-  sleep 0.5
+  waitfor "$T/held"
   LC_ALL=C DERIVED_DATA_ROOT=$R "$S/dev-cleanup" --only derived-data >"$T/out" 2>&1
   check "a non-ASCII folder with an open file is in use (LC_ALL=C)" has "$T/out" "keep .*Café-1 (in use)"
   kill "$holder" 2>/dev/null
@@ -2615,14 +2623,14 @@ test_dev_cleanup() {
 
 test_dev_cleanup_results() {
   new_env dev_cleanup_results
-  local R=$T/dd/App-1234/test-change-runs Q=$T/results
+  local D=$HOME/dd R=$HOME/dd/App-1234/test-change-runs Q=$T/results
   mkdir -p "$R/run-20200101-000000-1/fast.xcresult" "$R/run-20200101-000000-2" "$R/run-20200101-000000-3" "$Q/old.xcresult"
-  echo "made by satellites test-change" >"$T/dd/.satellites-root" # test-change made this shared build folder
+  echo "made by satellites test-change" >"$D/.satellites-root" # test-change made this shared build folder
   echo complete >"$R/run-20200101-000000-1/.satellites-run"
   echo "running 9" >"$R/run-20200101-000000-2/.satellites-run"
   /usr/bin/plutil -create xml1 "$Q/old.xcresult/Info.plist"
-  old "$T/dd" "$Q"
-  DERIVED_DATA_ROOT=$T/dd CLEANUP_RESULT_ROOTS=$Q "$S/dev-cleanup" --only test-results >"$T/out" 2>&1
+  old "$D" "$Q"
+  DERIVED_DATA_ROOT=$D CLEANUP_RESULT_ROOTS=$Q "$S/dev-cleanup" --only test-results >"$T/out" 2>&1
   check "a report exits 0" is "$?" 0
   check "a complete test-change run gets a would-delete line" has "$T/out" "would-delete .*run-20200101-000000-1"
   check "with the command to delete it by hand" has "$T/out" "by hand: $SAT_BIN cleanup delete $R/run-20200101-000000-1 --apply$"
@@ -2633,7 +2641,7 @@ test_dev_cleanup_results() {
   check "and kept" [ -d "$Q/old.xcresult" ]
   # The schema of --json is version 1 since 0.1.0, where the kind of a test-change run and of a
   # result bundle is "results": an agent that reads version 1 must still find that value.
-  DERIVED_DATA_ROOT=$T/dd CLEANUP_RESULT_ROOTS=$Q "$S/dev-cleanup" --json --only test-results >"$T/json" 2>/dev/null
+  DERIVED_DATA_ROOT=$D CLEANUP_RESULT_ROOTS=$Q "$S/dev-cleanup" --json --only test-results >"$T/json" 2>/dev/null
   check "--json: a test-change run and a result bundle keep the kind results" is \
     "$(jget "$T/json" "[it[p]['kind'] for p in ('$R/run-20200101-000000-1', '$Q/old.xcresult')]")" '["results", "results"]'
   check "  and the schema is still version 1" is "$(jget "$T/json" 'd["version"]')" 1
@@ -2684,6 +2692,30 @@ test_dev_cleanup_simulators() {
   wait "$owner" 2>/dev/null
 }
 
+# Runs Python code with `mod`: the dev-cleanup script, loaded as a module. A test changes one of its readings like
+# that (the user temp folder), or watches which programs it starts, so the script holds no switch for the tests.
+dc_py() {
+  python3 -c 'import importlib.machinery, importlib.util, os, sys
+path = sys.argv[1]
+sys.argv = [path]
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("dev_cleanup", path)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("dev_cleanup", loader))
+loader.exec_module(mod)
+'"$1" "$S/dev-cleanup"
+}
+# One report, as `satellites cleanup` with these options, that also says which programs it started: its last line is
+# "started: <their names>".
+DC_SPY='started = []
+class Spy(mod.subprocess.Popen):
+    def __init__(self, args, *a, **k):
+        started.append(os.path.basename(args if isinstance(args, str) else args[0]))
+        super().__init__(args, *a, **k)
+mod.subprocess.Popen = Spy
+code = mod.main(os.environ["DC_ARGS"].split())
+print("started:", *sorted(set(started)))
+sys.exit(code)'
+
 jget() { # file python-expression -> the expression as JSON; d: the object in file, it: its items by path_or_udid
   python3 -c 'import json, sys
 d = json.load(open(sys.argv[1]))
@@ -2694,7 +2726,7 @@ print(json.dumps(eval(sys.argv[2])))' "$@"
 test_dev_cleanup_json() {
   new_env dev_cleanup_json
   config "PROTECTED_SIMS=$PROT,$BUSY\nJOB_SIM_PREFIX=iPhone\n"
-  local R=$T/roots/shared X=$HOME/Library/Developer/Xcode/DerivedData cmd=() a line rc
+  local R=$HOME/roots/shared X=$HOME/Library/Developer/Xcode/DerivedData cmd=() a line rc
   mkdir -p "$R/repo/.git"
   echo "made by satellites setup" >"$R/.satellites-root"
   mkdd "$R/build-a"
@@ -2708,7 +2740,7 @@ test_dev_cleanup_json() {
   mkrec "$BUSY" "iPhone-gone-mine-dddddd" # protected, and its simulator is gone
   mksim "$OTHER" "job-sim-old-eeeeee"     # recorded under an earlier JOB_SIM_PREFIX
   mkrec "$OTHER" "job-sim-old-eeeeee"
-  old "$T/roots" "$HOME/Library/Developer"
+  old "$HOME/roots" "$HOME/Library/Developer"
   export DERIVED_DATA_ROOT=$R
   "$S/dev-cleanup" --json --only derived-data,simulators >"$T/out" 2>"$T/err"
   check "--json exits 0" is "$?" 0
@@ -2806,7 +2838,7 @@ print("\n".join(items[sys.argv[2]]["delete_command"]))' "$T/report.json" "$a")
 
 test_dev_cleanup_delete() {
   new_env dev_cleanup_delete
-  local R=$T/roots/shared X=$HOME/Library/Developer/Xcode/DerivedData W holder d
+  local R=$HOME/roots/shared X=$HOME/Library/Developer/Xcode/DerivedData W holder d
   W=$R/App-1/test-change-runs
   mkdir -p "$R/repo/.git" "$W/run-1" "$W/run-2"
   echo "made by satellites setup" >"$R/.satellites-root"
@@ -2815,7 +2847,7 @@ test_dev_cleanup_delete() {
   echo complete >"$W/run-1/.satellites-run"
   echo "running 9" >"$W/run-2/.satellites-run"
   ln -s "$R/build-b" "$T/link"
-  old "$T/roots" "$X"
+  old "$HOME/roots" "$X"
   export DERIVED_DATA_ROOT=$R
   mktrash
 
@@ -2909,7 +2941,7 @@ EOF
 
   # Only a path that the report lists with a would-delete line, exactly as it prints it.
   for d in "$X/App-abc" "$R/repo" "$R" "$R/App-1" "$W/run-2" "$R/build-b/" "$R/build-b/Build" "$T/link" "$HOME" \
-    "roots/shared/build-b" "$R/nothing-here" "$NOREC"; do
+    "home/roots/shared/build-b" "$R/nothing-here" "$NOREC"; do
     "$S/dev-cleanup" delete "$d" --apply >"$T/out" 2>&1
     check "refuses ${d#"$T"/} (exit 1)" is "$?" 1
     check "  and says so" has "$T/out" "refusing"
@@ -2930,11 +2962,11 @@ EOF
   "$S/dev-cleanup" delete "$R/build-fresh" --apply >"$T/out" 2>&1
   check "a folder that changed since the report: refused" is "$?" 1
   check "  as changed recently" has "$T/out" "changed recently"
-  (exec 3<"$R/build-open/info.plist"; exec sleep 30) &
+  (exec 3<"$R/build-open/info.plist"; echo open >"$T/held-open"; exec sleep 30) &
   holder=$!
-  python3 -c 'import time; time.sleep(30)' "$R/build-named" &
+  python3 -c 'import sys, time; open(sys.argv[2], "w").write("up"); time.sleep(30)' "$R/build-named" "$T/named.up" &
   local named=$!
-  sleep 0.5
+  waitfor "$T/held-open" && waitfor "$T/named.up" # the file is open, and the other process runs its program
   "$S/dev-cleanup" delete "$R/build-open" --apply >"$T/out" 2>&1
   check "a folder with an open file: refused" is "$?" 1
   check "  as in use" has "$T/out" "in use"
@@ -2970,12 +3002,12 @@ EOF
 }
 
 # Only what Satellites owns is safe to delete: no git repository and no symlink out of the item
-# anywhere inside; nothing reached through a symlink. (Swift package checkouts have their own
-# rule: see the next test.)
+# anywhere inside; nothing reached through a symlink. (A Swift package checkout is git data like
+# any other: see test_dev_cleanup_package_checkouts.)
 test_dev_cleanup_ownership() {
   new_env dev_cleanup_ownership
   mktrash
-  local R=$T/roots/shared E=$T/elsewhere d
+  local R=$HOME/roots/shared E=$T/elsewhere d
   mkdir -p "$R" "$E/test-change-runs/run-1" "$T/outside"
   echo "made by satellites setup" >"$R/.satellites-root"
   for d in git link-out link-in plain; do mkdd "$R/build-$d"; done
@@ -2986,7 +3018,7 @@ test_dev_cleanup_ownership() {
   echo complete >"$E/test-change-runs/run-1/.satellites-run"
   echo "my notes" >"$E/test-change-runs/run-1/notes.txt"
   ln -s "$E" "$R/App-link"
-  old "$T/roots" "$E" "$T/outside"
+  old "$HOME/roots" "$E" "$T/outside"
   export DERIVED_DATA_ROOT=$R
   "$S/dev-cleanup" --json --only derived-data,test-results >"$T/out" 2>"$T/err"
   check "--json exits 0" is "$?" 0
@@ -2994,7 +3026,7 @@ test_dev_cleanup_ownership() {
     check "$d is not safe to delete and has no command" is "$(jget "$T/out" "[it['$R/$d'][k] for k in ('safe_to_delete', 'delete_command')]")" '[false, null]'
   done
   check "  a git repository deep inside: why" is "$(jget "$T/out" "it['$R/build-git']['why_not']")" \
-    '"holds a git repository (SourcePackages/repositories/Pkg-1/.git); a person decides"'
+    '"holds a git repository or checkout (SourcePackages/repositories/Pkg-1/.git); a person decides"'
   check "  a symlink out of the item: why" is "$(jget "$T/out" "it['$R/build-link-out']['why_not']")" \
     '"holds a symlink that resolves outside it (Build/out); a person decides"'
   check "  a folder named like an Xcode cache that holds a git repository: why" has "$T/out" '"why_not": "holds source code (.git'
@@ -3018,7 +3050,7 @@ test_dev_cleanup_ownership() {
   # a file of that name with other text, or a symlink to such a file, proves nothing.
   new_env dev_cleanup_marker
   mktrash
-  local N=$T/roots/notes L=$T/roots/linked G=$T/roots/good
+  local N=$HOME/roots/notes L=$HOME/roots/linked G=$HOME/roots/good
   mkdir -p "$N" "$L" "$G" "$T/elsewhere"
   echo "my notes" >"$N/.satellites-root"
   echo "made by satellites setup" >"$T/elsewhere/marker"
@@ -3027,7 +3059,7 @@ test_dev_cleanup_ownership() {
   for d in "$N" "$L" "$G"; do mkdd "$d/build-a"; done
   mkdir -p "$G/ModuleCache.noindex/x" "$G/SDKStatCaches.noindex"
   echo "not a cache at all" >"$G/ModuleCache.noindex/x/notes.txt"
-  old "$T/roots" "$T/elsewhere"
+  old "$HOME/roots" "$T/elsewhere"
   for d in "$N" "$L"; do
     DERIVED_DATA_ROOT=$d "$S/dev-cleanup" --json --only derived-data >"$T/out" 2>/dev/null
     check "a .satellites-root that Satellites did not write (${d##*/}): its folders are not safe to delete" is \
@@ -3168,7 +3200,7 @@ test_dev_cleanup_opt_in() {
   # folder at the top. A command for a folder inside it would fail once the first one has run.
   new_env dev_cleanup_nested_roots
   mktrash
-  local O=$T/roots/outer I order
+  local O=$HOME/roots/outer I order
   I=$O/App-build/Build
   mkdd "$O/App-build"
   mkdd "$I/Inner-build"
@@ -3229,216 +3261,180 @@ EOF
   wait "$holder" 2>/dev/null
 }
 
-# A build folder with Swift package checkouts (SourcePackages/checkouts: most apps have them)
-# gets a delete command when git says that every checkout is as git made it. A checkout with a
-# changed, a new or an ignored file, with another repository anywhere inside, with a commit
-# that is on no remote branch, a stash, or a file that git was told not to look at, or a folder
-# there that is not a git checkout, keeps it report-only.
+# Git data keeps a folder out of the would-delete lines, by its name alone, as in the automatic cleanup: an entry
+# named .git, at any depth and in any letter case (a repository, a checkout: so also the Swift package checkouts
+# that Xcode keeps in SourcePackages/checkouts, which most apps have), and a folder that holds both HEAD and
+# objects (a repository without a checkout, as Xcode keeps one for each package in SourcePackages/repositories).
+# So does a folder in a folder of SourcePackages that is no git data: the sources of a package from a registry, or
+# of a checkout without its .git.
+# The report asks git nothing about such a folder: no answer of git says that work in it may go to the Trash.
+# Nor is anything offered in a root that lies inside a git checkout: its files can be files of that checkout.
 test_dev_cleanup_package_checkouts() {
   new_env dev_cleanup_package_checkouts
   mktrash
-  local R=$T/roots/shared d C P
+  local R=$HOME/roots/shared N=$HOME/enclosing d P=SourcePackages/checkouts/Lib
   mkdir -p "$R"
   echo "made by satellites setup" >"$R/.satellites-root"
-  for d in clean edited new ignored excluded nested gitfile plain broken unpushed detached local stash skip assume; do
-    mkdd "$R/build-$d"
-    C=$R/build-$d/SourcePackages/checkouts
-    mkdir -p "$C"
-    if ! mkpkg "$C/First" || ! mkpkg "$C/Second"; then
-      skip "git cannot make a repository here: the rule for Swift package checkouts was not tested"
+  for d in clean edited ignored unpushed reflog rebase wtadmin modules gitfile; do
+    mkdd "$R/build-$d" && mkdir -p "$R/build-$d/SourcePackages/checkouts"
+    if ! mkpkg "$R/build-$d/$P"; then
+      skip "git cannot make a repository here: the rule for git data in a build folder was not tested"
       return
     fi
   done
-  # Work that git status does not show: a commit that is on no remote branch (on a branch, or on
-  # a detached HEAD as Xcode leaves a checkout), a checkout without any remote branch, a stash,
-  # and an edit in a file that git was told not to look at.
-  P=SourcePackages/checkouts/Second
-  echo "let answer = 43 // my fix" >"$R/build-unpushed/$P/Sources/Lib.swift"
-  tgit "$R/build-unpushed/$P" commit -q -a -m "my fix, not pushed" >/dev/null 2>&1
-  tgit "$R/build-detached/$P" checkout -q --detach >/dev/null 2>&1
-  echo "let answer = 44 // my fix" >"$R/build-detached/$P/Sources/Lib.swift"
-  tgit "$R/build-detached/$P" commit -q -a -m "my fix, on no branch" >/dev/null 2>&1
-  tgit "$R/build-local/$P" update-ref -d refs/remotes/origin/main
-  echo "let answer = 45 // work in progress" >"$R/build-stash/$P/Sources/Lib.swift"
-  tgit "$R/build-stash/$P" stash -q >/dev/null 2>&1
-  tgit "$R/build-skip/$P" update-index --skip-worktree Sources/Lib.swift
-  echo "let answer = 46 // the only copy of my edit" >"$R/build-skip/$P/Sources/Lib.swift"
-  tgit "$R/build-assume/$P" update-index --assume-unchanged Sources/Lib.swift
-  echo "let answer = 47 // the only copy of my edit" >"$R/build-assume/$P/Sources/Lib.swift"
-  # A checkout as Xcode makes one: a clone of Xcode's own bare copy of the package, which shares
-  # its objects, with the pinned release checked out on no branch. The release here is a tag
-  # whose commit is on no branch. All of that is as git made it.
-  local U=$T/upstream X=$R/build-xcode/SourcePackages
-  mkdd "$R/build-xcode"
-  mkdir -p "$X/repositories" "$X/checkouts"
-  mkpkg "$U" && echo "let answer = 1 // the release" >"$U/Sources/Lib.swift" &&
-    tgit "$U" checkout -q --detach >/dev/null 2>&1 && tgit "$U" commit -q -a -m "release 1.0.0" >/dev/null 2>&1 &&
-    tgit "$U" tag 1.0.0 && tgit "$U" checkout -q - >/dev/null 2>&1 &&
-    tgit "$T" -c protocol.file.allow=always clone -q --mirror "$U" "$X/repositories/Third-1a2b3c" >/dev/null 2>&1 &&
-    tgit "$T" -c protocol.file.allow=always clone -q --no-checkout --shared "$X/repositories/Third-1a2b3c" "$X/checkouts/Third" >/dev/null 2>&1 &&
-    tgit "$X/checkouts/Third" checkout -q -f 1.0.0 >/dev/null 2>&1
-  check "(the fixture: a shared clone of a bare copy, at a release tag, on no branch)" is \
-    "$(tgit "$X/checkouts/Third" describe --tags --exact-match 2>/dev/null) $(tgit "$X/checkouts/Third" symbolic-ref -q HEAD || echo detached) $(wc -l <"$X/checkouts/Third/.git/objects/info/alternates" | tr -d ' ')" \
-    "1.0.0 detached 1"
-  echo "let answer = 43 // my local edit" >"$R/build-edited/SourcePackages/checkouts/Second/Sources/Lib.swift"
-  echo "my new file" >"$R/build-new/SourcePackages/checkouts/Second/Sources/New.swift"
-  echo "my notes" >"$R/build-ignored/SourcePackages/checkouts/Second/notes.log" # the package's .gitignore hides it
-  # A file that only .git/info/exclude hides: the only copy of a patch, say.
-  echo "*.patch" >>"$R/build-excluded/SourcePackages/checkouts/Second/.git/info/exclude"
-  echo "my only copy" >"$R/build-excluded/SourcePackages/checkouts/Second/unpublished.patch"
-  # A repository four folders down, in a folder that the checkout ignores: git status shows no change.
-  echo "work/" >>"$R/build-nested/SourcePackages/checkouts/Second/.git/info/exclude"
-  mkdir -p "$R/build-nested/SourcePackages/checkouts/Second/work/a/b/subrepo/.git/objects"
-  # A checkout whose .git is a file that names a repository elsewhere.
-  mv "$R/build-gitfile/SourcePackages/checkouts/Second/.git" "$T/elsewhere.git"
-  echo "gitdir: $T/elsewhere.git" >"$R/build-gitfile/SourcePackages/checkouts/Second/.git"
-  mkdir -p "$R/build-plain/SourcePackages/checkouts/Third/Sources"
-  echo "not from git" >"$R/build-plain/SourcePackages/checkouts/Third/Sources/Mine.swift"
-  mkdir -p "$R/build-broken/SourcePackages/checkouts/Third/.git" # not a repository: git must not look for one above it
-  old "$R"
+  # Work in a package checkout, as a person leaves it there: an edit, a file that git ignores, a commit that was
+  # not pushed, one that only the reflog still names, a rebase that waits with its autostash, a linked worktree
+  # outside the build folder whose staged files are in the .git of the checkout, the repository of a submodule
+  # in .git/modules, and a checkout whose .git is a file that names a repository elsewhere.
+  echo "let answer = 43 // my fix" >"$R/build-edited/$P/Sources/Lib.swift"
+  echo "my notes" >"$R/build-ignored/$P/notes.log"
+  echo "let answer = 44 // my fix" >"$R/build-unpushed/$P/Sources/Lib.swift" && tgit "$R/build-unpushed/$P" commit -q -a -m "my fix, not pushed" >/dev/null 2>&1
+  echo "let answer = 45 // my fix" >"$R/build-reflog/$P/Sources/Lib.swift" && tgit "$R/build-reflog/$P" commit -q -a -m "my fix, reset away" >/dev/null 2>&1 &&
+    tgit "$R/build-reflog/$P" reset -q --hard HEAD~1
+  echo "let answer = 49" >"$R/build-rebase/$P/Sources/Lib.swift" && tgit "$R/build-rebase/$P" commit -q -a -m "second" >/dev/null 2>&1 &&
+    tgit "$R/build-rebase/$P" update-ref refs/remotes/origin/main HEAD && echo "let answer = 50 // in progress" >"$R/build-rebase/$P/Sources/Lib.swift" &&
+    GIT_SEQUENCE_EDITOR="sed -i '' 's/^pick/edit/'" tgit "$R/build-rebase/$P" rebase -q -i --autostash HEAD~1 >/dev/null 2>&1
+  check "(the fixture: a rebase that waits, with an autostash)" [ -f "$R/build-rebase/$P/.git/rebase-merge/autostash" ]
+  tgit "$R/build-wtadmin/$P" worktree add -q --detach "$T/lib-fix" >/dev/null 2>&1 && echo "staged" >"$T/lib-fix/Sources/Lib.swift" &&
+    tgit "$T/lib-fix" add -A && echo "working" >"$T/lib-fix/Sources/Lib.swift"
+  mkpkg "$T/vendor" && echo "let answer = 48 // only here" >"$T/vendor/Sources/Lib.swift" && tgit "$T/vendor" commit -q -a -m "not pushed" >/dev/null 2>&1 &&
+    mkdir -p "$R/build-modules/$P/.git/modules" && mv "$T/vendor/.git" "$R/build-modules/$P/.git/modules/vendor"
+  mv "$R/build-gitfile/$P/.git" "$T/elsewhere.git" && echo "gitdir: $T/elsewhere.git" >"$R/build-gitfile/$P/.git"
+  # What Xcode keeps for a package besides its checkout: a repository without a checkout. A .git in other letter
+  # case, deep in the build output. And a build folder without git data.
+  mkdd "$R/build-bare" && tgit "$T" init -q --bare "$R/build-bare/SourcePackages/repositories/Lib-1a2b3c" >/dev/null 2>&1
+  mkdd "$R/build-case" && mkdir -p "$R/build-case/Build/Products/Deep/.GIT"
+  mkdd "$R/build-plain" && mkdir -p "$R/build-plain/SourcePackages/artifacts" && echo '{"version": 6}' >"$R/build-plain/SourcePackages/workspace-state.json"
+  # A folder among the package checkouts without a .git: the sources of a package whose git folder is gone (a copy, a
+  # restore from a backup). No name says whether someone edited them: such a folder keeps the build folder report-only
+  # too, and git is not asked. Once in a build folder, once in a folder that holds only what Xcode keeps of its packages.
+  mkdd "$R/build-sources" && mkdir -p "$R/build-sources/SourcePackages/checkouts/Lib/Sources" "$R/only-sources/SourcePackages/checkouts/Lib/Sources" &&
+    echo '{"version": 6}' >"$R/only-sources/SourcePackages/workspace-state.json"
+  for d in build-sources only-sources; do
+    echo "// swift-tools-version:5.9" >"$R/$d/SourcePackages/checkouts/Lib/Package.swift" && echo "let answer = 43 // my fix" >"$R/$d/SourcePackages/checkouts/Lib/Sources/Lib.swift"
+  done
+  # The sources of a package that came from a package registry: SwiftPM keeps them in registry/downloads, and they
+  # never had a .git. They keep the build folder report-only like a checkout without one, and so does a folder in a
+  # folder of SourcePackages under any other name: a build folder with a fetched package gets no command.
+  mkdd "$R/build-registry" && mkdir -p "$R/build-registry/SourcePackages/registry/downloads/example/lib/1.0.0/Sources" &&
+    echo '{"version": 6}' >"$R/build-registry/SourcePackages/workspace-state.json" && echo "let answer = 43 // my fix" >"$R/build-registry/SourcePackages/registry/downloads/example/lib/1.0.0/Sources/Lib.swift"
+  mkdd "$R/build-other" && mkdir -p "$R/build-other/SourcePackages/elsewhere/Lib/Sources" && echo "let answer = 43 // my fix" >"$R/build-other/SourcePackages/elsewhere/Lib/Sources/Lib.swift"
+  old "$R" "$T/lib-fix" "$T/elsewhere.git"
   export DERIVED_DATA_ROOT=$R
   "$S/dev-cleanup" --json --only derived-data >"$T/out" 2>"$T/err"
   check "--json exits 0" is "$?" 0
-  check "a build folder whose package checkouts are all clean is safe to delete" is "$(jget "$T/out" "it['$R/build-clean']['safe_to_delete']")" true
-  check "a build folder with a checkout as Xcode makes one (a shared clone, at a release tag that is on no branch) is safe to delete too" is \
-    "$(jget "$T/out" "it['$R/build-xcode']['safe_to_delete']")" true
-  for d in ignored excluded; do
-    check "a checkout with a file that git ignores ($d): not safe to delete, no command" is \
-      "$(jget "$T/out" "[it['$R/build-$d'][k] for k in ('safe_to_delete', 'delete_command')]")" '[false, null]'
-    check "  why" is "$(jget "$T/out" "it['$R/build-$d']['why_not']")" \
-      '"holds a Swift package checkout with ignored files (SourcePackages/checkouts/Second); a person decides"'
+  check "a build folder without git data is safe to delete, also with what Xcode keeps of its packages besides their repositories" is \
+    "$(jget "$T/out" "it['$R/build-plain']['safe_to_delete']")" true
+  for d in build-sources only-sources; do
+    check "a folder among the package checkouts that holds no .git, with sources in it ($d): not safe to delete, no command" is \
+      "$(jget "$T/out" "[it['$R/$d'][k] for k in ('safe_to_delete', 'delete_command', 'why_not')]")" \
+      '[false, null, "holds a folder among its Swift packages that is not a git checkout (SourcePackages/checkouts/Lib); a person decides"]'
   done
-  check "a checkout with another repository deep inside, in a folder that it ignores: not safe to delete, no command" is \
-    "$(jget "$T/out" "[it['$R/build-nested'][k] for k in ('safe_to_delete', 'delete_command')]")" '[false, null]'
-  check "  why" is "$(jget "$T/out" "it['$R/build-nested']['why_not']")" \
-    '"holds a git repository (SourcePackages/checkouts/Second/work/a/b/subrepo/.git); a person decides"'
-  check "a checkout whose .git is a file that names a repository elsewhere: not safe to delete, no command" is \
-    "$(jget "$T/out" "[it['$R/build-gitfile'][k] for k in ('safe_to_delete', 'delete_command')]")" '[false, null]'
-  check "  why" is "$(jget "$T/out" "it['$R/build-gitfile']['why_not']")" \
-    '"holds a Swift package checkout whose .git is not a folder (SourcePackages/checkouts/Second); a person decides"'
-  check "  its command moves it to the Trash" is "$(jget "$T/out" "it['$R/build-clean']['delete_command'][1:]")" \
-    "[\"cleanup\", \"delete\", \"$R/build-clean\", \"--apply\"]"
-  for d in edited new; do
-    check "a checkout with a file that is $d: not safe to delete, no command" is \
-      "$(jget "$T/out" "[it['$R/build-$d'][k] for k in ('safe_to_delete', 'delete_command')]")" '[false, null]'
-    check "  why" is "$(jget "$T/out" "it['$R/build-$d']['why_not']")" \
-      '"holds a Swift package checkout with local changes (SourcePackages/checkouts/Second); a person decides"'
+  check "the sources of a package from a registry, which hold no .git: not safe to delete, no command" is \
+    "$(jget "$T/out" "[it['$R/build-registry'][k] for k in ('safe_to_delete', 'delete_command', 'why_not')]")" \
+    '[false, null, "holds a folder among its Swift packages that is not a git checkout (SourcePackages/registry/downloads); a person decides"]'
+  check "  nor is a build folder with a folder in any other folder of SourcePackages" is \
+    "$(jget "$T/out" "[it['$R/build-other'][k] for k in ('safe_to_delete', 'delete_command', 'why_not')]")" \
+    '[false, null, "holds a folder among its Swift packages that is not a git checkout (SourcePackages/elsewhere/Lib); a person decides"]'
+  check "a build folder that is only reported because of its git data is listed with its size" is \
+    "$(jget "$T/out" "[it['$R/build-clean']['size_bytes'] > 0, it['$R/build-sources']['size_bytes'] > 0]")" '[true, true]'
+  for d in clean edited ignored unpushed reflog rebase wtadmin modules gitfile; do
+    check "a build folder with a Swift package checkout ($d): not safe to delete, no command, whatever the checkout holds" is \
+      "$(jget "$T/out" "[it['$R/build-$d'][k] for k in ('safe_to_delete', 'delete_command', 'why_not')]")" \
+      "[false, null, \"holds a git repository or checkout ($P/.git); a person decides\"]"
   done
-  check "a folder among the checkouts that is not a git checkout: not safe to delete, no command" is \
-    "$(jget "$T/out" "[it['$R/build-plain'][k] for k in ('safe_to_delete', 'delete_command')]")" '[false, null]'
-  check "  why" is "$(jget "$T/out" "it['$R/build-plain']['why_not']")" \
-    '"holds a folder among its Swift package checkouts that is not a git checkout (SourcePackages/checkouts/Third); a person decides"'
-  check "a checkout whose .git is not a repository: not safe to delete, and git looked at no repository above it" is \
-    "$(jget "$T/out" "it['$R/build-broken']['why_not']")" \
-    '"git could not say whether a Swift package checkout is clean (SourcePackages/checkouts/Third); a person decides"'
-  for d in unpushed detached local stash; do
-    check "a checkout with a commit that is on no remote branch, or with a stash ($d): not safe to delete, no command" is \
-      "$(jget "$T/out" "[it['$R/build-$d'][k] for k in ('safe_to_delete', 'delete_command')]")" '[false, null]'
-    check "  why" is "$(jget "$T/out" "it['$R/build-$d']['why_not']")" \
-      '"holds a Swift package checkout with a commit that is on no remote branch and no tag, or with a stash (SourcePackages/checkouts/Second); a person decides"'
-  done
-  for d in skip assume; do
-    check "a checkout with an edit in a file that git was told not to look at ($d): not safe to delete, no command" is \
-      "$(jget "$T/out" "[it['$R/build-$d'][k] for k in ('safe_to_delete', 'delete_command')]")" '[false, null]'
-    check "  why" is "$(jget "$T/out" "it['$R/build-$d']['why_not']")" \
-      '"holds a Swift package checkout with a file that git does not look at (skip-worktree or assume-unchanged, in SourcePackages/checkouts/Second); a person decides"'
-  done
-  "$S/dev-cleanup" --only derived-data >"$T/text" 2>&1
-  check "a second report still finds the clean one idle: the look at the checkouts changed no file" has "$T/text" \
-    "^would-delete .*build-clean (idle 72h, not in use)"
-  check "  the others are report lines" is "$(grep -c '^report .*a person decides)$' "$T/text")" 14
-  for d in edited new ignored excluded nested gitfile plain broken unpushed detached local stash skip assume; do
+  check "a build folder with a repository without a checkout, as Xcode keeps one for each package: not safe to delete, no command" is \
+    "$(jget "$T/out" "[it['$R/build-bare'][k] for k in ('safe_to_delete', 'delete_command', 'why_not')]")" \
+    '[false, null, "holds what looks like a git repository (SourcePackages/repositories/Lib-1a2b3c has HEAD and objects); a person decides"]'
+  check "a .git in other letter case, deep in the build output: not safe to delete either" is "$(jget "$T/out" "it['$R/build-case']['why_not']")" \
+    '"holds a git repository or checkout (Build/Products/Deep/.GIT); a person decides"'
+  DC_ARGS="--only derived-data" dc_py "$DC_SPY" >"$T/text" 2>&1
+  check "the text report shows them as report lines" is "$(grep -c '^report .*a person decides)$' "$T/text")" 15
+  check "  each with its size" is "$(grep -c '^report  *derived-data  *[0-9.]*GB .*a person decides)$' "$T/text")" 15
+  check "  and offers the one without git data" has "$T/text" "^would-delete .*build-plain (idle 72h, not in use)"
+  check "the report started no git: git data is told by its name" test "$(grep -c '^started: ' "$T/text")" = 1 -a "$(grep '^started: ' "$T/text" | grep -c git)" = 0
+  for d in clean edited ignored unpushed reflog rebase wtadmin modules gitfile bare case registry other sources; do
     "$S/dev-cleanup" delete "$R/build-$d" --apply >"$T/del" 2>&1
     check "delete refuses build-$d (exit 1)" is "$?" 1
   done
-  check "the local edit is still there" has "$R/build-edited/SourcePackages/checkouts/Second/Sources/Lib.swift" "my local edit"
-  check "  and the file that git ignores" has "$R/build-excluded/SourcePackages/checkouts/Second/unpublished.patch" "my only copy"
-  check "  and the edit that git was told not to look at" has "$R/build-skip/$P/Sources/Lib.swift" "the only copy of my edit"
-  check "  and the commit that was never pushed" is "$(tgit "$R/build-unpushed/$P" log -1 --format=%s 2>/dev/null)" "my fix, not pushed"
-  # A change that comes after the report: the delete command looks at the checkouts again.
-  echo "let answer = 44" >"$R/build-clean/SourcePackages/checkouts/First/Sources/Lib.swift"
-  old "$R/build-clean"
-  "$S/dev-cleanup" delete "$R/build-clean" --apply >"$T/del" 2>&1
-  check "a checkout that was edited after the report: delete refuses (exit 1)" is "$?" 1
-  check "  it says why" has "$T/del" "holds a Swift package checkout with local changes (SourcePackages/checkouts/First)"
-  tgit "$R/build-clean/SourcePackages/checkouts/First" checkout -q -- Sources/Lib.swift
-  old "$R/build-clean"
-  "$S/dev-cleanup" delete "$R/build-clean" --apply >"$T/del" 2>&1
-  check "with the edit undone, the build folder goes to the Trash (exit 0)" is "$?" 0
-  check "  with its checkouts" test -f "$HOME/.Trash/build-clean "*/SourcePackages/checkouts/First/Sources/Lib.swift
-  check "nothing else went to the Trash" is "$(find "$HOME/.Trash" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" 1
+  check "  it says why" has "$T/del" "refusing $R/build-sources: holds a folder among its Swift packages that is not a git checkout (SourcePackages/checkouts/Lib); a person decides"
+  check "  the sources without a .git are still there" has "$R/build-sources/SourcePackages/checkouts/Lib/Sources/Lib.swift" "my fix"
+  check "  and so are the ones from a registry" has "$R/build-registry/SourcePackages/registry/downloads/example/lib/1.0.0/Sources/Lib.swift" "my fix"
+  "$S/dev-cleanup" delete "$R/build-case" --apply >"$T/del" 2>&1
+  check "  and for one with a .git in other letter case" has "$T/del" "refusing $R/build-case: holds a git repository or checkout (Build/Products/Deep/.GIT); a person decides"
+  check "the edit in a package checkout is still there" has "$R/build-edited/$P/Sources/Lib.swift" "my fix"
+  check "  and the commit that only the reflog names" is "$(tgit "$R/build-reflog/$P" log -1 --format=%s 'HEAD@{1}' 2>/dev/null)" "my fix, reset away"
+  check "  the rebase still waits, with its autostash" [ -f "$R/build-rebase/$P/.git/rebase-merge/autostash" ]
+  check "  the linked worktree outside the build folder still has its staged file and its change: git reads its index in the package checkout" is \
+    "$(tgit "$T/lib-fix" status --porcelain 2>/dev/null)" "MM Sources/Lib.swift"
+  check "  the repository of the submodule still has its commit" is \
+    "$(tgit "$T" --git-dir "$R/build-modules/$P/.git/modules/vendor" log -1 --format=%s 2>/dev/null)" "not pushed"
+  check "nothing went to the Trash" is "$(find "$HOME/.Trash" -mindepth 1 | wc -l | tr -d ' ')" 0
+  "$S/dev-cleanup" delete "$R/build-plain" --apply >"$T/del" 2>&1
+  check "the build folder without git data goes to the Trash (exit 0)" test "$?" = 0 -a -f "$HOME/.Trash/build-plain "*/SourcePackages/workspace-state.json
+
+  # A root inside a git checkout: its build folders can hold files of that checkout. Nothing in it is offered,
+  # and Satellites writes its file into no such folder that it makes.
+  tgit "$T" init -q "$N" >/dev/null 2>&1 && mkdir -p "$N/derived" && echo "made by satellites setup" >"$N/derived/.satellites-root" && mkdd "$N/derived/app" &&
+    echo "a file of the repository" >"$N/derived/app/Build/Tracked.swift" && tgit "$N" add -f derived/app/Build/Tracked.swift &&
+    echo "changed since" >"$N/derived/app/Build/Tracked.swift" && old "$N/derived"
+  DERIVED_DATA_ROOT=$N/derived "$S/dev-cleanup" --json --only derived-data >"$T/out" 2>/dev/null
+  check "a build folder in a shared build folder that lies inside a git checkout, with a staged and changed file of that checkout in it: not safe to delete, no command" is \
+    "$(jget "$T/out" "[it['$N/derived/app'][k] for k in ('safe_to_delete', 'delete_command', 'why_not')]")" \
+    "[false, null, \"inside a git checkout ($N holds a .git), so the report gives no delete command for it\"]"
+  DERIVED_DATA_ROOT=$N/derived "$S/dev-cleanup" delete "$N/derived/app" --apply >"$T/del" 2>&1
+  check "  delete refuses it (exit 1)" is "$?" 1
+  check "  the file is as it was, and git still shows it as staged and changed" test "$(cat "$N/derived/app/Build/Tracked.swift" 2>/dev/null)" = "changed since" -a \
+    "$(tgit "$N" status --porcelain 2>/dev/null | grep -c '^AM derived/app/Build/Tracked.swift$')" = 1
+  CLEANUP_DERIVED_ROOTS=$N/derived "$S/dev-cleanup" --json --only derived-data >"$T/out" 2>/dev/null
+  check "  nor is it safe to delete when you list that folder in CLEANUP_DERIVED_ROOTS" is "$(jget "$T/out" "it['$N/derived/app']['safe_to_delete']")" false
+  DERIVED_DATA_ROOT=$N/made "$S/setup" --no-agents >"$T/setup" 2>&1
+  check "setup makes a shared build folder inside a git checkout (exit 0), and writes no .satellites-root file into it" test "$?" = 0 -a -d "$N/made" -a ! -e "$N/made/.satellites-root"
+  mkdir -p "$T/Co" && (cd "$T/Co" && DERIVED_DATA_ROOT=$N/handed "$S/build-folder" >/dev/null 2>&1)
+  check "  nor does build-folder, when it makes one there" test -d "$N/handed" -a ! -e "$N/handed/.satellites-root"
+  unset DERIVED_DATA_ROOT
 }
 
-# cleanup asks git about folders that it did not make: package checkouts in build output, and
-# the worktrees of CLEANUP_REPOS. A repository can name commands for git to run: a filter for
-# its files, a file-system monitor, a folder of hooks, a text converter. cleanup never runs one.
-# Each fixture command leaves a file behind when it runs.
+# The report asks git nothing about a build folder: a package checkout in it keeps it out of the would-delete
+# lines by the name of its .git. So no command that such a checkout names can run: a filter for its files, a
+# file-system monitor, a folder of hooks. About the worktrees of CLEANUP_REPOS, which it only reports, cleanup
+# does ask git, and never runs such a command. Each fixture command leaves a file behind when it runs.
 test_dev_cleanup_runs_no_repo_command() {
   new_env dev_cleanup_runs_no_repo_command
   mktrash
-  local R=$T/roots/shared d C P W=$T/repo ran=$T/ran
+  local R=$HOME/roots/shared d P W=$T/repo ran=$T/ran
   ran() { find "$T" -maxdepth 1 -name 'ran-*' | wc -l | tr -d ' '; } # how many of the fixture commands ran
   mkdir -p "$R" "$T/hooks"
   echo "made by satellites setup" >"$R/.satellites-root"
   printf '#!/bin/sh\n: >"%s-$(basename "$0")"\n' "$ran" >"$T/monitor"
   cp "$T/monitor" "$T/hooks/post-index-change"
   chmod +x "$T/monitor" "$T/hooks/post-index-change"
-  for d in filter process fsmonitor daemon hooks textconv include plain; do
-    mkdd "$R/build-$d"
-    C=$R/build-$d/SourcePackages/checkouts
-    mkdir -p "$C"
-    if ! mkpkg "$C/Pkg"; then
+  P=SourcePackages/checkouts/Pkg
+  for d in filter fsmonitor hooks; do
+    mkdd "$R/build-$d" && mkdir -p "$R/build-$d/SourcePackages/checkouts"
+    if ! mkpkg "$R/build-$d/$P"; then
       skip "git cannot make a repository here: the commands that a repository names were not tested"
       return
     fi
   done
-  P=SourcePackages/checkouts/Pkg
-  # A filter: git status runs it for every file whose date is not the one in its index. The
-  # attributes stand in .git/info, so the checkout itself stays as git made it.
+  # A filter: git status would run it for every file whose date is not the one in its index.
   echo "* filter=mark" >"$R/build-filter/$P/.git/info/attributes"
   tgit "$R/build-filter/$P" config filter.mark.clean "touch '$ran-filter'; cat"
-  echo "* filter=mark" >"$R/build-process/$P/.git/info/attributes"
-  tgit "$R/build-process/$P" config filter.mark.process "touch '$ran-process'; cat"
   tgit "$R/build-fsmonitor/$P" config core.fsmonitor "$T/monitor"
-  tgit "$R/build-daemon/$P" config core.fsmonitor true # git's own monitor: a daemon that keeps running
   tgit "$R/build-hooks/$P" config core.hooksPath "$T/hooks"
-  echo "* diff=mark" >"$R/build-textconv/$P/.git/info/attributes"
-  tgit "$R/build-textconv/$P" config diff.mark.textconv "touch '$ran-textconv'; cat"
-  # A setting that names a second config file, which holds the filter.
-  echo "* filter=mark" >"$R/build-include/$P/.git/info/attributes"
-  printf '[filter "mark"]\n\tclean = touch "%s-include"; cat\n' "$ran" >"$R/build-include/$P/.git/more"
-  tgit "$R/build-include/$P" config include.path more
-  # What git clone and Xcode write into a package checkout names no command.
-  tgit "$R/build-plain/$P" config core.symlinks true
-  tgit "$R/build-plain/$P" config core.fsmonitor false
-  tgit "$R/build-plain/$P" config core.longpaths true
-  tgit "$R/build-plain/$P" config remote.origin.url "$T/a mirror of the package"
-  tgit "$R/build-plain/$P" config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
   old "$R"
   export DERIVED_DATA_ROOT=$R
   "$S/dev-cleanup" --json --only derived-data >"$T/out" 2>"$T/err"
   check "--json exits 0" is "$?" 0
   check "no command that a package checkout names ran during the report" is "$(ran)" 0
-  while read -r d key; do
-    check "a checkout whose git config holds $key: not safe to delete, no command" is \
-      "$(jget "$T/out" "[it['$R/build-$d'][k] for k in ('safe_to_delete', 'delete_command')]")" '[false, null]'
-    check "  why: git was not run there, with the setting" is "$(jget "$T/out" "it['$R/build-$d']['why_not']")" \
-      "\"holds a Swift package checkout whose git config has a setting that could run a command, or that Satellites does not know ($key, in $P), so git was not run there; a person decides\""
-  done <<EOF
-filter filter.mark.clean
-process filter.mark.process
-fsmonitor core.fsmonitor
-daemon core.fsmonitor
-hooks core.hookspath
-textconv diff.mark.textconv
-include filter.mark.clean
-EOF
-  check "a checkout with the settings that git clone and Xcode write is still safe to delete" is \
-    "$(jget "$T/out" "it['$R/build-plain']['safe_to_delete']")" true
-  check "  no daemon of git watches a checkout now" [ -z "$(ps -axo command | grep '[f]smonitor--daemon' | grep -F "$T")" ]
+  for d in filter fsmonitor hooks; do
+    check "a build folder with a package checkout whose git config names a command ($d): not safe to delete, no command, by the name of its .git" is \
+      "$(jget "$T/out" "[it['$R/build-$d'][k] for k in ('safe_to_delete', 'delete_command', 'why_not')]")" \
+      "[false, null, \"holds a git repository or checkout ($P/.git); a person decides\"]"
+  done
   "$S/dev-cleanup" --only derived-data >"$T/text" 2>&1
-  check "the text report shows them as report lines" is "$(grep -c '^report .*so git was not run there; a person decides)$' "$T/text")" 7
-  for d in filter process fsmonitor daemon hooks textconv include; do
+  check "the text report shows them as report lines" is "$(grep -c '^report .*a person decides)$' "$T/text")" 3
+  for d in filter fsmonitor hooks; do
     "$S/dev-cleanup" delete "$R/build-$d" --apply >"$T/del" 2>&1
     check "delete refuses build-$d (exit 1)" is "$?" 1
   done
@@ -3451,6 +3447,7 @@ EOF
     skip "git cannot make a worktree here: the commands that a repository names were not tested for worktrees"
     return
   fi
+  tgit "$W" worktree add -q --detach "$T/wt-gone" >/dev/null 2>&1 && rm -r "$T/wt-gone" # git still has its record
   tgit "$W" config core.fsmonitor "$T/monitor"
   tgit "$W" config core.hooksPath "$T/hooks"
   old "$W" "$T/wt-plain"
@@ -3459,7 +3456,9 @@ EOF
   check "a repository with a file-system monitor and a hooks folder of its own: the worktree report exits 0" is "$?" 0
   check "  neither the monitor nor a hook ran" is "$(ran)" 0
   check "  the old worktree is still reported: the monitor and the hooks are switched off for the look" has "$T/text" \
-    "^old .*$T/wt-plain (idle .* 0 changed"
+    "^old .*$T/wt-plain (idle [0-9]* days, no branch, at [0-9a-f]\{7\}; uncommitted: no; unpushed: no)\$"
+  check "  a worktree whose folder is gone has a line to look at its record, and no advice to prune: git worktree prune drops the record of every such worktree at once" test \
+    "$(grep -c "^attention .*$T/wt-gone (not a usable worktree: git has a record of it, " "$T/text")" = 1 -a "$(grep -c "worktree prune" "$T/text")" = 0
   echo "* filter=mark" >"$W/.git/info/attributes"
   tgit "$W" config filter.mark.clean "touch '$ran-worktree-filter'; cat"
   old "$W"
@@ -3475,15 +3474,177 @@ EOF
   unset CLEANUP_REPOS DERIVED_DATA_ROOT
 }
 
+# The worktrees of the report (CLEANUP_REPOS) get the look that the automatic cleanup gives a checkout
+# (satlib.checkout_look), so the two lists say the same of one checkout: whether it holds uncommitted files, and
+# unpushed commits, is yes, no or unknown, and any doubt is unknown. No line counts "0 changed" or "0 unpushed" where
+# git status shows nothing while work is there: a file that git was told not to look at, a new file in a repository
+# that hides new files from git status, a commit that only the reflog names, a rebase that waits with its autostash.
+# git is asked with -z: a name outside ASCII is the name on the disk, and its date counts.
+test_dev_cleanup_worktrees() {
+  new_env dev_cleanup_worktrees
+  local W=$T/repo d
+  # worktree uncommitted unpushed -> the report has an old line for the worktree with these two answers (each as a pattern)
+  old_line() { has "$T/out" "^old  *worktrees  *[0-9.]*GB $T/$1 (idle [0-9]* days, branch $1, at [0-9a-f]\{7\}; uncommitted: $2; unpushed: $3)\$"; }
+  if ! mkrepo "$W" || ! mkwt "$W" "$T/wt-clean"; then
+    skip "git cannot make a repository with a linked worktree here: the worktrees of the report were not tested"
+    return
+  fi
+  tgit "$W" config status.showUntrackedFiles no # the repository hides new files from git status
+  for d in skip assume new reflog rebase utf8 fresh; do mkwt "$W" "$T/wt-$d"; done
+  tgit "$T/wt-skip" update-index --skip-worktree App.swift && echo "let answer = 98" >"$T/wt-skip/App.swift"
+  tgit "$T/wt-assume" update-index --assume-unchanged App.swift && echo "let answer = 99" >"$T/wt-assume/App.swift"
+  echo x >"$T/wt-new/New.swift"
+  echo x >"$T/wt-reflog/Mine.swift" && tgit "$T/wt-reflog" add -A && tgit "$T/wt-reflog" commit -q -m "left behind" >/dev/null 2>&1 && tgit "$T/wt-reflog" reset -q --hard main
+  # A rebase that waits at its one commit, which is pushed, with the work that was in progress in its autostash.
+  echo "let answer = 49" >"$T/wt-rebase/App.swift" && tgit "$T/wt-rebase" commit -q -a -m "second" >/dev/null 2>&1 &&
+    tgit "$W" update-ref refs/remotes/origin/wt-rebase "$(tgit "$T/wt-rebase" rev-parse HEAD)" && echo "let answer = 50 // in progress" >"$T/wt-rebase/App.swift" &&
+    GIT_SEQUENCE_EDITOR="sed -i '' 's/^pick/edit/'" tgit "$T/wt-rebase" rebase -q -i --autostash HEAD~1 >/dev/null 2>&1
+  check "(the fixture: a rebase that waits, with an autostash, in a worktree in which git status shows nothing)" test -f "$W/.git/worktrees/wt-rebase/rebase-merge/autostash" -a \
+    -z "$(tgit "$T/wt-rebase" status --porcelain 2>/dev/null)"
+  echo x >"$T/wt-utf8/Café.swift" # a new file whose name is not ASCII
+  old "$W" "$T"/wt-*
+  echo "edited now" >"$T/wt-fresh/Café.swift" && touch -h -t 202001010000 "$T/wt-fresh" # only the date of that file says that someone works here
+  export CLEANUP_REPOS=$W
+  "$S/dev-cleanup" --only worktrees >"$T/out" 2>&1
+  check "a report of the worktrees exits 0" is "$?" 0
+  check "a worktree in which git status shows nothing, at a pushed commit: uncommitted and unpushed are no" old_line wt-clean no no
+  check "a file that git was told not to look at (skip-worktree), with an edit in it: uncommitted is unknown, and the line says why" old_line wt-skip \
+    "unknown (git was told not to look at a file in it (skip-worktree or assume-unchanged: App.swift))" no
+  check "  and so with assume-unchanged" old_line wt-assume "unknown (git was told not to look at a file in it (skip-worktree or assume-unchanged: App.swift))" no
+  check "a new file, in a repository that hides new files from git status: uncommitted is yes, with the file" old_line wt-new "yes (1 changed or new: New.swift)" no
+  check "a commit that only the reflog of the worktree still names: unpushed is yes" old_line wt-reflog no \
+    "yes (1 commit that it was at, on no remote-tracking branch: its reflog, ORIG_HEAD, REBASE_HEAD or FETCH_HEAD names them)"
+  check "a rebase that waits, with its autostash: both answers are unknown" has "$T/out" \
+    "^old  *worktrees .* $T/wt-rebase (idle [0-9]* days, no branch, at [0-9a-f]\{7\}; uncommitted: unknown (a rebase is in progress in it (rebase-merge in its git folder)); unpushed: unknown (a rebase is in progress in it (rebase-merge in its git folder)))\$"
+  check "a new file whose name is not ASCII: the line has its name as it is on the disk" old_line wt-utf8 "yes (1 changed or new: Café.swift)" no
+  check "a worktree in which such a file was changed just now is not idle: it has no line" hasnt "$T/out" "$T/wt-fresh"
+  check "no line counts changed files or unpushed commits: each answer is yes, no or unknown" hasnt "$T/out" "[0-9] changed,\|[0-9?] unpushed commits"
+  # The automatic cleanup says the same of each of them, word for word.
+  AUTO_CLEANUP_WORKTREE_REPOS=$W HEALTH_LOW_FREE_GB=0 "$S/auto-cleanup" >"$T/inventory" 2>&1
+  for d in clean skip assume new reflog rebase utf8; do
+    check "the report and the inventory of the automatic cleanup give the same two answers for wt-$d" test -n "$(sed -n "s|^old .* $T/wt-$d (.*; \(uncommitted: .*\))\$|\1|p" "$T/out")" -a \
+      "$(sed -n "s|^old .* $T/wt-$d (.*; \(uncommitted: .*\))\$|\1|p" "$T/out")" = "$(sed -n "s|^checkout .* $T/wt-$d (.*; \(uncommitted: .*\))\$|\1|p" "$T/inventory")"
+  done
+  "$S/dev-cleanup" --json --only worktrees >"$T/json" 2>/dev/null
+  check "--json: such a worktree is an item that is not safe to delete, without a command, and its reason has the two answers" is \
+    "$(jget "$T/json" "[it['$T/wt-skip'][k] for k in ('kind', 'safe_to_delete', 'delete_command')] + ['uncommitted: unknown (git was told not to look at a file in it' in it['$T/wt-skip']['reason'], it['$T/wt-skip']['size_bytes'] > 0]")" \
+    '["worktree", false, null, true, true]'
+  CLEANUP_REPOS=$T/wt-clean "$S/dev-cleanup" --only worktrees >"$T/out" 2>&1
+  check "a repository that is listed by the folder of one of its linked worktrees: its worktrees are reported all the same" old_line wt-new "yes (1 changed or new: New.swift)" no
+  # Where the look cannot be made, the report says so for the repository, and has no line for a worktree.
+  : >"$W/.git/info/grafts"
+  "$S/dev-cleanup" --only worktrees >"$T/out" 2>&1
+  rm "$W/.git/info/grafts"
+  check "a repository with a grafts file, in which nothing shows which commits are pushed: no worktree is listed, and one line says why" test "$(grep -c "^old " "$T/out")" = 0 -a \
+    "$(grep -c "^attention  *worktrees  *$W (it has a grafts file (info/grafts in its git folder), .*; look at its worktrees by hand)\$" "$T/out")" = 1
+  dc_py 'real = mod.satlib.git
+def older(args, *a):
+    return (0, "git version 2.30.1\n", "") if args == ["--version"] else real(args, *a)
+mod.satlib.git = older
+sys.exit(mod.main(["--only", "worktrees"]))' >"$T/out" 2>&1
+  check "a git that is older than 2.36: no worktree is looked at (exit 0), and one line says so" test "$?" = 0 -a "$(grep -c "^old " "$T/out")" = 0 -a \
+    "$(grep -c "^attention  *worktrees  *$W (its worktrees were not looked at: that takes git 2\.36 or newer, and the report asks git version 2\.30\.1 (/usr/bin/git); look at them by hand)\$" "$T/out")" = 1
+  unset CLEANUP_REPOS
+}
+
+# Between the look into a folder and its would-delete line, the report lists every open file and every command line
+# (lsof, ps) and measures the folder (du): that takes seconds to minutes. Git data that arrives in the folder
+# meanwhile, or a .git that is made above it, must keep it out of the would-delete lines. So the report looks once
+# more after those scans, right before it offers the folder: into the folder, and at the folders above it. And
+# `cleanup delete` looks once more right before the move to the Trash.
+test_dev_cleanup_late_git() {
+  new_env dev_cleanup_late_git
+  mktrash
+  local R=$HOME/roots/shared d rc lib=SourcePackages/checkouts/Lib
+  # when command arguments... -> dev-cleanup with these arguments, in which the shell command runs once: "scan" when it lists the processes, after its first look into the
+  # folders; "size" when it measures the folder $AT; "offer" right after it gave a folder its would-delete line (the checks of the report are over then)
+  late() {
+    WHEN=$1 THEN=$2 DC_ARGS="${*:3}" dc_py 'import subprocess
+ran = []
+def once():
+    if not ran:
+        ran.append(1)
+        subprocess.run(["/bin/bash", "-c", os.environ["THEN"]], check=True)
+def first(real):
+    def call(self, *a, **k):
+        if not a or a[0] == os.environ.get("AT", a[0]):
+            once()
+        return real(self, *a, **k)
+    return call
+def then(real):
+    def call(self, action, *a, **k):
+        real(self, action, *a, **k)
+        if action == "would-delete":
+            once()
+    return call
+when = os.environ["WHEN"]
+if when == "scan":
+    mod.Reporter.scan = first(mod.Reporter.scan)
+elif when == "size":
+    mod.Reporter.size = first(mod.Reporter.size)
+else:
+    mod.Reporter.emit = then(mod.Reporter.emit)
+sys.exit(mod.main(os.environ["DC_ARGS"].split()))'
+  }
+  # folder -> the shell command that puts the checkout of a package, with a draft, into a build folder, under the dates of long ago
+  arrives() { echo "mkdir -p '$1/$lib/.git' && echo 'a draft' >'$1/$lib/Draft.swift' && find '$1' -exec touch -h -t 202001010000 {} +"; }
+  mkdir -p "$R" && echo "made by satellites setup" >"$R/.satellites-root"
+  for d in scan size plain del-scan del-offer del-above del-plain; do mkdd "$R/build-$d"; done
+  old "$HOME/roots"
+  export DERIVED_DATA_ROOT=$R
+  late scan "$(arrives "$R/build-scan")" --json --only derived-data >"$T/out" 2>"$T/err"
+  check "a report in which the checkout of a package arrives in a build folder while the report lists the processes: it exits 0" is "$?" 0
+  check "  that build folder is not safe to delete and has no command: the report looked into it once more, after that scan" is \
+    "$(jget "$T/out" "[it['$R/build-scan'][k] for k in ('safe_to_delete', 'delete_command', 'why_not')]")" \
+    "[false, null, \"holds a git repository or checkout ($lib/.git); a person decides\"]"
+  check "  the build folders in which nothing changed are still safe to delete" is "$(jget "$T/out" "[it['$R/build-plain']['safe_to_delete'], it['$R/build-size']['safe_to_delete']]")" '[true, true]'
+  AT=$R/build-size late size "$(arrives "$R/build-size")" --json --only derived-data >"$T/out" 2>"$T/err"
+  check "  nor is one in which that arrives while the report measures it: the look comes after that too" is \
+    "$(jget "$T/out" "[it['$R/build-size'][k] for k in ('safe_to_delete', 'delete_command', 'why_not')]")" \
+    "[false, null, \"holds a git repository or checkout ($lib/.git); a person decides\"]"
+  rm -rf "$R/build-scan/SourcePackages" "$R/build-size/SourcePackages" && old "$R"
+  late scan "mkdir '$R/.git'" --json --only derived-data >"$T/out" 2>"$T/err"
+  rmdir "$R/.git"
+  check "a .git that is made in the folder above the build folders while the report lists the processes: none of the seven is safe to delete" is \
+    "$(jget "$T/out" "[len(d['items']), all([i['safe_to_delete'], i['delete_command'], i['why_not']] == [False, None, 'its root is a git checkout by now ($R holds a .git), so the report gives no delete command for it'] for i in d['items'])]")" \
+    "[7, true]"
+  late scan "mkdir '$HOME/roots/.git'" --only derived-data >"$T/text" 2>&1
+  rmdir "$HOME/roots/.git"
+  check "  nor with a .git that is made in a folder above that one: the text report has report lines, and no command" test \
+    "$(grep -c "^report  *derived-data .* (inside a git checkout by now ($HOME/roots holds a .git), so the report gives no delete command for it)\$" "$T/text")" = 7 -a \
+    "$(grep -c "^would-delete\|by hand:" "$T/text")" = 0
+  # cleanup delete runs the same checks, and one more look right before the move to the Trash.
+  old "$HOME/roots"
+  late scan "$(arrives "$R/build-del-scan")" delete "$R/build-del-scan" --apply >"$T/out" 2>&1
+  check "cleanup delete of a build folder in which the checkout of a package arrives while it lists the processes: refused (exit 1), with the reason" test "$?" = 1 -a \
+    "$(grep -c "refusing $R/build-del-scan: holds a git repository or checkout ($lib/.git); a person decides\. Nothing was moved or deleted\.\$" "$T/out")" = 1
+  check "  the folder is still in its root, with the draft" has "$R/build-del-scan/$lib/Draft.swift" "a draft"
+  late offer "$(arrives "$R/build-del-offer")" delete "$R/build-del-offer" --apply >"$T/out" 2>&1
+  check "  and of one in which that arrives after the last check of the report: the look right before the move to the Trash refuses it (exit 1)" test "$?" = 1 -a \
+    "$(grep -c "refusing $R/build-del-offer: holds a git repository or checkout ($lib/.git); a person decides\. Nothing was moved or deleted\.\$" "$T/out")" = 1
+  check "    that folder is still in its root, with the draft" has "$R/build-del-offer/$lib/Draft.swift" "a draft"
+  late offer "mkdir '$R/.git'" delete "$R/build-del-above" --apply >"$T/out" 2>&1
+  rc=$?
+  rmdir "$R/.git"
+  check "  a .git that is made above the build folder after the last check of the report: refused too (exit 1)" test "$rc" = 1 -a -d "$R/build-del-above/Build" -a \
+    "$(grep -c "refusing $R/build-del-above: its root is a git checkout by now ($R holds a .git), so the report gives no delete command for it\. Nothing was moved or deleted\.\$" "$T/out")" = 1
+  check "nothing went to the Trash" is "$(find "$HOME/.Trash" -mindepth 1 | wc -l | tr -d ' ')" 0
+  late offer "true" delete "$R/build-del-plain" --apply >"$T/out" 2>&1
+  check "a build folder in which nothing changed still goes to the Trash (exit 0)" test "$?" = 0 -a ! -e "$R/build-del-plain" -a -d "$HOME/.Trash/build-del-plain "*/Build/Intermediates.noindex
+  unset DERIVED_DATA_ROOT
+}
+
 # A build folder in which Xcode keeps only the Swift packages that it downloaded and its logs
 # (SourcePackages, Logs: no info.plist, no Build) is Xcode build output too. In a root that you
-# opted into it is offered like any idle build folder, after the same checks, and the automatic
-# cleanup deletes it. A folder that only has those names, or that holds anything else, is kept.
+# opted into it is offered like any idle build folder, after the same checks: so not while it holds
+# git data, as the checkouts and the repositories of its packages are. A folder that only has those
+# names, or that holds anything else, is kept. The automatic cleanup deletes nothing in such a
+# folder: SourcePackages and Logs are no parts.
 test_cleanup_packages_and_logs() {
   new_env cleanup_packages_and_logs
   mktrash
-  local R=$T/roots/shared X=$HOME/Library/Developer/Xcode/DerivedData d holder
-  packages() { # folder -> SourcePackages as Xcode leaves it: its workspace state, a bare copy, a clean checkout
+  local R=$HOME/roots/shared X=$HOME/Library/Developer/Xcode/DerivedData d holder
+  packages() { # folder -> SourcePackages as Xcode leaves it: its workspace state, a folder for its bare copies, a checkout
     mkdir -p "$1/SourcePackages/repositories/Pkg-1a2b3c" "$1/SourcePackages/checkouts" &&
       echo '{"version": 6}' >"$1/SourcePackages/workspace-state.json" && mkpkg "$1/SourcePackages/checkouts/Pkg"
   }
@@ -3494,45 +3655,48 @@ test_cleanup_packages_and_logs() {
   mkdir -p "$R"
   echo "made by satellites setup" >"$R/.satellites-root"
   config "# a round of the automatic cleanup that deletes needs a config file\n"
-  for d in packages both edited open marked; do
+  for d in packages both marked; do
     if ! packages "$R/App-$d"; then
       skip "git cannot make a repository here: build folders with only packages and logs were not tested"
       return
     fi
   done
   mkmark "$R/App-marked" build-folder # as satellites build-folder leaves a folder in which only packages were resolved
-  logs "$R/App-logs" && logs "$R/App-both" && logs "$R/App-more"
-  echo "let answer = 43 // my fix" >"$R/App-edited/SourcePackages/checkouts/Pkg/Sources/Lib.swift"
+  logs "$R/App-logs" && logs "$R/App-both" && logs "$R/App-more" && logs "$R/App-open"
+  # What Xcode keeps of its packages without a checkout or a repository of one: no git data.
+  mkdir -p "$R/App-state/SourcePackages/artifacts" && echo '{"version": 6}' >"$R/App-state/SourcePackages/workspace-state.json" && echo x >"$R/App-state/SourcePackages/artifacts/a.zip"
   mkdir -p "$R/App-more/Notes" "$R/App-names/SourcePackages" "$R/App-names/Logs/Build"
   echo "my notes" >"$R/App-more/Notes/todo.txt"
   echo x >"$R/App-names/Logs/Build/notes.txt" # only the names: nothing that Xcode writes there
   logs "$X/App-xcode"                         # Xcode's own DerivedData: not opted in
   old "$R" "$X"
-  (exec 3<"$R/App-open/SourcePackages/workspace-state.json"; echo open >"$T/held"; exec sleep 120) &
+  (exec 3<"$R/App-open/Logs/Build/1A2B.xcactivitylog"; echo open >"$T/held"; exec sleep 120) &
   holder=$!
   waitfor "$T/held"
   export DERIVED_DATA_ROOT=$R
   "$S/dev-cleanup" --only derived-data >"$T/out" 2>&1
   check "a report exits 0" is "$?" 0
-  for d in packages logs both; do
-    check "a build folder with only Xcode's ${d/both/packages and logs} gets a would-delete line" has "$T/out" \
-      "^would-delete derived-data .* $R/App-$d (idle 72h, not in use)$"
+  check "a build folder with only Xcode's logs gets a would-delete line" has "$T/out" "^would-delete derived-data .* $R/App-logs (idle 72h, not in use)$"
+  check "  with its command" has "$T/out" "by hand: $SAT_BIN cleanup delete $R/App-logs --apply$"
+  check "  and so does one with only what Xcode keeps of its packages besides their checkouts and repositories" has "$T/out" \
+    "^would-delete derived-data .* $R/App-state (idle 72h, not in use)$"
+  for d in packages both marked; do
+    check "with the checkout of a package in it, which is git data, such a folder is only reported (App-$d)" has "$T/out" \
+      "^report .*App-$d (holds a git repository or checkout (SourcePackages/checkouts/Pkg/.git); a person decides)$"
   done
-  check "  with its command" has "$T/out" "by hand: $SAT_BIN cleanup delete $R/App-packages --apply$"
-  check "such a folder that Satellites made, with its origin file, gets one too: that file is not something else" has "$T/out" \
-    "^would-delete derived-data .* $R/App-marked (idle 72h, not in use)$"
-  check "with an edit of yours in a package checkout it is only reported" has "$T/out" \
-    "^report .*App-edited (holds a Swift package checkout with local changes (SourcePackages/checkouts/Pkg)"
   check "in use, it is kept" has "$T/out" "^keep .*App-open (in use)"
   check "a folder that holds something else besides is not build output" has "$T/out" "^keep .*App-more (not Xcode DerivedData"
   check "a folder that only has the names is not build output" has "$T/out" "^keep .*App-names (not Xcode DerivedData"
   check "in Xcode's own DerivedData, which you did not list, it is only reported" has "$T/out" "^report .*App-xcode (idle "
   "$S/dev-cleanup" delete "$R/App-packages" --apply >"$T/del" 2>&1
-  check "cleanup delete moves one to the Trash (exit 0)" is "$?" 0
-  check "  whole, with its package checkout" test -f "$HOME/.Trash/App-packages "*/SourcePackages/checkouts/Pkg/Sources/Lib.swift
+  check "cleanup delete refuses the one with a package checkout (exit 1), and it is still there" test "$?" = 1 -a -f "$R/App-packages/SourcePackages/checkouts/Pkg/Sources/Lib.swift"
+  "$S/dev-cleanup" delete "$R/App-state" --apply >"$T/del" 2>&1
+  check "cleanup delete moves one without git data to the Trash (exit 0)" is "$?" 0
+  check "  whole" test -f "$HOME/.Trash/App-state "*/SourcePackages/workspace-state.json
   HEALTH_LOW_FREE_GB=0 "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "the automatic cleanup deletes only the one with the origin file of Satellites" emptied "$R/App-marked"
-  check "  the ones without it stay" test -d "$R/App-logs" -a -d "$R/App-both"
+  check "the automatic cleanup deletes nothing in a build folder that holds only packages, also with the origin file of Satellites: SourcePackages is no part" \
+    test -d "$R/App-marked/SourcePackages/checkouts/Pkg/.git" -a -f "$R/App-marked/SourcePackages/workspace-state.json"
+  check "  and nothing in the ones without it" test -d "$R/App-logs/Logs/Build" -a -d "$R/App-both/SourcePackages"
   kill "$holder" 2>/dev/null
   wait "$holder" 2>/dev/null
   unset DERIVED_DATA_ROOT
@@ -3545,7 +3709,7 @@ test_cleanup_packages_and_logs() {
 test_cleanup_traces() {
   new_env cleanup_traces
   mktrash
-  local P=$T/traces O=$T/other-traces F=$T/tmp holder d
+  local P=$HOME/traces O=$HOME/other-traces F=$HOME/tmp holder d
   trace() { # folder -> a .trace document as xctrace writes one: its recording template and a run folder at the top
     mkdir -p "$1/Trace1.run" "$1/instrument_data" && echo x >"$1/form.template" && echo x >"$1/Trace1.run/data"
   }
@@ -3601,9 +3765,9 @@ test_cleanup_traces() {
   HEALTH_LOW_FREE_GB=0 "$S/auto-cleanup" --apply --xcode-caches >"$T/out" 2>&1
   check "the automatic cleanup does not look for recordings: a round (exit 0) deletes none in a folder that you listed" \
     test "$?" = 0 -a -d "$P/slow-screen.trace" -a -f "$P/instrumentsC3D4.ktrace"
-  mkdir -p "$T/roots/shared/x.trace"
-  CLEANUP_TRACE_ROOTS=$T/roots/shared DERIVED_DATA_ROOT=$T/roots/shared "$S/dev-cleanup" --only instruments >"$T/out" 2>&1
-  check "a build-folder root is never a folder for recordings too" has "$T/out" "^refused .*$T/roots/shared (a build-folder root"
+  mkdir -p "$HOME/roots/shared/x.trace"
+  CLEANUP_TRACE_ROOTS=$HOME/roots/shared DERIVED_DATA_ROOT=$HOME/roots/shared "$S/dev-cleanup" --only instruments >"$T/out" 2>&1
+  check "a build-folder root is never a folder for recordings too" has "$T/out" "^refused .*$HOME/roots/shared (a build-folder root"
   kill "$holder" 2>/dev/null
   wait "$holder" 2>/dev/null
 
@@ -3611,16 +3775,6 @@ test_cleanup_traces() {
   # are only reported, unless you list it.
   local temp_report='mod.user_temp = lambda: os.environ["FAKE_TEMP"]
 sys.exit(mod.main(["--only", "instruments"]))'
-  dc_py() {
-    python3 -c 'import importlib.machinery, importlib.util, os, sys
-path = sys.argv[1]
-sys.argv = [path]
-sys.dont_write_bytecode = True
-loader = importlib.machinery.SourceFileLoader("dev_cleanup", path)
-mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("dev_cleanup", loader))
-loader.exec_module(mod)
-'"$1" "$S/dev-cleanup"
-  }
   FAKE_TEMP=$F CLEANUP_TRACE_ROOTS=$P dc_py "$temp_report" >"$T/out" 2>&1
   check "a raw recording in the temp folder is only reported" has "$T/out" "^report .*$F/instruments9Z.ktrace (idle 1h; "
   check "  it gets no would-delete line" hasnt "$T/out" "^would-delete .*instruments9Z"
@@ -3634,7 +3788,7 @@ loader.exec_module(mod)
 # versioned Cellar path, so they still work after `brew upgrade`.
 test_homebrew_paths() {
   new_env homebrew_paths
-  local B=$T/brew K R=$T/roots/shared sat line
+  local B=$T/brew K R=$HOME/roots/shared sat line
   K=$B/Cellar/satellites/9.9.9
   sat=$B/opt/satellites/libexec/bin/satellites
   mkdir -p "$K/libexec" "$B/opt" "$R"
@@ -3691,8 +3845,15 @@ time.sleep(300)' "$1" "$T/$2.pid" ${3:+alone} &
   waitfor "$T/$2.pid"
 }
 unhold() { kill "$(cat "$T/$1.pid")" && wait "$(cat "$T/$1.pid")" 2>/dev/null; rm -f "$T/$1.pid"; } # name -> ends the process of hold
-# folder -> 0 when a round deleted the build folder: an empty one is in its place, with an origin file of its own, which names it
-emptied() { [ "$(ls -A "$1" 2>/dev/null)" = .satellites-build ] && grep -q "^made by satellites auto-cleanup: build folder $(stat -f '%d:%i' "$1")$" "$1/.satellites-build"; }
+# folder -> 0 when a round deleted the build output in a build folder: no part is left in it, and none under a hidden name; the folder itself is there, with its own origin file
+PART_NAMES="Build/Intermediates.noindex Build/Products Index.noindex ModuleCache.noindex SDKStatCaches.noindex SymbolCache.noindex CompilationCache.noindex"
+cleaned() {
+  local part
+  for part in $PART_NAMES; do [ ! -e "$1/$part" ] || { echo "   $1/$part is still there" >&2; return 1; }; done
+  [ -z "$(find "$1" -maxdepth 1 -name '.satellites-deleting-*')" ] && grep -q "^made by satellites [a-z-]*: build folder $(stat -f '%d:%i' "$1")$" "$1/.satellites-build"
+}
+# folder -> a folder as Xcode makes one in its DerivedData: its info.plist, and build output in two parts
+xdd() { mkdd "$1" && mkdir -p "$1/Build/Products" && echo x >"$1/Build/Products/app"; }
 mkagent() { # [mode] -> the LaunchAgent file of the automatic cleanup, as setup writes it (not loaded)
   mkdir -p "$HOME/Library/LaunchAgents" &&
     sed -e "s#__SCRIPTS__#$S#g" -e "s#__HOME__#$HOME#g" -e "s#__MODE__#${1:-no-xcode-caches}#g" -e "s#__CONFIG__#$HOME/.config/satellites/config#g" \
@@ -3732,26 +3893,27 @@ test_build_folder_marker() {
   (cd "$T/Quiet" && "$S/build-folder" >/dev/null 2>"$T/err")
   check "without the automatic cleanup installed, build-folder says nothing about a folder it will not clean" [ ! -s "$T/err" ]
   mkagent
-  echo x >"$B/product"
+  built() { mkdir -p "$1/Build/Products" && echo x >"$1/Build/Products/app"; } # folder -> build output in it, in one of the parts that a round deletes
+  built "$B"
   old "$B"
   check "a second call prints the same folder" is "$(cd "$T/My App" && "$S/build-folder" 2>/dev/null)" "$B"
   check "  and gives the origin file the date of now: the folder counts as just used" [ -n "$(find "$B/.satellites-build" -mmin -5)" ]
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "  so a round keeps a folder that was idle for long, and is handed out again" [ -f "$B/product" ]
+  check "  so a round deletes nothing in a folder that was idle for long, and is handed out again" [ -f "$B/Build/Products/app" ]
   mkdir -p "$T/Other"
   mkdir -p "$R/Other-$(bfkey "$T/Other")/Build"
   B=$(cd "$T/Other" && "$S/build-folder" 2>"$T/err")
   check "a folder that held something before Satellites got it: build-folder prints it (exit 0)" is "$?" 0
   check "  it gets no origin file: Satellites did not see it empty" [ ! -e "$B/.satellites-build" ]
-  check "  and build-folder says that the automatic cleanup will not delete it, and why" has "$T/err" \
-    "^build-folder: the automatic cleanup will not delete $B: it has no .satellites-build file that Satellites wrote for it"
+  check "  and build-folder says that the automatic cleanup will not clean it, and why" has "$T/err" \
+    "^build-folder: the automatic cleanup will not clean $B: it has no .satellites-build file that Satellites wrote for it"
   # A copy of the origin file (a restore, two folders merged into one) names another folder.
   mkdir -p "$T/Copy"
   B=$R/Copy-$(bfkey "$T/Copy")
   mkdir -p "$B" && cp "$R/My App-$key/.satellites-build" "$B/" && echo "my file" >"$B/mine.txt" && old "$B"
   (cd "$T/Copy" && "$S/build-folder" >"$T/out" 2>"$T/err")
-  check "a folder with a copy of another folder's origin file: build-folder says that the cleanup will not delete it" has "$T/err" \
-    "^build-folder: the automatic cleanup will not delete $B: it has no .satellites-build file that Satellites wrote for it"
+  check "a folder with a copy of another folder's origin file: build-folder says that the cleanup will not clean it" has "$T/err" \
+    "^build-folder: the automatic cleanup will not clean $B: it has no .satellites-build file that Satellites wrote for it"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
   check "  and a round keeps it, however old" has "$B/mine.txt" "my file"
   # A file of that name that is there already is not ours, whatever it holds: it is never written again.
@@ -3760,15 +3922,15 @@ test_build_folder_marker() {
   mkdir -p "$B" && : >"$B/.satellites-build"
   (cd "$T/Half" && "$S/build-folder" >"$T/out" 2>"$T/err")
   check "an empty file with the name of the origin file, in a folder that holds nothing else: build-folder does not write it" [ ! -s "$B/.satellites-build" ]
-  check "  it says that the cleanup will not delete the folder" has "$T/err" \
-    "^build-folder: the automatic cleanup will not delete $B: it has no .satellites-build file that Satellites wrote for it"
+  check "  it says that the cleanup will not clean the folder" has "$T/err" \
+    "^build-folder: the automatic cleanup will not clean $B: it has no .satellites-build file that Satellites wrote for it"
   mkdir -p "$T/Theirs"
   B=$R/Theirs-$(bfkey "$T/Theirs")
   mkdir -p "$B" && echo "my notes, and nothing of Satellites" >"$T/notes" && ln "$T/notes" "$B/.satellites-build"
   (cd "$T/Theirs" && "$S/build-folder" >"$T/out" 2>"$T/err")
   check "a file of your own with that name, which is the folder's only entry: build-folder leaves it as it is" is "$(cat "$B/.satellites-build")" "my notes, and nothing of Satellites"
   check "  also under its other name (a hard link): nothing was written through it" is "$(cat "$T/notes")" "my notes, and nothing of Satellites"
-  check "  and the folder is not one that the cleanup deletes" has "$T/err" "^build-folder: the automatic cleanup will not delete $B: it has no .satellites-build file"
+  check "  and the folder is not one that the cleanup deletes" has "$T/err" "^build-folder: the automatic cleanup will not clean $B: it has no .satellites-build file"
   python3 -c 'import os, sys
 sys.path.insert(0, sys.argv[1])
 import satlib
@@ -3788,27 +3950,27 @@ except FileExistsError:
   check "  reached through a symlink, the checkout has the same build folder" is "$(cd "$T/link-app" && "$S/build-folder" 2>/dev/null)" "$B"
   "$S/auto-cleanup" >"$T/out" 2>&1
   check "  a round has no line for a build folder that holds nothing but its origin file: it would free nothing" hasnt "$T/out" "$B"
-  echo x >"$B/product" && old "$B"
+  built "$B" && old "$B"
   "$S/auto-cleanup" >"$T/out" 2>&1
-  check "  and sees that folder once a build wrote into it" has "$T/out" "^would-delete .* $B (build folder that Satellites made, idle "
+  check "  and sees that folder once a build wrote into it" has "$T/out" "^would-delete .* $B (build output in a build folder that Satellites made, idle [0-9]* h: Build/Products)$"
 
   # A shared build folder in which the automatic cleanup deletes nothing: build-folder says so.
   # It answers for the LaunchAgent that is installed: that one reads its config file, never the variables of a shell.
-  mkdir -p "$T/pre" "$T/Warn"
-  config "DERIVED_DATA_ROOT=$T/pre\n"
+  mkdir -p "$HOME/pre" "$T/Warn"
+  config "DERIVED_DATA_ROOT=$HOME/pre\n"
   B=$(cd "$T/Warn" && "$S/build-folder" 2>"$T/err")
   check "in a shared build folder that was there before, without the file of setup: build-folder prints the folder, with its origin file" \
-    test "$B" = "$T/pre/Warn-$(bfkey "$T/Warn")" -a -f "$B/.satellites-build"
-  check "  and says that the automatic cleanup will not delete it, and what adopts the shared folder" has "$T/err" \
-    "^build-folder: the automatic cleanup will not delete $B: nothing in $T/pre is cleaned: it has no .satellites-root file of Satellites (satellites setup --auto-cleanup adopts it)"
+    test "$B" = "$HOME/pre/Warn-$(bfkey "$T/Warn")" -a -f "$B/.satellites-build"
+  check "  and says that the automatic cleanup will not clean it, and what adopts the shared folder" has "$T/err" \
+    "^build-folder: the automatic cleanup will not clean $B: nothing in $HOME/pre is cleaned: it has no .satellites-root file of Satellites (satellites setup --auto-cleanup adopts it)"
   config "# a round that deletes needs a config file\n"
-  mkroot "$T/pre"
-  B=$(cd "$T/Warn" && DERIVED_DATA_ROOT=$T/pre "$S/build-folder" 2>"$T/err")
+  mkroot "$HOME/pre"
+  B=$(cd "$T/Warn" && DERIVED_DATA_ROOT=$HOME/pre "$S/build-folder" 2>"$T/err")
   check "a DERIVED_DATA_ROOT that only this shell has, which the LaunchAgent does not see: build-folder prints the folder there (exit 0)" \
-    test "$?" = 0 -a "$B" = "$T/pre/Warn-$(bfkey "$T/Warn")"
-  check "  and says that the automatic cleanup will not delete it: its LaunchAgent looks in another folder" has "$T/err" \
-    "^build-folder: the automatic cleanup will not delete $B: its LaunchAgent looks in $R, not in $T/pre (it reads DERIVED_DATA_ROOT from its config file $HOME/.config/satellites/config, not from this shell)"
-  config "DERIVED_DATA_ROOT=$T/pre\n"
+    test "$?" = 0 -a "$B" = "$HOME/pre/Warn-$(bfkey "$T/Warn")"
+  check "  and says that the automatic cleanup will not clean it: its LaunchAgent looks in another folder" has "$T/err" \
+    "^build-folder: the automatic cleanup will not clean $B: its LaunchAgent looks in $R, not in $HOME/pre (it reads DERIVED_DATA_ROOT from its config file $HOME/.config/satellites/config, not from this shell)"
+  config "DERIVED_DATA_ROOT=$HOME/pre\n"
   (cd "$T/Warn" && "$S/build-folder" >/dev/null 2>"$T/err")
   check "  with that folder in the config file, build-folder says nothing: a round cleans it" [ ! -s "$T/err" ]
   mkdir -p "$T/wt-real/inner" && ln -s "$T/wt-real/inner" "$T/worktrees" && mkroot "$T/wt-real/cache" && mkroot "$T/cache"
@@ -3816,50 +3978,51 @@ except FileExistsError:
   B=$(cd "$T/Warn" && "$S/build-folder" 2>"$T/err")
   check "a DERIVED_DATA_ROOT with .. in it, behind a symlink: build-folder prints the folder that the disk resolves it to" [ "$B" -ef "$T/wt-real/cache/Warn-$(bfkey "$T/Warn")" ]
   check "  and says that nothing there is cleaned: such a path can name two folders" has "$T/err" \
-    "^build-folder: the automatic cleanup will not delete $B: nothing in $T/worktrees/../cache is cleaned: its path holds \"..\""
+    "^build-folder: the automatic cleanup will not clean $B: nothing in $T/worktrees/../cache is cleaned: its path holds \"..\""
   config "DERIVED_DATA_ROOT=$X/\n"
   B=$(cd "$T/Warn" && "$S/build-folder" 2>"$T/err")
   check "DERIVED_DATA_ROOT names Xcode's own DerivedData, with a slash at its end: build-folder writes no file of setup there" test -d "$X" -a ! -e "$X/.satellites-root"
   check "  the path that it prints has one slash before the name" is "$B" "$X/Warn-$(bfkey "$T/Warn")"
-  check "  and it says why the automatic cleanup will not delete that folder" has "$T/err" \
-    "^build-folder: the automatic cleanup will not delete $B: nothing in $X is cleaned: it is in Xcode's own DerivedData"
+  check "  and it says why the automatic cleanup will not clean that folder" has "$T/err" \
+    "^build-folder: the automatic cleanup will not clean $B: nothing in $X is cleaned: it is in Xcode's own DerivedData"
   check "    in one line" is "$(wc -l <"$T/err" | tr -d ' ')" 1
   mkagent xcode-caches
   (cd "$T/Warn" && "$S/build-folder" >/dev/null 2>"$T/err")
-  check "  with the second opt-in, which clears Xcode's DerivedData by its own rule: build-folder does not say that the cleanup will not delete the folder" \
-    hasnt "$T/err" "will not delete"
-  check "    it says, in one line, that the folder goes as one of Xcode's caches, and that Xcode's DerivedData is no shared build folder of Satellites" test \
-    "$(grep -c "^build-folder: the automatic cleanup deletes $B as one of Xcode's caches (--xcode-caches), and not as a build folder of Satellites: it is in Xcode's own DerivedData, which is never a shared build folder of Satellites" "$T/err")" = 1 -a "$(wc -l <"$T/err" | tr -d ' ')" = 1
+  check "  with the second opt-in, which clears Xcode's DerivedData by its own rule: build-folder does not say that the cleanup will not clean the folder" \
+    hasnt "$T/err" "will not clean"
+  check "    it says, in one line, that the folder is cleaned as a folder of Xcode once Xcode's info.plist is in it, and that Xcode's DerivedData is no shared build folder of Satellites" test \
+    "$(grep -c "^build-folder: the automatic cleanup cleans $B as a folder of Xcode's DerivedData (--xcode-caches), once Xcode's info.plist is in it, and not as a build folder of Satellites: it is in Xcode's own DerivedData, which is never a shared build folder of Satellites" "$T/err")" = 1 -a "$(wc -l <"$T/err" | tr -d ' ')" = 1
   # In Xcode's DerivedData that rule alone answers: also for a folder that held something before, where only this shell names Xcode's DerivedData.
   mkdir -p "$T/Held" && mkdir -p "$X/Held-$(bfkey "$T/Held")/Build"
   config "# a round that deletes needs a config file\n"
   B=$(cd "$T/Held" && DERIVED_DATA_ROOT=$X "$S/build-folder" 2>"$T/err")
   check "    for a folder there that held something before, and that only this shell names: the same line, with no other reason" test \
-    "$(grep -c "^build-folder: the automatic cleanup deletes $B as one of Xcode's caches (--xcode-caches), and not as a build folder of Satellites: it is in Xcode's own DerivedData, which is never a shared build folder of Satellites" "$T/err")" = 1 -a "$(wc -l <"$T/err" | tr -d ' ')" = 1
+    "$(grep -c "^build-folder: the automatic cleanup cleans $B as a folder of Xcode's DerivedData (--xcode-caches), once Xcode's info.plist is in it, and not as a build folder of Satellites: it is in Xcode's own DerivedData, which is never a shared build folder of Satellites" "$T/err")" = 1 -a "$(wc -l <"$T/err" | tr -d ' ')" = 1
   # A folder inside Xcode's DerivedData, and a symlink that leads into it, are no shared build folder either.
   mkdir -p "$X/shared" && ln -s "$X/shared" "$HOME/dd-link"
   for n in "$X/shared" "$HOME/dd-link"; do
     config "DERIVED_DATA_ROOT=$n\n"
     B=$(cd "$T/Warn" && "$S/build-folder" 2>"$T/err")
-    check "DERIVED_DATA_ROOT=$n, with the second opt-in: build-folder says that it is in Xcode's own DerivedData, in one line" test \
-      "$(grep -c "^build-folder: the automatic cleanup deletes $B only with the whole folder that holds it in Xcode's DerivedData, as one of Xcode's caches (--xcode-caches), and not as a build folder of Satellites: it is in Xcode's own DerivedData" "$T/err")" = 1 -a "$(wc -l <"$T/err" | tr -d ' ')" = 1
-    check "  it does not say that the folder goes by itself: a round deletes whole folders directly in Xcode's DerivedData" hasnt "$T/err" "deletes $B as one of Xcode's caches"
+    check "DERIVED_DATA_ROOT=$n, with the second opt-in: build-folder says that nothing in it is cleaned, as it is in Xcode's own DerivedData, in one line" test \
+      "$(grep -c "^build-folder: the automatic cleanup will not clean $B: nothing in $n is cleaned: it is in Xcode's own DerivedData, which is never a shared build folder of Satellites" "$T/err")" = 1 -a "$(wc -l <"$T/err" | tr -d ' ')" = 1
+    check "  it does not say that the folder is cleaned as a folder of Xcode: the second opt-in looks at the folders directly in Xcode's DerivedData, and at none deeper in it" hasnt "$T/err" "cleans $B"
     check "  and writes no file of setup there" [ ! -e "$X/shared/.satellites-root" ]
   done
   # The option is the one of the job that launchd has loaded. Where launchctl does not show it, build-folder does not guess.
   echo local.satellites.auto-cleanup >>"$STUB_STATE/loaded" # loaded, and launchctl shows no arguments for it
-  (cd "$T/Warn" && "$S/build-folder" >/dev/null 2>"$T/err")
+  config "DERIVED_DATA_ROOT=$X\n"
+  B=$(cd "$T/Warn" && "$S/build-folder" 2>"$T/err")
   check "a loaded job whose option launchctl does not show, and a build folder in Xcode's DerivedData: build-folder says that it is unknown whether the cleanup deletes it" \
-    has "$T/err" "^build-folder: it is unknown whether the automatic cleanup deletes $B as one of Xcode's caches (launchctl does not show the option of its loaded job)"
+    has "$T/err" "^build-folder: it is unknown whether the automatic cleanup cleans $B as a folder of Xcode's DerivedData (launchctl does not show the option of its loaded job)"
   mkdir -p "$STUB_STATE/jobs" && printf '%s\n' "$S/auto-cleanup" --apply --no-xcode-caches >"$STUB_STATE/jobs/local.satellites.auto-cleanup"
   (cd "$T/Warn" && "$S/build-folder" >/dev/null 2>"$T/err")
   check "a loaded job that runs without Xcode's caches, while its file has them (a reload that failed): build-folder answers for the loaded job" \
-    has "$T/err" "^build-folder: the automatic cleanup will not delete $B: nothing in $HOME/dd-link is cleaned: it is in Xcode's own DerivedData"
+    has "$T/err" "^build-folder: the automatic cleanup will not clean $B: nothing in $X is cleaned: it is in Xcode's own DerivedData"
   mkagent
   printf '%s\n' "$S/auto-cleanup" --apply --xcode-caches >"$STUB_STATE/jobs/local.satellites.auto-cleanup"
   (cd "$T/Warn" && "$S/build-folder" >/dev/null 2>"$T/err")
-  check "  and the other way round (the file without them, the loaded job with them): it does not say that the cleanup will not delete the folder" test \
-    "$(grep -c "will not delete" "$T/err")" = 0 -a "$(grep -c "^build-folder: the automatic cleanup deletes $B only with the whole folder that holds it in Xcode's DerivedData, as one of Xcode's caches" "$T/err")" = 1
+  check "  and the other way round (the file without them, the loaded job with them): it does not say that the cleanup will not clean the folder" test \
+    "$(grep -c "will not clean" "$T/err")" = 0 -a "$(grep -c "^build-folder: the automatic cleanup cleans $B as a folder of Xcode's DerivedData (--xcode-caches), once Xcode's info.plist is in it" "$T/err")" = 1
   : >"$STUB_STATE/loaded" && rm -f "$STUB_STATE/jobs/local.satellites.auto-cleanup" "$HOME/dd-link"
   # With the second opt-in a round deletes folders directly in Xcode's DerivedData, and none while a symlink leads to
   # that folder (it was moved to another disk): build-folder does not say then that the folder goes.
@@ -3867,8 +4030,8 @@ except FileExistsError:
   mv "$X" "$T/dd-moved" && ln -s "$T/dd-moved" "$X"
   config "DERIVED_DATA_ROOT=$X\n"
   B=$(cd "$T/Warn" && "$S/build-folder" 2>"$T/err")
-  check "Xcode's DerivedData is a symlink, and the shared build folder, with the second opt-in: build-folder says that the cleanup will not delete the folder, and why" has "$T/err" \
-    "^build-folder: the automatic cleanup will not delete $B: nothing in $X is cleaned: it is not a real folder, or a symlink leads to it ($T/dd-moved)\. satellites cleanup lists it\.$"
+  check "Xcode's DerivedData is a symlink, and the shared build folder, with the second opt-in: build-folder says that the cleanup will not clean the folder, and why" has "$T/err" \
+    "^build-folder: the automatic cleanup will not clean $B: nothing in $X is cleaned: it is not a real folder, or a symlink leads to it ($T/dd-moved)\. satellites cleanup lists it\.$"
   check "  in one line" is "$(wc -l <"$T/err" | tr -d ' ')" 1
   rm "$X" && mv "$T/dd-moved" "$X"
   mkagent
@@ -3891,23 +4054,23 @@ except FileExistsError:
   waitfor "$STUB_STATE/calls" "xcodebuild-real build -scheme Long"
   old "$B"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "while xcodebuild runs in a build folder of Satellites, the cleanup keeps it, however old its files are" [ -f "$B/product" ]
+  check "while xcodebuild runs in a build folder of Satellites, the cleanup keeps it, however old its files are" [ -f "$B/Build/Products/app" ]
   touch "$T/release"
   wait "$bg"
   old "$B"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "once xcodebuild has ended, and the folder is idle again, a round deletes it: everything in it is gone" [ ! -e "$B/product" ]
-  # A build that kept the path, and does not ask build-folder again, must not get a folder that is never cleaned.
-  check "  an empty folder is in its place, with an origin file of its own" emptied "$B"
+  check "once xcodebuild has ended, and the folder is idle again, a round deletes the build output in it" [ ! -e "$B/Build/Products" ]
+  # A build that kept the path, and does not ask build-folder again, still builds in a folder that is cleaned: the folder is the same one.
+  check "  the folder itself is still there, with its origin file" cleaned "$B"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "  a later round leaves that empty folder as it is, and has no line for it" test -d "$B" -a "$(grep -c "$B" "$T/out")" = 0
+  check "  a later round has no line for it: nothing is left in it that a round deletes" test -d "$B" -a "$(grep -c "$B" "$T/out")" = 0
   "$S/xcodebuild-lock" build -scheme Again -derivedDataPath "$B" >"$T/out" 2>&1
-  mkdir -p "$B/Build" && echo x >"$B/Build/app" && old "$B" # what that build wrote, long ago
+  built "$B" && old "$B" # what that build wrote, long ago
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "  a build that named the path again wrote into it: once that is idle, a round deletes it too" has "$T/out" "^deleted .* $B (build folder that Satellites made, idle "
-  check "    and leaves the empty folder again" emptied "$B"
+  check "  a build that named the path again wrote into it: once that is idle, a round deletes it too" has "$T/out" "^deleted .* $B (build output in a build folder that Satellites made, idle [0-9]* h: Build/Products)$"
+  check "    and leaves the folder again" cleaned "$B"
   "$S/dev-cleanup" --only derived-data >"$T/out" 2>&1
-  check "  satellites cleanup has no line for such an empty folder" hasnt "$T/out" "$B"
+  check "  satellites cleanup offers nothing for what is left of it, an empty Build folder and the origin file: that is no build output by its rules" has "$T/out" "^keep .* $B (not Xcode DerivedData"
 
   # A round holds the lock of a folder alone while it looks at it. A build that asks for the folder then gives the
   # origin file the date of now before it waits for that lock: the round reads the date again before it moves the folder away.
@@ -3926,20 +4089,23 @@ except FileExistsError:
   wait "$bg"
   check "  once the lock is free, it prints the folder (exit 0)" test "$?" = 0 -a "$(cat "$T/waits-out")" = "$B"
   # Both together: a round whose look at the folder takes seconds, and a build that asks for the folder meanwhile.
-  echo x >"$B/product" && old "$B"
-  SLOW=$(stat -f %i "$B") ac_py 'import time
+  built "$B" && old "$B"
+  SLOW=$(stat -f %i "$B") LOOKING=$T/looking ac_py 'import time
 real = ac.look
-def slow(fd):
-    out = real(fd)
-    time.sleep(3 if os.fstat(fd).st_ino == int(os.environ["SLOW"]) else 0)
+def slow(fd, *more):
+    out = real(fd, *more)
+    if os.fstat(fd).st_ino == int(os.environ["SLOW"]):
+        with open(os.environ["LOOKING"], "w") as f:
+            f.write("the round looks at the folder\n")
+        time.sleep(3)
     return out
 ac.look = slow
 sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1 &
   bg=$!
-  sleep 1
+  waitfor "$T/looking"
   check "a build that asks for its folder while a round looks at that folder gets it (exit 0)" is "$(cd "$T/Waits" && "$S/build-folder" 2>/dev/null)" "$B"
   wait "$bg"
-  check "  with all that was in it: the round saw that the folder was handed out, and kept it" [ -f "$B/product" ]
+  check "  with all that was in it: the round saw that the folder was handed out, and deleted nothing in it" [ -f "$B/Build/Products/app" ]
 
   # test-change: its build folder gets the origin file, and stays locked until test-change ends.
   mkdir -p "$T/app/bin"
@@ -3965,13 +4131,13 @@ sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1 &
   unset XCODEBUILD_REAL BUILD_LOCK_SLOTS HEALTH_LOW_FREE_GB
 }
 
-# One round. Without --apply it only says what it would delete. With --apply it deletes whole
-# build folders with the origin file, in which nothing changed for 72 hours, and nothing else:
-# no folder without that file or with a copy of it, no symlink, no archive, nothing in use, and
-# nothing inside a build folder that stays.
+# One round. Without --apply it only says what it would delete. With --apply it deletes the
+# build output (the listed parts: auto_cleanup_parts) in build folders with the origin file, in
+# which nothing changed for 72 hours, and nothing else: nothing in a folder without that file or
+# with a copy of it, no symlink, no archive, nothing in use, and never the build folder itself.
 test_auto_cleanup_folders() {
   new_env auto_cleanup_folders
-  local R=$HOME/.derived E=$T/elsewhere before d holder
+  local R=$HOME/.derived E=$T/elsewhere before d n holder
   tree() { find "$HOME/.derived" "$E" "$HOME/.Trash" 2>/dev/null | LC_ALL=C sort; }
   export HEALTH_LOW_FREE_GB=0
   config "# a round that deletes needs a config file\n"
@@ -3981,18 +4147,20 @@ test_auto_cleanup_folders() {
   cp -Rp "$R/old" "$R/copied" # a copy of a build folder: its origin file names the other folder
   mkbuilt "$R/fresh" 10
   mkbuilt "$R/three-days" 71
-  mkdir -p "$R/unmarked/Build" "$R/notes" "$R/old/Build/deep/er" "$R/archive/Build/MyApp.xcarchive" "$R/forged/Build" "$R/old/Build/ro/inner"
+  mkdir -p "$R/unmarked/Build" "$R/notes" "$R/old/Build/Products/deep/er" "$R/archive/Build/Products/MyApp.xcarchive" "$R/forged/Build" "$R/old/Build/Products/ro/inner" \
+    "$R/old/Logs" "$R/old/SourcePackages/artifacts" "$R/old/test-change-runs/run-1"
+  echo "a log" >"$R/old/Logs/build.log" && echo "kept" >"$R/old/SourcePackages/artifacts/a" && echo complete >"$R/old/test-change-runs/run-1/.satellites-run" && echo "top" >"$R/old/top.txt"
   echo "my only copy" >"$R/notes/plan.txt"
   echo "not from satellites" >"$R/forged/.satellites-build" # a file of that name with other words proves nothing
   echo "outside" >"$E/outside/keep.txt"
   mkbuilt "$E/target"
   ln -s "$E/target" "$R/link"                    # a symlink in the shared build folder
-  ln -s "$E/outside" "$R/old/Build/out"          # a symlink inside a folder that goes
-  ln -s "$E/shut" "$R/old/Build/shut"            # one to a folder that cannot be opened
-  ln -s nothing-here "$R/old/Build/dangling"
-  echo x >"$R/old/Build/deep/er/read-only" && chmod 444 "$R/old/Build/deep/er/read-only"
-  echo x >"$R/old/Build/ro/inner/f" && chmod 555 "$R/old/Build/ro/inner" "$R/old/Build/ro" # folders without write permission, as some package tools leave them
-  mkfifo "$R/old/Build/pipe"
+  ln -s "$E/outside" "$R/old/Build/Products/out"          # a symlink inside a part that goes
+  ln -s "$E/shut" "$R/old/Build/Products/shut"            # one to a folder that cannot be opened
+  ln -s nothing-here "$R/old/Build/Products/dangling"
+  echo x >"$R/old/Build/Products/deep/er/read-only" && chmod 444 "$R/old/Build/Products/deep/er/read-only"
+  echo x >"$R/old/Build/Products/ro/inner/f" && chmod 555 "$R/old/Build/Products/ro/inner" "$R/old/Build/Products/ro" # folders without write permission, as some package tools leave them
+  mkfifo "$R/old/Build/Products/pipe"
   chmod 000 "$E/shut"
   old "$R/unmarked" "$R/notes" "$R/old" "$R/archive" "$R/forged" "$R/copied"
   hold "$R/open" open
@@ -4000,9 +4168,9 @@ test_auto_cleanup_folders() {
   "$S/auto-cleanup" >"$T/out" 2>&1
   check "a round without --apply exits 0" is "$?" 0
   check "  it names the idle build folder that it would delete, with its size and its idle time" has "$T/out" \
-    "^would-delete  *[0-9.]*GB $R/old (build folder that Satellites made, idle [0-9]* h)$"
+    "^would-delete  *[0-9.]*GB $R/old (build output in a build folder that Satellites made, idle [0-9]* h: Build/Products)$"
   check "  and nothing else" is "$(grep -c '^would-delete ' "$T/out")" 1
-  check "  it says why a folder with an Xcode archive stays" has "$T/out" "^kept  *$R/archive (it holds an Xcode archive)$"
+  check "  it says why a folder with an Xcode archive in a part stays" has "$T/out" "^kept  *$R/archive (it holds an Xcode archive (Build/Products/MyApp.xcarchive): no part of this build folder goes while that is there)$"
   check "  and why a folder that is one stays" has "$T/out" "^kept  *$R/Release.xcarchive (it is an Xcode archive, by its name)$"
   check "  the last line: what it would delete, the free space, that nothing was deleted, and the command that deletes it (with the setting that this shell gave the round)" has "$T/out" \
     "^done: would delete 1 item, [0-9.]* GB by size; [0-9.]* GB free\. Nothing was deleted\. This deletes it: HEALTH_LOW_FREE_GB=0 $SAT_BIN auto-cleanup --apply --no-xcode-caches$"
@@ -4012,28 +4180,30 @@ test_auto_cleanup_folders() {
   check "--dry-run is the same round" has "$T/out" "^done: would delete 1 item"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
   check "a round with --apply exits 0" is "$?" 0
-  check "it deleted the build folder that Satellites made, idle for more than 72 hours, also the folders in it without write permission" [ ! -e "$R/old/Build" ]
-  check "  an empty folder with an origin file of its own is in its place: a build that kept the path gets a folder that is cleaned again" emptied "$R/old"
+  check "it deleted the build output in the build folder that Satellites made, idle for more than 72 hours, also the folders in it without write permission" [ ! -e "$R/old/Build/Products" ]
+  check "  the build folder itself is still there, with its origin file: a build that kept the path gets a folder that is cleaned again" cleaned "$R/old"
+  check "  and so is everything else in it: its logs, its packages, the results of test-change, a file at its top" test \
+    "$(cat "$R/old/Logs/build.log" "$R/old/SourcePackages/artifacts/a" "$R/old/test-change-runs/run-1/.satellites-run" "$R/old/top.txt" | tr '\n' ' ')" = "a log kept complete top "
   check "  what a symlink inside it pointed to is still there" has "$E/outside/keep.txt" "outside"
   check "a folder without the origin file is never touched, however old" [ -d "$R/unmarked/Build" ]
   check "  nor one that is not build output" has "$R/notes/plan.txt" "my only copy"
   check "  nor one whose file of that name holds other words" [ -d "$R/forged/Build" ]
-  check "  nor a copy of a build folder, whose origin file names the other folder" [ -d "$R/copied/Build" ]
-  check "a build folder that changed 10 hours ago is kept" [ -d "$R/fresh/Build" ]
-  check "  and one that changed 71 hours ago" [ -d "$R/three-days/Build" ]
-  check "a build folder that is locked is kept: in use" [ -d "$R/open/Build" ]
-  check "a build folder that holds an Xcode archive is kept" [ -d "$R/archive/Build/MyApp.xcarchive" ]
-  check "  and so is one that is an Xcode archive, by its name" [ -d "$R/Release.xcarchive/Build" ]
-  check "a symlink in the shared build folder is never followed" test -L "$R/link" -a -d "$E/target/Build"
+  check "  nor a copy of a build folder, whose origin file names the other folder" [ -d "$R/copied/Build/Products" ]
+  check "a build folder that changed 10 hours ago is kept" [ -d "$R/fresh/Build/Products" ]
+  check "  and one that changed 71 hours ago" [ -d "$R/three-days/Build/Products" ]
+  check "a build folder that is locked is kept: in use" [ -d "$R/open/Build/Products" ]
+  check "a build folder that holds an Xcode archive in a part keeps that part, and every other one" [ -f "$R/archive/Build/Products/app" ] && check "  (the archive)" [ -d "$R/archive/Build/Products/MyApp.xcarchive" ]
+  check "  and so is one that is an Xcode archive, by its name" [ -d "$R/Release.xcarchive/Build/Products" ]
+  check "a symlink in the shared build folder is never followed" test -L "$R/link" -a -d "$E/target/Build/Products"
   check "nothing else is gone, and nothing is new: no hidden folder is left, and nothing is in the Trash" is \
-    "$(tree)" "$(printf '%s\n' "$before" | grep -v "^$R/old/[^.]")"
-  check "one line for the deleted folder, with its size" has "$T/out" "^deleted  *[0-9.]*GB $R/old (build folder that Satellites made, idle [0-9]* h)$"
+    "$(tree)" "$(printf '%s\n' "$before" | grep -v "^$R/old/Build/Products")"
+  check "one line for the deleted folder, with its size" has "$T/out" "^deleted  *[0-9.]*GB $R/old (build output in a build folder that Satellites made, idle [0-9]* h: Build/Products)$"
   check "  the last line: what was deleted, and the free space" has "$T/out" "^done: deleted 1 item, [0-9.]* GB by size; [0-9.]* GB free\.$"
   check "the log holds the lines, each with its time" has "$(aclog)" "^20[0-9-]* [0-9:]* deleted  *[0-9.]*GB $R/old "
   check "  it starts with the Satellites first line" is "$(head -1 "$(aclog)")" "# Satellites log file. Satellites may move it to <name>.1 when it is large."
   unhold open
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "once nothing holds the lock, the next round deletes that folder" emptied "$R/open"
+  check "once nothing holds the lock, the next round deletes the build output in that folder" cleaned "$R/open"
 
   # In use: a process that has a file open in a build folder of Satellites, or names it, keeps it, as it keeps a folder of Xcode.
   mkbuilt "$R/reader"
@@ -4084,7 +4254,7 @@ def late(self, path, *folder):
 ac.Round.in_use = late
 sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
   check "a folder whose origin file got the date of now while the round looked at it (a build waits for its lock): the round keeps it" [ -f "$R/asked-late/Build/Products/app" ]
-  check "  the folders that nobody uses went in that round" test ! -e "$R/reader/Build" -a ! -e "$R/idle-now/Build"
+  check "  the folders that nobody uses went in that round" test ! -e "$R/reader/Build/Products" -a ! -e "$R/idle-now/Build/Products"
 
   # While less than the LOW-DISK line of satellites health is free: 6 hours, the oldest first.
   mkbuilt "$R/two-hours" 2
@@ -4092,7 +4262,7 @@ sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
   check "below the LOW-DISK line a round would delete what was idle 6 hours, the oldest first; never what changed 2 hours ago" is \
     "$(sed -n "s|^would-delete .* $R/\([a-z-]*\) (.*|\1|p" "$T/out" | tr '\n' ' ')" "three-days fresh "
   check "  each of those lines says that it holds only while the disk stays that full: a round frees space as it goes" is \
-    "$(grep -c "^would-delete .* (build folder that Satellites made, idle [0-9]* h; only while less is free than the LOW-DISK line: the oldest first, until enough is free)$" "$T/out")" 2
+    "$(grep -c "^would-delete .* (build output in a build folder that Satellites made, idle [0-9]* h; only while less is free than the LOW-DISK line: the oldest first, until enough is free: Build/Products)$" "$T/out")" 2
   check "  and the last line counts them apart" has "$T/out" "^done: would delete 2 items (2 of them only while the disk is nearly full), "
   HEALTH_LOW_FREE_GB=1 ac_py 'low = [True]
 ac.free_bytes = lambda path: 0 if low[0] else 10 ** 15
@@ -4102,21 +4272,21 @@ def then_enough(*a):
     low[0] = False
 ac.remove_tree = then_enough
 sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
-  check "with --apply the oldest one goes; once enough is free again, the next one stays" test ! -e "$R/three-days/Build" -a -d "$R/fresh/Build"
-  check "  its line says which rule deleted it" has "$T/out" "^deleted .* $R/three-days (build folder that Satellites made, idle [0-9]* h; less is free than the LOW-DISK line)$"
+  check "with --apply the oldest one goes; once enough is free again, the next one stays" test ! -e "$R/three-days/Build/Products" -a -d "$R/fresh/Build/Products"
+  check "  its line says which rule deleted it" has "$T/out" "^deleted .* $R/three-days (build output in a build folder that Satellites made, idle [0-9]* h; less is free than the LOW-DISK line: Build/Products)$"
   HEALTH_LOW_FREE_GB=99999999 "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "far below the line: everything idle 6 hours goes, and the folder that changed 2 hours ago stays" test ! -e "$R/fresh/Build" -a -d "$R/two-hours/Build"
+  check "far below the line: everything idle 6 hours goes, and the folder that changed 2 hours ago stays" test ! -e "$R/fresh/Build/Products" -a -d "$R/two-hours/Build/Products"
 
-  # Whole folders only: nothing goes from inside a build folder that stays.
+  # The listed parts only: nothing else goes from inside a build folder, whether its parts stay or go.
   local L=$R/two-hours/Logs/Test U=$R/two-hours/test-change-runs
   mkdir -p "$L/old.xcresult/Data" "$U/run-1"
   echo complete >"$U/run-1/.satellites-run"
   old "$L/old.xcresult" "$U/run-1"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "a round deletes whole build folders only: an old test result in a build folder that stays is kept" [ -d "$L/old.xcresult/Data" ]
+  check "a round deletes the listed parts only: an old test result in the logs of a build folder is kept" [ -d "$L/old.xcresult/Data" ]
   check "  and so is a finished test-change run" [ -f "$U/run-1/.satellites-run" ]
 
-  # The origin file is removed last: a delete that dies halfway leaves a folder that the next round can prove.
+  # A delete that dies halfway leaves the part under its hidden name, in its own build folder: the next round finishes it.
   mkbuilt "$R/dies"
   ac_py 'real = ac.os.unlink
 def dies(name, *a, **k):
@@ -4126,9 +4296,9 @@ def dies(name, *a, **k):
 ac.os.unlink = dies
 sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
   check "a delete that dies halfway: the round ends with exit 1" is "$?" 1
-  d=$(ls -d "$R"/.satellites-deleting-*)
-  check "  the folder is left under its hidden name, with its origin file" [ -f "$d/.satellites-build" ]
-  check "  a line that starts with failed says so" has "$T/out" "^failed  *$d (was $R/dies: it could not be removed ("
+  d=$(ls -d "$R"/dies/.satellites-deleting-part-*)
+  check "  the part is left under its hidden name, at the top of its own build folder" test -f "$d/app" -a "$(printf '%s' "${d##*/}" | grep -c '^\.satellites-deleting-part-[0-9a-f]\{16\}$')" = 1
+  check "  a line that starts with failed says so, and names the part that it was" has "$T/out" "^failed  *$d (was Build/Products: it could not be removed ("
   check "  the last line counts it" has "$T/out" "^done: deleted 0 items, [0-9.]* GB by size; [0-9.]* GB free\. 1 failed "
   check "  the log ends with both lines" is "$(tail -2 "$(aclog)" | grep -c " failed  *$d \| done: deleted 0 items.* 1 failed ")" 2
   "$S/auto-cleanup" >"$T/out" 2>&1
@@ -4136,39 +4306,46 @@ sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
   check "  the next round removes it (exit 0)" test "$?" = 0 -a ! -e "$d"
   check "  and its line has the size too" has "$T/out" "^deleted  *[0-9.]*GB $d (the rest of a delete that an earlier round began)$"
-  # What an earlier round left under a hidden name is checked like any folder before it goes: a lock that someone
-  # holds, an Xcode archive that is in it now, or an open file keeps it, and the round says so. It is never removed then.
-  for d in aa bb cc; do mkbuilt "$R/.satellites-deleting-00000000000000$d"; done
-  d=$R/.satellites-deleting-00000000000000
-  mkdir -p "${d}bb/New.xcarchive"
-  hold "${d}aa" rest
-  (exec 3<"${d}cc/Build/Products/app"; echo open >"$T/held-rest"; exec sleep 120) &
+  # What an earlier round left under a hidden name is looked at like any part before it goes: a lock that another round
+  # holds on it, an Xcode archive that is in it now, or a file that is open in its build folder keeps it, and the round
+  # says so. It is never removed then.
+  mkbuilt "$R/rests"
+  d=$R/rests/.satellites-deleting-part-00000000000000
+  for n in aa bb cc; do mkdir -p "$d$n/Debug" && echo x >"$d$n/Debug/app"; done
+  mkdir -p "${d}bb/New.xcarchive" && old "$R/rests"
+  hold "${d}aa" rest alone
+  (exec 3<"${d}cc/Debug/app"; echo open >"$T/held-rest"; exec sleep 120) &
   holder=$!
   waitfor "$T/held-rest"
   "$S/auto-cleanup" >"$T/out" 2>&1
-  check "the rest of a delete that someone has locked, that holds an Xcode archive now, or in which a file is open: a round without --apply names none of them" \
+  check "the rest of a delete that another round has locked, that holds an Xcode archive now, or in whose build folder a file is open: a round without --apply names none of them" \
     is "$(grep -c "^would-delete .* ${d}[abc]* " "$T/out")" 0
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "  a round with --apply removes none of them" test -d "${d}aa/Build" -a -d "${d}bb/New.xcarchive" -a -f "${d}cc/Build/Products/app"
-  check "  it says why the locked one stays" has "$T/out" "^kept  *${d}aa (the rest of a delete that an earlier round began: it is locked"
-  check "  and the one with the archive" has "$T/out" "^kept  *${d}bb (the rest of a delete that an earlier round began: it holds an Xcode archive)$"
+  check "  a round with --apply removes none of them" test -f "${d}aa/Debug/app" -a -d "${d}bb/New.xcarchive" -a -f "${d}cc/Debug/app"
+  check "  it says why the locked one stays" has "$T/out" "^kept  *${d}aa (the rest of a delete that an earlier round began: it is locked: another round removes it now)$"
+  check "  and the one with the archive, for a person to look at" has "$T/out" "^kept  *${d}bb (the rest of a delete that an earlier round began: it holds an Xcode archive (New.xcarchive)\. Look at it, and delete it by hand)$"
   check "  and the one with the open file" has "$T/out" "^kept  *${d}cc (the rest of a delete that an earlier round began: a process has a file open in it, or names it)$"
   unhold rest
   kill "$holder"
   wait "$holder" 2>/dev/null
   rmdir "${d}bb/New.xcarchive"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "  once nothing holds them, the next round removes them" [ -z "$(ls -d "$d"?? 2>/dev/null)" ]
-  # A folder that only has such a name proves nothing: the round names it, and never deletes it.
-  mkdir -p "$R/.satellites-deleting-0123456789abcdef/Build" "$R/.satellites-deleting-short" "$R/.hidden/Build" "$E/away"
-  echo "mine" >"$R/.satellites-deleting-0123456789abcdef/Build/f"
-  cp "$R/two-hours/.satellites-build" "$R/.satellites-deleting-0123456789abcdef/" # the origin file of another folder
+  check "  once nothing holds them, the next round removes them" test -z "$(ls -d "$d"?? 2>/dev/null)" -a -d "$R/rests"
+  # A hidden name alone proves nothing. A rest is finished only directly in a build folder. A folder with the hidden
+  # name of version 0.2.0, which renamed whole build folders, is named, and never deleted.
+  mkdir -p "$R/.satellites-deleting-0123456789abcdef/Build/Products" "$R/.satellites-deleting-short" "$R/.hidden/Build" "$E/away" \
+    "$R/.satellites-deleting-part-0123456789abcdef" "$R/unmarked/.satellites-deleting-part-0123456789abcdef"
+  echo "mine" >"$R/.satellites-deleting-0123456789abcdef/Build/Products/f"
+  echo "mine" >"$R/.satellites-deleting-part-0123456789abcdef/f" && echo "mine" >"$R/unmarked/.satellites-deleting-part-0123456789abcdef/f"
+  mkmark "$R/.satellites-deleting-0123456789abcdef" auto-cleanup # as version 0.2.0 left a build folder that it began to delete: with its own origin file
   ln -s "$E/away" "$R/.satellites-deleting-00000000000000ff"
-  old "$R/.hidden" "$R/.satellites-deleting-0123456789abcdef"
+  old "$R/.hidden" "$R/.satellites-deleting-0123456789abcdef" "$R/.satellites-deleting-part-0123456789abcdef" "$R/unmarked"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "a folder with the hidden name of a delete, and no origin file of its own: a round never deletes it" has "$R/.satellites-deleting-0123456789abcdef/Build/f" "mine"
+  check "a folder with the hidden name that version 0.2.0 gave a whole build folder: a round never deletes it, or anything in it" has "$R/.satellites-deleting-0123456789abcdef/Build/Products/f" "mine"
   check "  it names the folder, for a person to look at" has "$T/out" \
-    "^kept  *$R/.satellites-deleting-0123456789abcdef (it has the name of a delete that a round began, but no origin file of Satellites names it: look at it, and delete it by hand)$"
+    "^kept  *$R/.satellites-deleting-0123456789abcdef (it has the name of a delete that version 0\.2\.0 began, of a whole folder: a round deletes parts of a build folder only, and finishes no such delete\. Look at it, and delete it by hand)$"
+  check "a folder with the hidden name of a part that is not directly in a build folder (in the shared build folder itself, in a folder without the origin file) stays" \
+    test -f "$R/.satellites-deleting-part-0123456789abcdef/f" -a -f "$R/unmarked/.satellites-deleting-part-0123456789abcdef/f"
   check "  a symlink with such a name is never followed, and any other hidden folder stays" \
     test -d "$E/away" -a -d "$R/.satellites-deleting-short" -a -d "$R/.hidden/Build"
 
@@ -4179,7 +4356,7 @@ sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
   check "a log that is a symlink: the round ends before it deletes (exit 1)" is "$?" 1
   check "  it says so" has "$T/err" "^satellites auto-cleanup: cannot write the log $(aclog) "
   check "  nothing was written through the symlink" [ ! -e "$T/victim" ]
-  check "  nothing was deleted" [ -d "$R/next/Build" ]
+  check "  nothing was deleted" [ -d "$R/next/Build/Products" ]
   "$S/auto-cleanup" --check >"$T/out" 2>&1
   check "  --check says the same before a round runs (exit 64): setup then installs no LaunchAgent" is "$?" 64
   check "  with the reason" has "$T/out" "^satellites auto-cleanup: the log $(aclog) cannot be written (it is not a file of yours, or it is a symlink)"
@@ -4187,7 +4364,7 @@ sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
   mv "$HOME/Library/Logs" "$T/logs-moved" && ln -s "$T/logs-moved" "$HOME/Library/Logs"
   "$S/auto-cleanup" --apply >"$T/out" 2>"$T/err"
   check "a log in a folder that a symlink leads to: the round ends before it deletes (exit 1)" is "$?" 1
-  check "  nothing was deleted" [ -d "$R/next/Build" ]
+  check "  nothing was deleted" [ -d "$R/next/Build/Products" ]
   check "  and no line went through the symlink" hasnt "$T/logs-moved/satellites/auto-cleanup.log" "$R/next "
   rm "$HOME/Library/Logs" && mv "$T/logs-moved" "$HOME/Library/Logs"
   # A full disk takes no line of the log. The round deletes all the same: that frees the space.
@@ -4199,37 +4376,37 @@ def full(path, *a, **k):
     return real(path, *a, **k)
 ac.os.open = full
 sys.exit(ac.main(["--apply"]))' >"$T/out" 2>"$T/err"
-  check "a log that cannot be opened on a full disk: the round still deletes (and exits 1)" test "$?" = 1 -a ! -e "$R/next/Build"
+  check "a log that cannot be opened on a full disk: the round still deletes (and exits 1)" test "$?" = 1 -a ! -e "$R/next/Build/Products"
   check "  it says how many of its lines the log did not take" has "$T/err" "^satellites auto-cleanup: [0-9]* line(s) of this round could not be written to the log "
 
   # Where a round deletes nothing, it says why.
   mkbuilt "$R/next"
   rm "$R/.satellites-root"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "a shared build folder without the file of setup: nothing in it is deleted" [ -d "$R/next/Build" ]
+  check "a shared build folder without the file of setup: nothing in it is deleted" [ -d "$R/next/Build/Products" ]
   check "  the round says so, and what adopts the folder" has "$T/out" \
     "^kept  *$R (nothing in it is cleaned: it has no .satellites-root file of Satellites (satellites setup --auto-cleanup adopts it))$"
   mkroot "$R"
   mkdir -p "$T/place" && ln -s "$T/place" "$HOME/via" && mkroot "$HOME/via/derived" && mkbuilt "$HOME/via/derived/app"
   DERIVED_DATA_ROOT=$HOME/via/derived "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "a shared build folder that a symlink leads to (a folder above it is one): nothing in it is deleted" [ -d "$T/place/derived/app/Build" ]
+  check "a shared build folder that a symlink leads to (a folder above it is one): nothing in it is deleted" [ -d "$T/place/derived/app/Build/Products" ]
   check "  the round says why" has "$T/out" "^kept  *$HOME/via/derived (nothing in it is cleaned: it is not a real folder, or a symlink leads to it ($T/place/derived))$"
   mkdir -p "$T/wt-real/inner" && ln -s "$T/wt-real/inner" "$T/worktrees" && mkroot "$T/wt-real/cache" && mkroot "$T/cache"
   mkbuilt "$T/wt-real/cache/app" && mkbuilt "$T/cache/app"
   DERIVED_DATA_ROOT=$T/worktrees/../cache "$S/auto-cleanup" --apply >"$T/out" 2>&1
   check "a DERIVED_DATA_ROOT with .. in it, behind a symlink: the disk resolves it to one folder, its text names another. Nothing is deleted in either" \
-    test -d "$T/wt-real/cache/app/Build" -a -d "$T/cache/app/Build"
+    test -d "$T/wt-real/cache/app/Build/Products" -a -d "$T/cache/app/Build/Products"
   check "  the round says why" has "$T/out" "^kept  *$T/worktrees/../cache (nothing in it is cleaned: its path holds \"..\""
   mkroot "$HOME/Developer" && mkbuilt "$HOME/Developer/app"
   DERIVED_DATA_ROOT=$HOME/Developer/ "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "a broad folder as the shared build folder: nothing in it is deleted, also with the file of setup in it" [ -d "$HOME/Developer/app/Build" ]
+  check "a broad folder as the shared build folder: nothing in it is deleted, also with the file of setup in it" [ -d "$HOME/Developer/app/Build/Products" ]
   check "  the round says why" has "$T/out" "^kept  *$HOME/Developer (nothing in it is cleaned: it is your home folder, a folder above it, or a broad folder)$"
 
   # A shared build folder that is moved away while a round looks at it (a rename, a backup). What the round holds
   # open is that folder, at its new place: before it moves a folder away, and before it removes the rest of a
   # delete, it asks whether the path of the shared build folder still names the folder that it opened.
   moved() { # one round with --apply in the shared build folder $T/moves, which is renamed to $T/moved after the look at its first folder
-    DERIVED_DATA_ROOT=$T/moves ASIDE=$T/moved ac_py 'real = ac.Round.in_use
+    DERIVED_DATA_ROOT=$HOME/moves ASIDE=$HOME/moved ac_py 'real = ac.Round.in_use
 def then_moved(self, path, *folder):
     used = real(self, path, *folder)
     if not os.path.lexists(os.environ["ASIDE"]):
@@ -4238,25 +4415,25 @@ def then_moved(self, path, *folder):
 ac.Round.in_use = then_moved
 sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
   }
-  mkroot "$T/moves" && mkbuilt "$T/moves/app-a" && mkbuilt "$T/moves/app-b"
+  mkroot "$HOME/moves" && mkbuilt "$HOME/moves/app-a" && mkbuilt "$HOME/moves/app-b"
   moved
   check "a shared build folder that is moved away while a round looks at it: the round ends with exit 1" is "$?" 1
-  check "  it deletes nothing in the folder at its new place" test -f "$T/moved/app-a/Build/Products/app" -a -f "$T/moved/app-b/Build/Products/app"
-  check "  and leaves nothing there under a hidden name" [ -z "$(ls -d "$T/moved"/.satellites-deleting-* 2>/dev/null)" ]
+  check "  it deletes nothing in the folder at its new place" test -f "$HOME/moved/app-a/Build/Products/app" -a -f "$HOME/moved/app-b/Build/Products/app"
+  check "  and leaves nothing there under a hidden name" [ -z "$(ls -d "$HOME/moved"/.satellites-deleting-* 2>/dev/null)" ]
   check "  a line that starts with failed says that the folder is no longer the one that the round opened" has "$T/out" \
-    "^failed  *build folders that Satellites made (.*$T/moves is not the folder that this round opened"
-  mv "$T/moved" "$T/moves" && mv "$T/moves/app-a" "$T/moves/.satellites-deleting-00000000000000ab"
+    "^failed  *build folders that Satellites made (.*$HOME/moves is not the folder that this round opened"
+  mv "$HOME/moved" "$HOME/moves" && mv "$HOME/moves/app-a/Build/Products" "$HOME/moves/app-a/.satellites-deleting-part-00000000000000ab"
   moved
   check "  the rest of a delete, in a shared build folder that is moved away meanwhile: it is not removed either (exit 1)" \
-    test "$?" = 1 -a -f "$T/moved/.satellites-deleting-00000000000000ab/Build/Products/app"
+    test "$?" = 1 -a -f "$HOME/moved/app-a/.satellites-deleting-part-00000000000000ab/app"
 
   # A round that deletes needs the config file: without it, nothing says which simulators are protected.
   mv "$HOME/.config/satellites/config" "$T/config-aside"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "a round with --apply and no config file deletes nothing (exit 64)" test "$?" = 64 -a -d "$R/next/Build"
+  check "a round with --apply and no config file deletes nothing (exit 64)" test "$?" = 64 -a -d "$R/next/Build/Products"
   check "  it says why" has "$T/out" "^satellites auto-cleanup: there is no config file ($HOME/.config/satellites/config)"
   "$S/auto-cleanup" >"$T/out" 2>&1
-  check "  a round without --apply still shows what would go" has "$T/out" "^would-delete .* $R/next (build folder that Satellites made"
+  check "  a round without --apply still shows what would go" has "$T/out" "^would-delete .* $R/next (build output in a build folder that Satellites made"
   mv "$T/config-aside" "$HOME/.config/satellites/config"
   for d in "--bogus" "--apply --dry-run" "--xcode-caches --no-xcode-caches"; do
     # shellcheck disable=SC2086 # the options
@@ -4272,11 +4449,11 @@ sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
   "$S/auto-cleanup" --check >"$T/out" 2>&1
   check "--check with settings that are right, and a log that can be written: exit 0" is "$?" 0
 
-  # The empty folder that a round leaves has the mode of the folder that it deleted: it is no more open to others than that one was.
+  # A build folder keeps its mode: a round changes nothing about the folder itself.
   mkbuilt "$R/private" && mkbuilt "$R/group" && chmod 700 "$R/private" && chmod 775 "$R/group"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "a build folder that only you could open (mode 700) is deleted like any other" emptied "$R/private"
-  check "  the empty folder that the round leaves in its place has that mode too" is "$(stat -f %Lp "$R/private")" 700
+  check "a build folder that only you could open (mode 700) is deleted like any other" cleaned "$R/private"
+  check "  the folder has that mode after the round too" is "$(stat -f %Lp "$R/private")" 700
   check "  and so for one that your group could write (mode 775), whatever the umask is" is "$(stat -f %Lp "$R/group")" 775
   # A folder of yours that a round cannot open, or cannot read all of, is a look that could not be made: a line that
   # starts with failed, in the log too, and exit 1. Such a round is not a clean one.
@@ -4289,7 +4466,7 @@ sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
   check "  and the last line counts them" has "$T/out" "^done: deleted 0 items, [0-9.]* GB by size; [0-9.]* GB free\. 2 failed "
   chmod 700 "$R/closed" "$R/half/Build/shut"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "  once both can be read, the next round deletes them (exit 0)" test "$?" = 0 -a ! -e "$R/closed/Build" -a ! -e "$R/half/Build"
+  check "  once both can be read, the next round deletes them (exit 0)" test "$?" = 0 -a ! -e "$R/closed/Build/Products" -a ! -e "$R/half/Build/Products"
   # A reader that goes away (satellites auto-cleanup | head -1) ends the round without a word, as it ends any tool:
   # no traceback, and the exit code that a shell gives for SIGPIPE.
   local rc
@@ -4303,7 +4480,7 @@ sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
   check "  a round with --apply ends in the same way" test "$rc" = 141 -a ! -s "$T/err"
   check "    its log has no line that starts with failed for the reader that went away" hasnt "$(aclog)" "BrokenPipe"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "    the next round deletes what that one did not get to (exit 0)" test "$?" = 0 -a ! -e "$R/piped-a/Build" -a ! -e "$R/piped-b/Build"
+  check "    the next round deletes what that one did not get to (exit 0)" test "$?" = 0 -a ! -e "$R/piped-a/Build/Products" -a ! -e "$R/piped-b/Build/Products"
   chmod 700 "$E/shut"
   unset HEALTH_LOW_FREE_GB
 }
@@ -4312,7 +4489,7 @@ sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
 # is the one that lsof prints for what is open in it: the answer does not depend on how the shared
 # build folder is written. A folder whose name lsof prints in another form is kept, and a relative
 # argument of a process counts from the folder that the process works in, also where an operator
-# of a shell ends it or starts it.
+# of a shell ends it or starts it. One that starts with "~/" counts from the home folder.
 test_auto_cleanup_in_use() {
   new_env auto_cleanup_in_use
   local R=$HOME/.derived D holder w1 w2 n nfc nfd tab words
@@ -4342,7 +4519,7 @@ test_auto_cleanup_in_use() {
     closed
     kill "$w1" && wait "$w1" 2>/dev/null
     DERIVED_DATA_ROOT=$D "$S/auto-cleanup" --apply >"$T/out" 2>&1
-    check "  once nothing uses them, the next round deletes both" test ! -e "$R/app-data/Build" -a ! -e "$R/app-named/Build"
+    check "  once nothing uses them, the next round deletes both" test ! -e "$R/app-data/Build/Products" -a ! -e "$R/app-named/Build/Products"
   else
     skip "this checkout is not on the disk that /System/Volumes/Data names: the round with that spelling of the shared build folder was not tested"
   fi
@@ -4357,7 +4534,7 @@ test_auto_cleanup_in_use() {
     check "  the round says why" has "$T/out" "^kept  *.*/app-uni (a process has a file open in it, or names it)$"
     closed
     DERIVED_DATA_ROOT=$HOME/$nfd-a "$S/auto-cleanup" --apply >"$T/out" 2>&1
-    check "  once the file is closed, the next round deletes that folder" [ ! -e "$HOME/$nfc-a/app-uni/Build" ]
+    check "  once the file is closed, the next round deletes that folder" [ ! -e "$HOME/$nfc-a/app-uni/Build/Products" ]
     reader "$HOME/$nfd-b/app-uni/Build/Products/app" held-uni2
     DERIVED_DATA_ROOT=$HOME/$nfc-b "$S/auto-cleanup" --apply >"$T/out" 2>&1
     check "  the other way round (the disk holds the decomposed form, the setting the composed one): kept too" \
@@ -4365,7 +4542,7 @@ test_auto_cleanup_in_use() {
     closed
     DERIVED_DATA_ROOT=$HOME/$nfc-b "$S/auto-cleanup" --apply >"$T/out" 2>&1
     check "    once that file is closed, the folder goes, or the round says that lsof cannot show what is open in it" \
-      test ! -e "$HOME/$nfd-b/app-uni/Build" -o "$(grep -c "^kept .*/app-uni (lsof prints its name in another form" "$T/out")" = 1
+      test ! -e "$HOME/$nfd-b/app-uni/Build/Products" -o "$(grep -c "^kept .*/app-uni (lsof prints its name in another form" "$T/out")" = 1
   else
     skip "this disk tells the two Unicode forms of a name apart: a shared build folder named in the other form was not tested"
   fi
@@ -4392,7 +4569,7 @@ sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
     [ -f "$R/app-echo/Build/Products/app" ]
   check "  with that reason" has "$T/out" "^kept  *$R/app-echo (lsof prints its name in another form"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "  the same folder, which the listing shows as the kernel names it, goes in the next round" emptied "$R/app-echo"
+  check "  the same folder, which the listing shows as the kernel names it, goes in the next round" cleaned "$R/app-echo"
   # A process that names a build folder by a relative path: the path counts from the folder that the process works in.
   mkbuilt "$R/app-rel" && mkbuilt "$R/app-up" && mkbuilt "$R/app-idle" && mkdir -p "$HOME/Library"
   (cd "$R" && exec python3 -c 'import time; time.sleep(120)' app-rel/Build) &
@@ -4406,10 +4583,10 @@ sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
     [ -f "$R/app-rel/Build/Products/app" ]
   check "  it says why" has "$T/out" "^kept  *$R/app-rel (a process has a file open in it, or names it)$"
   check "  and one that a process in another folder names with .. in an option (--into=../.derived/...)" [ -f "$R/app-up/Build/Products/app" ]
-  check "  the folder next to them, which nobody names, goes in that round" emptied "$R/app-idle"
+  check "  the folder next to them, which nobody names, goes in that round" cleaned "$R/app-idle"
   kill "$w1" "$w2" && wait "$w1" "$w2" 2>/dev/null
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "  once those processes have ended, the next round deletes both folders" test ! -e "$R/app-rel/Build" -a ! -e "$R/app-up/Build"
+  check "  once those processes have ended, the next round deletes both folders" test ! -e "$R/app-rel/Build/Products" -a ! -e "$R/app-up/Build/Products"
   # A process can write the same path in other ways: an absolute one with "/./" or "//" in it, a relative one inside the
   # quotes of a shell's words (sh -c), or one at the end of a line of such words (ps prints the line break as \012).
   mkbuilt "$R/app-dot" && mkbuilt "$R/app-slash" && mkbuilt "$R/My App-quoted" && mkbuilt "$R/app-line" && mkbuilt "$R/app-free"
@@ -4426,11 +4603,28 @@ xcodebuild build") &
   check "  and one that a relative path names inside quotes, in the words of a shell (sh -c)" [ -f "$R/My App-quoted/Build/Products/app" ]
   check "  and one that a relative path names at the end of a line of such words" [ -f "$R/app-line/Build/Products/app" ]
   check "  the round says why, for each of the four" is "$(grep -c "^kept  *$R/[A-Za-z -]* (a process has a file open in it, or names it)$" "$T/out")" 4
-  check "  the folder next to them, which nobody names, goes in that round" emptied "$R/app-free"
+  check "  the folder next to them, which nobody names, goes in that round" cleaned "$R/app-free"
   kill "$w1" "$w2" && wait "$w1" "$w2" 2>/dev/null
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
   check "  once those processes have ended, the next round deletes the four folders" \
-    test ! -e "$R/app-dot/Build" -a ! -e "$R/app-slash/Build" -a ! -e "$R/My App-quoted/Build" -a ! -e "$R/app-line/Build"
+    test ! -e "$R/app-dot/Build/Products" -a ! -e "$R/app-slash/Build/Products" -a ! -e "$R/My App-quoted/Build/Products" -a ! -e "$R/app-line/Build/Products"
+  # A shell reads "~/" as the home folder when it runs a word. A process whose words name a build folder like that
+  # (sh -c 'cd ~/.derived/...') uses the folder, wherever the process itself works.
+  mkbuilt "$R/app-home" && mkbuilt "$R/app-away"
+  (cd / && exec python3 -c 'import time; time.sleep(120)' sh -c 'cd ~/.derived/app-home && xcodebuild build') &
+  w1=$!
+  (cd / && exec python3 -c 'import time; time.sleep(120)' sh -c 'cp -R app-away ~/') & # its last word is the home folder itself, and its app-away is not this one
+  w2=$!
+  n=0
+  until [ "$(ps -o args= -p "$w1" -p "$w2" 2>/dev/null | grep -c 'app-home\|app-away')" = 2 ] || [ "$n" -ge 100 ]; do sleep 0.1 && n=$((n + 1)); done
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "a process that names a build folder from the home folder, with ~/ (sh -c 'cd ~/.derived/...'), and works somewhere else: the round keeps that folder (exit 0)" \
+    test "$?" = 0 -a -f "$R/app-home/Build/Products/app"
+  check "  it says why" has "$T/out" "^kept  *$R/app-home (a process has a file open in it, or names it)$"
+  check "  the folder next to it goes in that round: a process that names only the home folder (cp -R app-away ~/), from another folder, does not use it" cleaned "$R/app-away"
+  kill "$w1" "$w2" && wait "$w1" "$w2" 2>/dev/null
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "  once that process has ended, the next round deletes that folder" [ ! -e "$R/app-home/Build/Products" ]
   # An operator of a shell ends a word like a space, and starts the next one: ; & | && || > < and parentheses. A
   # build folder that the words of a shell name right before or right after one of them is named: "ls op-semi;"
   # names it like "cd op-space ;".
@@ -4445,21 +4639,22 @@ xcodebuild build") &
   check "a build folder that the words of a shell name right before a ; (ls op-semi;): the round keeps it, like the one that is named with a space before the ;" \
     test -f "$R/op-semi/Build/Products/app" -a -f "$R/op-space/Build/Products/app"
   check "  it says why, for both" is "$(grep -c "^kept  *$R/op-\(semi\|space\) (a process has a file open in it, or names it)$" "$T/out")" 2
-  check "  the folder next to them, which nobody names, goes in that round" emptied "$R/op-idle"
+  check "  the folder next to them, which nobody names, goes in that round" cleaned "$R/op-idle"
   for n in $(printf '%s\n' "$words" | grep -o 'op-[a-z]*'); do [ -d "$R/$n" ] || mkbuilt "$R/$n"; done
   "$S/auto-cleanup" >"$T/out" 2>&1
   check "  and so for every operator of a shell, right before the name or right after it (& && | || > < and parentheses): a round without --apply keeps each of the 17 folders, and names none" is \
     "$(grep -c "^kept  *$R/op-[a-z]* (a process has a file open in it, or names it)$" "$T/out"):$(grep -c "^would-delete .* $R/op-" "$T/out")" "17:0"
   kill "$w1" && wait "$w1" 2>/dev/null
   "$S/auto-cleanup" >"$T/out" 2>&1
-  check "  once that process has ended, a round names all of them" is "$(grep -c "^would-delete .* $R/op-[a-z]* (build folder that Satellites made, idle " "$T/out")" 17
+  check "  once that process has ended, a round names all of them" is "$(grep -c "^would-delete .* $R/op-[a-z]* (build output in a build folder that Satellites made, idle " "$T/out")" 17
   unset HEALTH_LOW_FREE_GB
 }
 
 # Simulators that a job left behind go through `job-sim delete`, with its checks.
 test_auto_cleanup_sims() {
   new_env auto_cleanup_sims
-  local D=$HOME/Library/Developer/CoreSimulator/Devices owner dead n GONE_SIM=AAAAAAAA-0000-4000-8000-000000000007
+  local D=$HOME/Library/Developer/CoreSimulator/Devices owner dead n GONE_SIM
+  GONE_SIM=$(fixture_udid A 7)
   export HEALTH_LOW_FREE_GB=0
   config "PROTECTED_SIMS=$PROT\n"
   sleep 120 &
@@ -4631,14 +4826,15 @@ sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
   unset HEALTH_LOW_FREE_GB
 }
 
-# The second opt-in. Only with --xcode-caches: the folders directly in Xcode's DerivedData, idle
-# 72 hours and without an open file, and the shut-down clones of Xcode's testing set, idle 6 hours.
+# The second opt-in. Only with --xcode-caches: the build output in the folders directly in Xcode's
+# DerivedData that hold Xcode's info.plist, idle 72 hours and without an open file; the cache folders
+# at its top; and the shut-down clones of Xcode's testing set, idle 6 hours.
 test_auto_cleanup_xcode() {
   new_env auto_cleanup_xcode
   local X=$HOME/Library/Developer/Xcode/DerivedData C=$HOME/Library/Developer/XCTestDevices R=$HOME/.derived u holder again
-  local C1=AAAAAAAA-0000-4000-8000-000000000011 C2=BBBBBBBB-0000-4000-8000-000000000012 C3=CCCCCCCC-0000-4000-8000-000000000013
-  local C4=DDDDDDDD-0000-4000-8000-000000000014 C5=EEEEEEEE-0000-4000-8000-000000000015 C6=FFFFFFFF-0000-4000-8000-000000000016
-  local C7=AAAAAAAA-0000-4000-8000-000000000017 C8=BBBBBBBB-0000-4000-8000-000000000018
+  local C1 C2 C3 C4 C5 C6 C7 C8
+  C1=$(fixture_udid A 11) C2=$(fixture_udid B 12) C3=$(fixture_udid C 13) C4=$(fixture_udid D 14)
+  C5=$(fixture_udid E 15) C6=$(fixture_udid F 16) C7=$(fixture_udid A 17) C8=$(fixture_udid B 18)
   export HEALTH_LOW_FREE_GB=0
   clone() { # udid state [hours [name]] -> a device in the testing set of the xcrun stub, with its folder; named as Xcode names a clone
     mkdir -p "$C/$1/data" && echo x >"$C/$1/data/f" && aged "${3:-100}" "$C/$1"
@@ -4652,14 +4848,17 @@ d["testing"].append({"udid": sys.argv[1], "name": sys.argv[3], "state": sys.argv
 json.dump(d, open(p, "w"))' "$1" "$2" "${4:-Clone 1 of iPhone 17}"
   }
   deletes() { count "$STUB_STATE/calls" "testing delete"; }
-  mkdir -p "$X/App-old/Build" "$X/App-fresh/Build" "$X/ModuleCache.noindex" "$X/App-archive/x/MyApp.xcarchive" "$X/Release.xcarchive/Products" \
-    "$X/Archives/2026" "$X/App-open/Build" "$T/else"
-  echo "saved here by hand" >"$X/App-old/Build/notes.txt"
-  echo x >"$X/App-open/Build/f"
+  for u in App-old App-fresh App-archive App-open; do xdd "$X/$u"; done
+  mkdir -p "$X/ModuleCache.noindex/x" "$X/App-archive/Build/Products/MyApp.xcarchive" "$X/Release.xcarchive/Products" "$X/Archives/2026" "$X/App-plain/Build/Products" \
+    "$X/App-old/SourcePackages/checkouts" "$X/App-old/Logs" "$T/else"
+  echo "saved here by hand" >"$X/App-old/notes.txt" && echo "a log" >"$X/App-old/Logs/build.log" && echo x >"$X/ModuleCache.noindex/x/m.pcm"
+  echo x >"$X/App-plain/Build/Products/app" # a folder without Xcode's info.plist: no build folder of Xcode
+  mkdir -p "$X/App-cut/Build/Products" && echo x >"$X/App-cut/Build/Products/app" && # one whose info.plist is cut off in the middle: no property list
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>WorkspacePath</key><string>/tmp/My' >"$X/App-cut/info.plist"
   ln -s "$T/else" "$X/App-link"
   old "$X"
   aged 10 "$X/App-fresh"
-  (exec 3<"$X/App-open/Build/f"; echo open >"$T/held"; exec sleep 120) & # a reader: the dates of the files stay old
+  (exec 3<"$X/App-open/Build/Products/app"; echo open >"$T/held"; exec sleep 120) & # a reader: the dates of the files stay old
   holder=$!
   waitfor "$T/held"
   clone "$C1" Shutdown
@@ -4673,24 +4872,31 @@ json.dump(d, open(p, "w"))' "$1" "$2" "${4:-Clone 1 of iPhone 17}"
   rm -rf "${C:?}/$C5" # a clone that simctl lists, without a folder: nothing proves it idle
   config "PROTECTED_SIMS=$C4\n"
   "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "without --xcode-caches nothing of Xcode's own is touched: not its DerivedData" [ -d "$X/App-old/Build" ]
+  check "without --xcode-caches nothing of Xcode's own is touched: not its DerivedData" [ -d "$X/App-old/Build/Products" ]
   check "  and no test clone" hasnt "$STUB_STATE/calls" "simctl --set testing"
   "$S/auto-cleanup" --xcode-caches >"$T/out" 2>&1
-  check "with --xcode-caches, without --apply: it names the idle folders in Xcode's DerivedData" is \
-    "$(grep -c "^would-delete .* $X/[A-Za-z.-]* (folder in Xcode's DerivedData, idle [0-9]* h)$" "$T/out")" 2
+  check "with --xcode-caches, without --apply: it names the idle folder of Xcode in its DerivedData, with the parts that would go" has "$T/out" \
+    "^would-delete .* $X/App-old (build output in a folder of Xcode's DerivedData, idle [0-9]* h: Build/Intermediates.noindex, Build/Products)$"
+  check "  and the idle cache folder at the top of Xcode's DerivedData; and nothing else there" is \
+    "$(grep -c "^would-delete .* $X/ModuleCache.noindex (cache folder at the top of Xcode's DerivedData, idle [0-9]* h)$" "$T/out"):$(grep -c "^would-delete .* $X/" "$T/out")" "1:2"
   check "  and the shut-down clone that was idle 6 hours" has "$T/out" "^would-delete  *[0-9.]*GB Clone 1 of iPhone 17 $C1 (shut-down test clone, idle [0-9]* h)$"
   check "  and no other clone" is "$(grep -c "^would-delete .*(shut-down test clone" "$T/out")" 1
   check "  and deletes nothing" test -d "$X/App-old" -a "$(deletes)" = 0
   "$S/auto-cleanup" --apply --xcode-caches >"$T/out" 2>&1
-  check "with --apply --xcode-caches the idle folders in Xcode's DerivedData go, with a file that someone saved there" \
-    test ! -e "$X/App-old" -a ! -e "$X/ModuleCache.noindex"
-  check "  one that changed 10 hours ago stays" [ -d "$X/App-fresh/Build" ]
-  check "  one that holds an Xcode archive stays" [ -d "$X/App-archive/x/MyApp.xcarchive" ]
-  check "  one that is an Xcode archive stays, and so does a folder named Archives" test -d "$X/Release.xcarchive/Products" -a -d "$X/Archives/2026"
-  check "  one in which a process has a file open stays, however old its files are" [ -f "$X/App-open/Build/f" ]
+  check "with --apply --xcode-caches the build output of the idle folder of Xcode goes, and the idle cache folder at the top of Xcode's DerivedData" \
+    test ! -e "$X/App-old/Build/Products" -a ! -e "$X/App-old/Build/Intermediates.noindex" -a ! -e "$X/ModuleCache.noindex"
+  check "  the folder of Xcode itself stays, with its info.plist, its packages, its logs, and a file that someone saved at its top" test \
+    -f "$X/App-old/info.plist" -a -d "$X/App-old/SourcePackages/checkouts" -a "$(cat "$X/App-old/Logs/build.log" "$X/App-old/notes.txt" | tr '\n' ' ')" = "a log saved here by hand "
+  check "  a folder without Xcode's info.plist is not looked at: nothing in it goes" [ -f "$X/App-plain/Build/Products/app" ]
+  check "  nor is one whose info.plist is cut off in the middle, and the round goes on after it: no line starts with failed" test \
+    -f "$X/App-cut/Build/Products/app" -a "$(grep -c '^failed ' "$T/out")" = 0
+  check "  one that changed 10 hours ago keeps its build output" [ -d "$X/App-fresh/Build/Products" ]
+  check "  one that holds an Xcode archive in a part keeps every part" test -d "$X/App-archive/Build/Products/MyApp.xcarchive" -a -d "$X/App-archive/Build/Intermediates.noindex"
+  check "  a folder that is an Xcode archive stays, and so does a folder named Archives" test -d "$X/Release.xcarchive/Products" -a -d "$X/Archives/2026"
+  check "  one in which a process has a file open keeps its build output, however old its files are" [ -f "$X/App-open/Build/Products/app" ]
   check "    with a line that says why" has "$T/out" "^kept  *$X/App-open (a process has a file open in it, or names it)$"
   check "  a symlink there is never followed" test -L "$X/App-link" -a -d "$T/else"
-  check "  nothing is left under a hidden name" [ -z "$(find "$X" -maxdepth 1 -name '.satellites-deleting-*')" ]
+  check "  nothing is left under a hidden name" [ -z "$(find "$X" -maxdepth 2 -name '.satellites-deleting-*')" ]
   check "the shut-down, idle clone is deleted with simctl, in the testing set (stub)" has "$STUB_STATE/calls" "simctl --set testing delete $C1$"
   check "  and no other one: not the booted one, the one that changed 2 hours ago, the protected one, the one without a folder, the one that is no clone by its name, the one whose data folder is a symlink out of its folder" is \
     "$(deletes)" 1
@@ -4779,16 +4985,16 @@ sys.exit(ac.main(["--apply", "--xcode-caches"]))' >"$T/out" 2>&1
   chmod 700 "$C/$C6"
 
   # One part of a round that fails does not end the parts after it.
-  mkdir -p "$X/App-later/Build" "$HOME/.cache/satellites/sims" && old "$X/App-later"
+  xdd "$X/App-later" && mkdir -p "$HOME/.cache/satellites/sims" && old "$X/App-later"
   printf '\377\376 not text\n' >"$HOME/.cache/satellites/sims/$C2"
   "$S/auto-cleanup" --apply --xcode-caches >"$T/out" 2>&1
   check "a record of job-sim that cannot be read: the round ends with exit 1" is "$?" 1
   check "  it says which part failed" has "$T/out" "^failed  *simulators that jobs left behind ("
-  check "  the parts after it ran all the same: the idle folder in Xcode's DerivedData is gone" [ ! -e "$X/App-later" ]
+  check "  the parts after it ran all the same: the build output of the idle folder in Xcode's DerivedData is gone" [ ! -e "$X/App-later/Build/Products" ]
   rm "$HOME/.cache/satellites/sims/$C2"
-  # A delete in Xcode's DerivedData that dies halfway: under its hidden name the folder got an
-  # origin file that names it, so the next round can prove what it is, and remove the rest.
-  mkdir -p "$X/App-dies/Build" && echo x >"$X/App-dies/Build/app" && old "$X/App-dies"
+  # A delete in Xcode's DerivedData that dies halfway leaves the part under its hidden name, in its own folder: the
+  # next round finishes it.
+  xdd "$X/App-dies" && old "$X/App-dies"
   ac_py 'real = ac.os.unlink
 def dies(name, *a, **k):
     if name == "app":
@@ -4796,15 +5002,14 @@ def dies(name, *a, **k):
     real(name, *a, **k)
 ac.os.unlink = dies
 sys.exit(ac.main(["--apply", "--xcode-caches"]))' >"$T/out" 2>&1
-  u=$(ls -d "$X"/.satellites-deleting-*)
-  check "a delete in Xcode's DerivedData that dies halfway leaves the folder under its hidden name, with an origin file that names it" \
-    has "$u/.satellites-build" "^made by satellites auto-cleanup: build folder $(stat -f '%d:%i' "$u")$"
+  u=$(ls -d "$X"/App-dies/.satellites-deleting-part-*)
+  check "a delete in Xcode's DerivedData that dies halfway leaves the part under its hidden name, in the folder of Xcode that it was in" [ -f "$u/app" ]
   "$S/auto-cleanup" --apply --xcode-caches >"$T/out" 2>&1
   check "  the next round removes the rest (exit 0)" test "$?" = 0 -a ! -e "$u"
   # Below the LOW-DISK line the build folders of Satellites that were idle 6 hours go last: after everything else that
   # the round deletes, which may free enough. A folder that a build may use again soon is the last to go.
   mkroot "$R" && mkbuilt "$R/app-week" && mkbuilt "$R/app-ten" 10
-  mkdir -p "$X/App-stale/Build" && old "$X/App-stale"
+  xdd "$X/App-stale" && old "$X/App-stale"
   clone "$C1" Shutdown
   mksim "$JOB" "job-sim-done-bbbbbb" && mkrec "$JOB" "job-sim-done-bbbbbb" && old "$HOME/Library/Developer/CoreSimulator/Devices"
   HEALTH_LOW_FREE_GB=99999999 "$S/auto-cleanup" --xcode-caches >"$T/out" 2>&1
@@ -4812,14 +5017,14 @@ sys.exit(ac.main(["--apply", "--xcode-caches"]))' >"$T/out" 2>&1
     "$(sed -n -e "s|^would-delete .* $R/\(app-[a-z]*\) (.*|\1|p" -e "s|^would-delete .* $JOB (\(simulator\) that a job left behind)$|\1|p" \
       -e "s|^would-delete .* $X/\(App-stale\) (.*|\1|p" -e "s|^would-delete .* $C1 (shut-down test \(clone\), .*|\1|p" "$T/out" | tr '\n' ' ')" \
     "app-week simulator App-stale clone app-ten "
-  STALE=$X/App-stale HEALTH_LOW_FREE_GB=1 ac_py 'ac.free_bytes = lambda path: 0 if os.path.exists(os.environ["STALE"]) else 10 ** 15
+  STALE=$X/App-stale/Build/Products HEALTH_LOW_FREE_GB=1 ac_py 'ac.free_bytes = lambda path: 0 if os.path.exists(os.environ["STALE"]) else 10 ** 15
 sys.exit(ac.main(["--apply", "--xcode-caches"]))' >"$T/out" 2>&1
-  check "with --apply, what the other parts delete can free enough: the build folder that was idle 10 hours then stays" test ! -e "$X/App-stale" -a -d "$R/app-ten/Build"
-  check "  the one that was idle 72 hours went, as always" emptied "$R/app-week"
+  check "with --apply, what the other parts delete can free enough: the build folder that was idle 10 hours then stays" test ! -e "$X/App-stale/Build/Products" -a -d "$R/app-ten/Build/Products"
+  check "  the one that was idle 72 hours went, as always" cleaned "$R/app-week"
   # A shared build folder of Satellites inside Xcode's DerivedData is not one: only the second opt-in clears that folder.
   mkroot "$X/shared" && mkbuilt "$X/shared/app"
   DERIVED_DATA_ROOT=$X/shared "$S/auto-cleanup" --apply >"$T/out" 2>&1
-  check "a shared build folder inside Xcode's DerivedData: without --xcode-caches nothing in it is deleted" [ -d "$X/shared/app/Build" ]
+  check "a shared build folder inside Xcode's DerivedData: without --xcode-caches nothing in it is deleted" [ -d "$X/shared/app/Build/Products" ]
   check "  the round says why" has "$T/out" "^kept  *$X/shared (it is in Xcode's own DerivedData, which is never a shared build folder of Satellites "
   # With --xcode-caches too, it is no shared build folder of Satellites: the round says so in the same line, for
   # Xcode's DerivedData itself, for a folder in it, and for a symlink that leads into it. That line does not say
@@ -4835,7 +5040,7 @@ sys.exit(ac.main(["--apply", "--xcode-caches"]))' >"$T/out" 2>&1
   u=/System/Volumes/Data$X/shared
   if [ "$u" -ef "$X/shared" ]; then
     DERIVED_DATA_ROOT=$u "$S/auto-cleanup" --apply >"$T/out" 2>&1
-    check "the same folder in Xcode's DerivedData, named through /System/Volumes/Data: nothing in it is deleted" [ -d "$X/shared/app/Build" ]
+    check "the same folder in Xcode's DerivedData, named through /System/Volumes/Data: nothing in it is deleted" [ -d "$X/shared/app/Build/Products" ]
     check "  the round says why" has "$T/out" "^kept  *$u (it is in Xcode's own DerivedData, which is never a shared build folder of Satellites "
   else
     skip "this checkout is not on the disk that /System/Volumes/Data names: a shared build folder in Xcode's DerivedData with that spelling was not tested"
@@ -4843,7 +5048,7 @@ sys.exit(ac.main(["--apply", "--xcode-caches"]))' >"$T/out" 2>&1
   rm "$HOME/dd-link"
   # A disk that is mounted at one of Xcode's two folders: what it holds is not what Xcode keeps there, and a round deletes
   # nothing in it. The test has no second disk: lstat gives that answer for the folder above each of the two.
-  mkdir -p "$X/App-mounted/Build" && old "$X/App-mounted" && clone "$C1" Shutdown
+  xdd "$X/App-mounted" && old "$X/App-mounted" && clone "$C1" Shutdown
   : >"$STUB_STATE/calls"
   ABOVE="$HOME/Library/Developer/Xcode:$HOME/Library/Developer" ac_py 'real = ac.os.lstat
 class OtherDisk:
@@ -4856,17 +5061,17 @@ def lstat(path, *a, **k):
     return OtherDisk(st) if path in os.environ["ABOVE"].split(":") else st
 ac.os.lstat = lstat
 sys.exit(ac.main(["--apply", "--xcode-caches"]))' >"$T/out" 2>&1
-  check "another disk mounted at Xcode's DerivedData: a round deletes nothing in it" [ -d "$X/App-mounted/Build" ]
+  check "another disk mounted at Xcode's DerivedData: a round deletes nothing in it" [ -d "$X/App-mounted/Build/Products" ]
   check "  it says why" has "$T/out" "^kept  *$X (nothing in it is cleaned: another disk is mounted at it)$"
   check "  and so at the folder of Xcode's test clones: no clone is deleted" is \
     "$(deletes):$(grep -c "^kept  *$C (nothing in it is cleaned: another disk is mounted at it)$" "$T/out")" "0:1"
   "$S/auto-cleanup" --apply --xcode-caches >"$T/out" 2>&1
-  check "  the same folders, on the disk of the folder above them, are cleaned" test ! -e "$X/App-mounted" -a "$(deletes)" = 1
+  check "  the same folders, on the disk of the folder above them, are cleaned" test ! -e "$X/App-mounted/Build/Products" -a "$(deletes)" = 1
   # Xcode's folders behind a symlink: a round follows none, also not on the way to a folder.
   mv "$HOME/Library/Developer/Xcode" "$T/xcode-moved" && ln -s "$T/xcode-moved" "$HOME/Library/Developer/Xcode"
-  mkdir -p "$X/App-behind/Build" && old "$X/App-behind"
+  xdd "$X/App-behind" && old "$X/App-behind"
   "$S/auto-cleanup" --apply --xcode-caches >"$T/out" 2>&1
-  check "Xcode's DerivedData behind a symlink (the folder above it is one): nothing in it is deleted" [ -d "$T/xcode-moved/DerivedData/App-behind/Build" ]
+  check "Xcode's DerivedData behind a symlink (the folder above it is one): nothing in it is deleted" [ -d "$T/xcode-moved/DerivedData/App-behind/Build/Products" ]
   check "  the round says why" has "$T/out" "^kept  *$X (nothing in it is cleaned: it is not a real folder, or a symlink leads to it ($T/xcode-moved/DerivedData))$"
 
   # While the LaunchAgent of the automatic cleanup is installed, a round by hand without an option for Xcode's caches is
@@ -4888,8 +5093,8 @@ sys.exit(ac.main(["--apply", "--xcode-caches"]))' >"$T/out" 2>&1
   check "  it names the two that nothing protects" is "$(grep -c "^would-delete .* \($LEAK\|$C2\) " "$T/out")" 2
   check "  its first line says that the list of this shell counts as well, and that the LaunchAgent does not see it" has "$T/out" \
     "^satellites auto-cleanup: what the installed LaunchAgent would delete in its next round (it runs with --xcode-caches.*); PROTECTED_SIMS of this shell counts as well, here only: the LaunchAgent does not see it$"
-  check "  its last line prints the command for that round, with that list" is \
-    "$(sed -n 's/^done: would delete .* Nothing was deleted\. This deletes it: //p' "$T/out")" "PROTECTED_SIMS=$JOB,$C1 $SAT_BIN auto-cleanup --apply"
+  check "  its last line prints the command for that round, with that list in single quotes: it holds a comma" is \
+    "$(sed -n 's/^done: would delete .* Nothing was deleted\. This deletes it: //p' "$T/out")" "PROTECTED_SIMS='$JOB,$C1' $SAT_BIN auto-cleanup --apply"
   PROTECTED_SIMS=$JOB,$C1 "$S/auto-cleanup" --apply >"$T/out" 2>&1
   check "a round with --apply keeps them too (exit 0): no delete is asked for either" is "$?:$(grep -c "simctl delete $JOB\|testing delete $C1" "$STUB_STATE/calls")" "0:0"
   check "  it deletes the two that nothing protects" is "$(grep -c "simctl delete $LEAK\|testing delete $C2" "$STUB_STATE/calls")" 2
@@ -4930,6 +5135,1043 @@ sys.exit(ac.main(["--apply", "--xcode-caches"]))' >"$T/out" 2>&1
   check "    no protection can differ there: its last line prints the command for that round, which names no config file" is "$again" "$SAT_BIN auto-cleanup --apply"
   (export SATELLITES_CONFIG=$T/config-link && eval "$again") >"$T/out" 2>&1
   check "    that command runs the LaunchAgent's round from that shell (exit 0)" is "$?:$(grep -c "simctl delete $JOB\|testing delete $C1" "$STUB_STATE/calls")" "0:2"
+  unset HEALTH_LOW_FREE_GB
+}
+
+# What a round deletes in a build folder is told by its place, and by nothing else: seven folders, under their
+# names, in a folder with the origin file of Satellites (or, with the second opt-in, with Xcode's info.plist).
+# Everything else in the folder stays, and the folder itself. The repositories here are real ones, which the
+# test makes in its own folder.
+mkrepo() { # folder -> a repository with three commits on its branch main, the last one on a remote-tracking branch; git ignores build output, .env and logs/ in it; vendor/lib is a submodule that is not checked out, and tools/build is a folder with a file of the repository
+  mkdir -p "$1/tools/build" && echo "let answer = 41" >"$1/App.swift" && echo "#!/bin/sh" >"$1/tools/build/release.sh" &&
+    printf '%s\n' build/ DerivedData/ .build/ node_modules/ '*.xcresult' .env logs/ >"$1/.gitignore" &&
+    tgit "$1" init -q -b main >/dev/null 2>&1 && tgit "$1" add -A && tgit "$1" add -f tools/build/release.sh && tgit "$1" commit -q -m "an app" >/dev/null 2>&1 &&
+    echo "let answer = 42" >"$1/App.swift" && tgit "$1" commit -q -am "a change" >/dev/null 2>&1 &&
+    tgit "$1" update-index --add --cacheinfo "160000,$(tgit "$1" rev-parse HEAD),vendor/lib" &&
+    tgit "$1" commit -q -m "a submodule" >/dev/null 2>&1 && tgit "$1" update-ref refs/remotes/origin/main HEAD
+}
+mkwt() { # repository folder [options of git worktree add] -> a linked worktree: without options on a new branch with the name of its folder
+  local repo=$1 path=$2
+  shift 2
+  [ $# -gt 0 ] || set -- -b "${path##*/}"
+  tgit "$repo" worktree add -q "$path" "$@" >/dev/null 2>&1
+}
+wtlist() { tgit "$1" worktree list --porcelain | sed -n 's/^worktree //p'; } # repository -> the folders of its checkouts, as git lists them
+mkparts() { # folder -> a build folder of Satellites with every part, and with all that a round never deletes; everything in it is old
+  local part
+  mkdir -p "$1" && mkmark "$1"
+  for part in $PART_NAMES; do mkdir -p "$1/$part/sub" && echo "built" >"$1/$part/sub/out.o"; done
+  mkdir -p "$1/Logs/Build" "$1/test-change-runs/run-1" "$1/SourcePackages/artifacts" "$1/Build/Other" "$1/Extra"
+  echo "a log" >"$1/Logs/Build/build.log" && echo complete >"$1/test-change-runs/run-1/.satellites-run" && echo "an artifact" >"$1/SourcePackages/artifacts/a.zip" &&
+    echo "next to the parts" >"$1/Build/Other/keep.txt" && echo "a file in Build" >"$1/Build/notes.txt" && echo "of another name" >"$1/Extra/keep.txt" &&
+    echo "at the top" >"$1/notes.txt" && /usr/bin/plutil -create xml1 "$1/info.plist" &&
+    /usr/bin/plutil -insert WorkspacePath -string /tmp/MyApp/MyApp.xcodeproj "$1/info.plist" && old "$1"
+}
+deep() { # folder file -> a file beneath twelve folders with names of 94 letters, all of them old: its path is longer than a path may be, and git status has no line for it
+  python3 -c 'import os, sys
+fds = [os.open(sys.argv[1], os.O_RDONLY)]
+for _ in range(12):
+    os.mkdir("d" * 94, dir_fd=fds[-1])
+    fds.append(os.open("d" * 94, os.O_RDONLY, dir_fd=fds[-1]))
+with open(os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=fds[-1]), "w") as f:
+    f.write("only here\n")
+os.utime(sys.argv[2], (1577836800, 1577836800), dir_fd=fds[-1])
+for fd in reversed(fds[1:]):
+    os.utime(fd, (1577836800, 1577836800))' "$1" "$2"
+}
+# folder... -> every entry in these folders, at any depth: its path and kind; the mode of a folder; the mode, size, date and
+# the hash of the bytes of a file; where a symlink leads. Without the entries whose path fits $SNAP_SKIP (a regular
+# expression). It reads from open folder to open folder, so a path may be longer than a path may be.
+snap() {
+  python3 -c 'import hashlib, os, re, stat, sys
+skip = re.compile(os.environ.get("SNAP_SKIP") or "$^")
+def fail(err):
+    raise err
+for top in sys.argv[1:]:
+    for folder, dirs, files, fd in os.fwalk(top, onerror=fail):
+        real = []
+        for name in sorted(dirs + files):
+            path = os.path.join(folder, name)
+            if skip.search(path):
+                continue
+            st = os.lstat(name, dir_fd=fd)
+            if stat.S_ISDIR(st.st_mode):
+                real.append(name)
+                print(path, "folder", oct(st.st_mode))
+            elif stat.S_ISLNK(st.st_mode):
+                print(path, "symlink", os.readlink(name, dir_fd=fd))
+            elif stat.S_ISREG(st.st_mode):
+                try:
+                    with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd), "rb") as f:
+                        digest = hashlib.sha256(f.read()).hexdigest()
+                except OSError as e:
+                    digest = "unreadable"
+                print(path, "file", oct(st.st_mode), st.st_size, int(st.st_mtime), digest)
+            else:
+                print(path, "other", oct(st.st_mode))
+        dirs[:] = real' "$@"
+}
+# One round, as `satellites auto-cleanup` with these options, that also says which programs it started: its last
+# line is "started: <their names>". A round that deletes build output starts lsof and ps, and no git.
+AC_SPY='started = []
+class Spy(ac.subprocess.Popen):
+    def __init__(self, args, *a, **k):
+        started.append(os.path.basename(args if isinstance(args, str) else args[0]))
+        super().__init__(args, *a, **k)
+ac.subprocess.Popen = Spy
+code = ac.main(os.environ["AC_ARGS"].split())
+print("started:", *sorted(set(started)))
+sys.exit(code)'
+ac_spy() { AC_ARGS="$*" ac_py "$AC_SPY"; }
+
+test_auto_cleanup_parts() {
+  new_env auto_cleanup_parts
+  local R=$HOME/.derived X=$HOME/Library/Developer/Xcode/DerivedData E=$T/elsewhere before d rc stays="no part of this build folder goes while that is there"
+  kept() { has "$T/out" "^kept  *$1 ($2)\$"; } # folder reason -> the round says that this folder is kept, with this reason
+  export HEALTH_LOW_FREE_GB=0
+  config "# a round that deletes needs a config file\n"
+  mkroot "$R" && mkdir -p "$E/target"
+  # Rule 1: the seven parts, and nothing else. Not the folder, not a file at its top, not Logs, not test-change-runs,
+  # not SourcePackages, not a name that is not on the list, also not next to a part in Build.
+  mkparts "$R/full"
+  before=$(SNAP_SKIP="^$R/full/(Build/Intermediates|Build/Products|Index|ModuleCache|SDKStatCaches|SymbolCache|CompilationCache)(\.noindex)?(/|\$)" snap "$R/full")
+  "$S/auto-cleanup" >"$T/out" 2>&1
+  check "a round without --apply names the build folder once, with the seven parts that would go, in their order" has "$T/out" \
+    "^would-delete  *[0-9.]*GB $R/full (build output in a build folder that Satellites made, idle [0-9]* h: Build/Intermediates.noindex, Build/Products, Index.noindex, ModuleCache.noindex, SDKStatCaches.noindex, SymbolCache.noindex, CompilationCache.noindex)\$"
+  check "  and deletes nothing" [ -f "$R/full/Build/Products/sub/out.o" ]
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "a round with --apply exits 0" is "$?" 0
+  check "it deletes the seven parts of the build folder" cleaned "$R/full"
+  check "  and nothing else in it: its logs, the results of test-change, SourcePackages, a folder and a file next to the parts in Build, a folder of another name, the files at its top and its origin file are as they were, byte for byte" \
+    is "$(snap "$R/full")" "$before"
+  check "  the build folder itself is still there" [ -d "$R/full" ]
+  check "  its line names the parts that went" has "$T/out" "^deleted  *[0-9.]*GB $R/full (build output in a build folder that Satellites made, idle [0-9]* h: Build/Intermediates.noindex, .*, CompilationCache.noindex)\$"
+  old "$R/full"
+  "$S/dev-cleanup" --only derived-data >"$T/out" 2>&1
+  check "satellites cleanup offers what is left of that build folder for the Trash, once it is idle: with Xcode's info.plist in it, it is Xcode build output by its rules" has "$T/out" \
+    "^would-delete derived-data .* $R/full (idle 72h, not in use)\$"
+  # A part is a real folder under exactly its name: a file or a symlink of that name is none.
+  mkbuilt "$R/odd" && echo "a file with the name of a part" >"$R/odd/SymbolCache.noindex" && ln -s "$E/target" "$R/odd/ModuleCache.noindex" &&
+    mkdir -p "$R/odd/Build/Products.old" "$R/odd/Index" && echo x >"$R/odd/Build/Products.old/app" && echo x >"$E/target/keep" && old "$R/odd" "$E"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "a file and a symlink with the name of a part, and folders with nearly such a name: a round deletes the one real part, and leaves these" test \
+    ! -e "$R/odd/Build/Products" -a -f "$R/odd/SymbolCache.noindex" -a -L "$R/odd/ModuleCache.noindex" -a -f "$E/target/keep" -a -f "$R/odd/Build/Products.old/app" -a -d "$R/odd/Index"
+  check "  its line names that one part" has "$T/out" "^deleted .* $R/odd (.*: Build/Products)\$"
+  mkbuilt "$R/ro" && chmod 555 "$R/ro/Build/Products"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "a part that may not be written (mode 555) goes like any other" test "$?" = 0 -a ! -e "$R/ro/Build/Products"
+  # No setting adds a part, or a folder.
+  mkparts "$R/set"
+  AUTO_CLEANUP_PARTS=Logs,Extra AUTO_CLEANUP_EXTRA_PARTS=Logs CLEANUP_DERIVED_ROOTS=$R/set "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "no setting adds a part: with variables that name Logs and another folder, both are still there" test -f "$R/set/Logs/Build/build.log" -a -f "$R/set/Extra/keep.txt"
+
+  # Rule 2: git data keeps the whole build folder, by its name alone. The round starts no git for that.
+  for d in git-dir git-file git-case bare bare-top archive git-top git-build; do mkbuilt "$R/$d" && mkdir -p "$R/$d/Index.noindex" && echo x >"$R/$d/Index.noindex/i"; done
+  mkdir -p "$R/git-dir/Build/Products/Lib/.git" && echo "gitdir: $E/target" >"$R/git-file/Index.noindex/.git"
+  mkdir -p "$R/git-case/Build/Products/Deep/Er/.GIT" "$R/bare/Build/Products/repo/objects" && echo "ref: refs/heads/main" >"$R/bare/Build/Products/repo/HEAD"
+  mkdir -p "$R/bare-top/Index.noindex/objects" && echo "ref: refs/heads/main" >"$R/bare-top/Index.noindex/HEAD"
+  mkdir -p "$R/archive/Index.noindex/MyApp.xcarchive" "$R/git-top/.git" "$R/git-build/Build/.git"
+  # A .git in Build keeps the parts next to Build too: here no part is in Build, only the index next to it.
+  mkdir -p "$R/git-beside/Build/.git" "$R/git-beside/Index.noindex" && echo x >"$R/git-beside/Index.noindex/i" && mkmark "$R/git-beside"
+  for d in git-dir git-file git-case bare bare-top archive git-top git-build git-beside; do old "$R/$d"; done
+  before=$(snap "$R")
+  ac_spy --apply >"$T/out" 2>&1
+  check "a round over build folders with git data in a part, or above one: exit 0" is "$?" 0
+  check "a .git folder in a part keeps the build folder: the line names it" kept "$R/git-dir" "it holds a git repository or checkout (Build/Products/Lib/.git): $stays"
+  check "  and so does a .git file, as a linked worktree and a submodule have one" kept "$R/git-file" "it holds a git repository or checkout (Index.noindex/.git): $stays"
+  check "  and one in other letter case, at any depth" kept "$R/git-case" "it holds a git repository or checkout (Build/Products/Deep/Er/.GIT): $stays"
+  check "a folder in a part that holds HEAD and objects (a repository without a checkout) keeps the build folder" kept "$R/bare" \
+    "it holds what looks like a git repository (Build/Products/repo has HEAD and objects): $stays"
+  check "  and so does a part that holds them itself" kept "$R/bare-top" "it holds what looks like a git repository (Index.noindex has HEAD and objects): $stays"
+  check "an Xcode archive in a part keeps the build folder" kept "$R/archive" "it holds an Xcode archive (Index.noindex/MyApp.xcarchive): $stays"
+  check "a .git at the top of the build folder keeps it: its parts lie in a checkout" kept "$R/git-top" "it holds a .git at its top: it is a git checkout itself, or a repository: $stays"
+  check "  and so does one in Build, above two of the parts" kept "$R/git-build" "its Build folder holds a .git: that folder is a git checkout, or a repository: $stays"
+  check "  also where no part is in Build: the part next to Build stays" test -f "$R/git-beside/Index.noindex/i" -a \
+    "$(grep -c "^kept  *$R/git-beside (its Build folder holds a .git: that folder is a git checkout, or a repository: $stays)\$" "$T/out")" = 1
+  check "  no part of any of them went, also not a part without git data in it: every file is as it was" is "$(snap "$R")" "$before"
+  check "the round started no git for these looks, and no other program: a look at names starts nothing" has "$T/out" "^started: *\$"
+  # What cannot be read keeps the folder: a failed line, and exit 1.
+  mkbuilt "$R/shut" && mkdir -p "$R/shut/Index.noindex/closed" "$R/shut/SymbolCache.noindex" && old "$R/shut" && chmod 000 "$R/shut/Index.noindex/closed"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  rc=$?
+  check "a folder in a part that cannot be read: no part of the build folder goes, and that look failed (exit 1)" test "$rc" = 1 -a -f "$R/shut/Build/Products/app" -a -d "$R/shut/SymbolCache.noindex"
+  check "  a line that starts with failed says so" has "$T/out" "^failed  *$R/shut (cannot read all of it (closed: Permission denied): it is kept)\$"
+  chmod 700 "$R/shut/Index.noindex/closed"
+  # A folder above the parts that holds a .git, up to the home folder: nothing is cleaned in such a shared build folder.
+  mkdir -p "$HOME/co/.git" && mkroot "$HOME/co/derived" && mkbuilt "$HOME/co/derived/app"
+  DERIVED_DATA_ROOT=$HOME/co/derived "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "a shared build folder inside a git checkout: nothing in it is deleted (exit 0)" test "$?" = 0 -a -f "$HOME/co/derived/app/Build/Products/app"
+  check "  the round says why" kept "$HOME/co/derived" "nothing in it is cleaned: it is inside a git checkout ($HOME/co holds a .git)"
+  # The same in Xcode's DerivedData, with the second opt-in: a cache folder at its top is a part of that folder, and what
+  # an earlier round left of one under a hidden name is finished there. A folder with the hidden name of version 0.2.0 is not.
+  xdd "$X/App-home" && mkdir -p "$X/SymbolCache.noindex/sub/.git" "$X/SDKStatCaches.noindex" "$X/.satellites-deleting-part-00000000000000cc/d" \
+    "$X/.satellites-deleting-0123456789abcdef/Build" "$X/CompilationCache.noindex.bak" &&
+    echo x >"$X/SDKStatCaches.noindex/s" && echo x >"$X/.satellites-deleting-part-00000000000000cc/d/f" && old "$X"
+  "$S/auto-cleanup" --apply --xcode-caches >"$T/out" 2>&1
+  check "with --xcode-caches: a cache folder at the top of Xcode's DerivedData goes, and what an earlier round left of one under a hidden name; and the build output of a folder of Xcode" test \
+    ! -e "$X/SDKStatCaches.noindex" -a ! -e "$X/.satellites-deleting-part-00000000000000cc" -a ! -e "$X/App-home/Build/Products" -a -f "$X/App-home/info.plist"
+  check "  a cache folder with a .git in it stays, and the round says why" test -d "$X/SymbolCache.noindex/sub/.git" -a \
+    "$(grep -c "^kept  *$X/SymbolCache.noindex (it holds a git repository or checkout (sub/.git))\$" "$T/out")" = 1
+  check "  a folder with the hidden name of version 0.2.0 there is named, and stays; so does a folder with nearly the name of a cache folder" test -d "$X/.satellites-deleting-0123456789abcdef/Build" -a \
+    -d "$X/CompilationCache.noindex.bak" -a "$(grep -c "^kept  *$X/.satellites-deleting-0123456789abcdef (it has the name of a delete that version 0\.2\.0 began" "$T/out")" = 1
+  mkbuilt "$R/home-git" && xdd "$X/App-git" && old "$X/App-git" && : >"$HOME/.git"
+  "$S/auto-cleanup" --apply --xcode-caches >"$T/out" 2>&1
+  check "a home folder that is a git checkout itself (a .git in it): nothing is cleaned in the shared build folder" [ -f "$R/home-git/Build/Products/app" ]
+  check "  the round says why" kept "$R" "nothing in it is cleaned: it is inside a git checkout ($HOME holds a .git)"
+  check "  nor in Xcode's DerivedData, with the second opt-in: the round says so too" test -f "$X/App-git/Build/Products/app" -a \
+    "$(grep -c "^kept  *$X (nothing in it is cleaned: it is inside a git checkout ($HOME holds a .git))\$" "$T/out")" = 1
+  mkagent
+  mkdir -p "$T/Co" && (cd "$T/Co" && "$S/build-folder" >/dev/null 2>"$T/err")
+  check "  and satellites build-folder says so for the folder that it hands out" has "$T/err" \
+    "^build-folder: the automatic cleanup will not clean $R/Co-$(bfkey "$T/Co"): nothing in $R is cleaned: it is inside a git checkout ($HOME holds a .git)\. satellites cleanup lists it\.\$"
+  rm "$HOME/.git" "$HOME/Library/LaunchAgents/local.satellites.auto-cleanup.plist"
+  mkdir -p "$T/outside" && mkroot "$T/outside/derived" && mkbuilt "$T/outside/derived/app" && mkdir -p "$T/outside/.git"
+  DERIVED_DATA_ROOT=$T/outside/derived "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "a shared build folder outside the home folder, with a .git in a folder above it: nothing is cleaned there either" test -f "$T/outside/derived/app/Build/Products/app" -a \
+    "$(grep -c "^kept  *$T/outside/derived (nothing in it is cleaned: it is inside a git checkout ($T/outside holds a .git))\$" "$T/out")" = 1
+  ac_py 'real = ac.os.lstat
+def shut(path, *a, **k):
+    if str(path).endswith("/.git") and "dir_fd" not in k:
+        raise PermissionError(13, "Permission denied", path)
+    return real(path, *a, **k)
+ac.os.lstat = shut
+sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
+  check "when a folder above cannot be asked whether it holds a .git: nothing is cleaned (the folder with the lone .git above it aside, every build folder is as it was)" \
+    test -f "$R/home-git/Build/Products/app" -a "$(grep -c "^kept  *$R (nothing in it is cleaned: it cannot be read (Permission denied))\$" "$T/out")" = 1
+
+  # Rule 3: lock, idle, in use; then the rename to a hidden name in the build folder; then one more look; then the removal.
+  mkroot "$HOME/one" && mkparts "$HOME/one/order"
+  DERIVED_DATA_ROOT=$HOME/one ac_py 'import fcntl
+seen = []
+def name(fd):
+    found = os.path.basename(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0")[0].decode())
+    return "hidden" if ac.REST.fullmatch(found) else found
+def spy(real, word, at):
+    def call(*a, **k):
+        seen.append(word + " " + name(a[at]))
+        return real(*a, **k)
+    return call
+def renamed(real):
+    def call(old, new, **k):
+        seen.append("rename " + old + " to " + ("hidden in " + name(k["dst_dir_fd"]) if ac.REST.fullmatch(new) else new))
+        return real(old, new, **k)
+    return call
+def removed(real):
+    def call(parent, hidden, ident):
+        seen.append("remove " + ("hidden in " + name(parent) if ac.REST.fullmatch(hidden) else hidden))
+        return real(parent, hidden, ident)
+    return call
+ac.fcntl.flock, ac.look, ac.Round.in_use = spy(ac.fcntl.flock, "lock", 0), spy(ac.look, "look", 0), spy(ac.Round.in_use, "use", 2)
+ac.os.rename, ac.remove_tree = renamed(ac.os.rename), removed(ac.remove_tree)
+code = ac.main(["--apply"])
+print("steps:", "; ".join(seen))
+sys.exit(code)' >"$T/out" 2>&1
+  check "the order of a delete: the lock of the build folder, the look at its dates, the look at each part, the processes; then each part is renamed to a hidden name in its own build folder, locked and looked at once more; the processes once more; then each part is looked at once more right before its removal, and the lock of the build folder is given back before the first removal" \
+    has "$T/out" "^steps: lock order; look order; look Intermediates.noindex; look Products; look Index.noindex; look ModuleCache.noindex; look SDKStatCaches.noindex; look SymbolCache.noindex; look CompilationCache.noindex; use order; rename Intermediates.noindex to hidden in order; lock hidden; look hidden; rename Products to hidden in order; lock hidden; look hidden; .*rename CompilationCache.noindex to hidden in order; lock hidden; look hidden; use order; look hidden; lock order; remove hidden in order; look hidden; remove hidden in order; .*look hidden; remove hidden in order\$"
+  check "  seven removals, each right after a look at that part" is "$(grep '^steps: ' "$T/out" | grep -o 'look hidden; \(lock order; \)\{0,1\}remove hidden in order' | wc -l | tr -d ' ')" 7
+  check "  seven renames, each before the first removal" is "$(grep '^steps: ' "$T/out" | sed 's/; remove hidden.*//' | grep -o 'rename [A-Za-z.]* to hidden in order' | wc -l | tr -d ' ')" 7
+  check "  and the parts went" cleaned "$HOME/one/order"
+  # A finding after the rename puts every part back: here a .git that appears in a part after the first look at it.
+  mkbuilt "$R/late" && mkdir -p "$R/late/Index.noindex" && echo x >"$R/late/Index.noindex/i" && old "$R/late"
+  LATE=$R/late ac_py 'real = ac.Round.in_use
+def then_git(self, path, *more):
+    used = real(self, path, *more)
+    if path == os.environ["LATE"] and not os.path.exists(path + "/Build/Products/Lib"):
+        os.makedirs(path + "/Build/Products/Lib/.git")
+    return used
+ac.Round.in_use = then_git
+sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
+  check "a .git that appears in a part after the first look at it, and before its rename: the look under the hidden name finds it, and nothing is deleted (exit 0)" \
+    test "$?" = 0 -a -f "$R/late/Build/Products/app" -a -d "$R/late/Build/Products/Lib/.git" -a -f "$R/late/Index.noindex/i"
+  check "  every part is back under its own name: nothing is left under a hidden one" [ -z "$(find "$R/late" -name '.satellites-deleting-*')" ]
+  check "  the round says why" kept "$R/late" "it holds a git repository or checkout (Build/Products/Lib/.git): every part of it is back under its own name, and nothing in it was deleted"
+  # And so does a process that uses the folder by then.
+  mkbuilt "$R/busy"
+  BUSY_BF=$R/busy ac_py 'real, calls = ac.Round.in_use, []
+def second(self, path, *more):
+    used = real(self, path, *more)
+    if path == os.environ["BUSY_BF"]:
+        calls.append(1)
+        return used if len(calls) == 1 else "a process has a file open in it, or names it"
+    return used
+ac.Round.in_use = second
+sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
+  check "a process that uses the build folder once its parts have their hidden names: every part goes back, and nothing is deleted" \
+    test -f "$R/busy/Build/Products/app" -a -z "$(find "$R/busy" -name '.satellites-deleting-*')"
+  check "  the round says why" kept "$R/busy" "a process has a file open in it, or names it: every part of it is back under its own name, and nothing in it was deleted"
+  # The rest of an interrupted delete is finished in a build folder also while that folder is in use again by its date.
+  mkbuilt "$R/again" && mkdir -p "$R/again/.satellites-deleting-part-00000000000000aa/Debug" "$R/again/.satellites-deleting-part-00000000000000bb/Lib/.git" &&
+    echo x >"$R/again/.satellites-deleting-part-00000000000000aa/Debug/app" && old "$R/again" && touch "$R/again/.satellites-build"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "what an earlier round left of a part, in a build folder that was handed out again since: the round removes it, and leaves the build output of now" \
+    test ! -e "$R/again/.satellites-deleting-part-00000000000000aa" -a -f "$R/again/Build/Products/app"
+  check "  a rest that holds a .git is not removed: the round names it, for a person to look at" test -d "$R/again/.satellites-deleting-part-00000000000000bb/Lib/.git" -a \
+    "$(grep -c "^kept  *$R/again/.satellites-deleting-part-00000000000000bb (the rest of a delete that an earlier round began: it holds a git repository or checkout (Lib/.git)\. Look at it, and delete it by hand)\$" "$T/out")" = 1
+  chmod -R u+rwx "$R" 2>/dev/null
+  unset HEALTH_LOW_FREE_GB
+}
+
+# Between a look and a delete, minutes can pass: a round reads every file of a build folder, and asks lsof and ps.
+# By then a person, or a tool, can have moved the build folder or its Build folder (into a checkout), or made a
+# .git. So right before each rename, and right before each removal, a round asks once more: every folder on the
+# way to the part is still the one that it opened, at its place (the shared build folder, the build folder in it,
+# Build in that, the part), no folder above the part holds a .git, and the part holds no git data. Else nothing
+# more goes in that build folder, the parts that are still there are back under their own names, and a line says
+# why. And a part that holds a build folder of Satellites (its .satellites-build file, or the .satellites-root
+# file of a shared one) is kept like a part with git data: no round deletes a marked build folder whole.
+during() { # folder nth command -> one round with --apply (or with the options in $AC_ARGS), in which the shell command runs right after the nth look at the processes that use that folder (1: before its parts are renamed; 2: once they have their hidden names)
+  DURING=$1 NTH=$2 THEN=$3 ac_py 'import subprocess
+real, calls = ac.Round.in_use, []
+def then(self, path, *more):
+    used = real(self, path, *more)
+    if path == os.environ["DURING"]:
+        calls.append(1)
+        if len(calls) == int(os.environ["NTH"]):
+            subprocess.run(["/bin/bash", "-c", os.environ["THEN"]], check=True)
+    return used
+ac.Round.in_use = then
+sys.exit(ac.main(os.environ.get("AC_ARGS", "--apply").split()))' >"$T/out" 2>&1
+}
+looking() { # folder nth command -> one round with --apply, in which the shell command runs at the end of the nth look into what the round removes in that build folder. For a part: 1 the look under its own name, 2 the one under its hidden name, 3 the last one, right before its removal. For what an earlier round left of a part: 1 its first look, 2 the last one, right before its removal
+  LOOKING=$1 NTH=$2 THEN=$3 ac_py 'import subprocess
+real, calls = ac.look, []
+def then(fd, keeps=ac.ARCHIVES, at=""):
+    found = real(fd, keeps, at)
+    if keeps & ac.REPOS and os.path.dirname(ac.satlib.kernel_path(fd) or "") in (os.environ["LOOKING"], os.environ["LOOKING"] + "/Build"):
+        calls.append(1)
+        if len(calls) == int(os.environ["NTH"]):
+            subprocess.run(["/bin/bash", "-c", os.environ["THEN"]], check=True)
+    return found
+ac.look = then
+sys.exit(ac.main(os.environ.get("AC_ARGS", "--apply").split()))' >"$T/out" 2>&1
+}
+test_auto_cleanup_chain() {
+  new_env auto_cleanup_chain
+  local R=$HOME/.derived X=$HOME/Library/Developer/Xcode/DerivedData W=$HOME/work/repo B before rc stays="no part of this build folder goes while that is there"
+  local git="GIT_CEILING_DIRECTORIES=$T GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git"
+  local back="every part of it is back under its own name, and nothing in it was deleted" gone="is not the folder that this round opened anymore (it was moved away, or replaced)"
+  kept() { has "$T/out" "^kept  *$1 ($2)\$"; } # folder reason -> the round says that this folder is kept, with this reason
+  staged() { tgit "$W" status --porcelain 2>/dev/null | grep -c "^$1\$"; } # line -> how often git status of the repository has this line
+  export HEALTH_LOW_FREE_GB=0
+  config "# a round that deletes needs a config file\n"
+  mkroot "$R" && mkdir -p "$HOME/work"
+  if ! mkrepo "$W"; then
+    skip "git cannot make a repository here: the last looks of a round before a delete were not tested"
+    return
+  fi
+  # The build folder itself, moved into a checkout while the round asks for the processes: a file of it is staged there.
+  mkbuilt "$R/moved-out" && echo "saved" >"$R/moved-out/Build/Products/important.bin" && old "$R/moved-out"
+  during "$R/moved-out" 1 "mv '$R/moved-out' '$W/saved-build' && $git -C '$W' add -f saved-build/Build/Products/important.bin"
+  check "a build folder that is moved into a checkout while a round asks which processes use it, with a file of it staged there: the round goes on (exit 0)" is "$?" 0
+  check "  nothing in it is deleted at its new place: the file is there, and git still shows it as staged" test \
+    "$(cat "$W/saved-build/Build/Products/important.bin" 2>/dev/null)" = saved -a "$(staged 'A  saved-build/Build/Products/important.bin')" = 1
+  check "  nothing is left there under a hidden name" [ -z "$(find "$W/saved-build" -name '.satellites-deleting-*' 2>&1)" ]
+  check "  the round says why" kept "$R/moved-out" "$R/moved-out $gone: $back"
+  check "  and its log has that line" has "$(aclog)" " kept  *$R/moved-out ($R/moved-out $gone: $back)\$"
+  # Its Build folder, moved into a checkout meanwhile: a file in a part is staged there, and changed again.
+  mkbuilt "$R/build-out" && echo "a draft" >"$R/build-out/Build/Products/Draft.swift" && old "$R/build-out"
+  during "$R/build-out" 1 "mv '$R/build-out/Build' '$W/Build' && $git -C '$W' add -f Build/Products/Draft.swift && echo 'changed since' >'$W/Build/Products/Draft.swift'"
+  check "the Build folder of a build folder, moved into a checkout meanwhile, with a file in a part staged there and changed again: nothing in it is deleted (exit 0)" test "$?" = 0 -a \
+    "$(cat "$W/Build/Products/Draft.swift" 2>/dev/null)" = "changed since" -a "$(staged 'AM Build/Products/Draft.swift')" = 1 -a -f "$W/Build/Products/app"
+  check "  the round says why" kept "$R/build-out" "$R/build-out/Build $gone: $back"
+  # A .git that is made above a part meanwhile.
+  mkbuilt "$R/git-late"
+  during "$R/git-late" 1 "mkdir '$R/git-late/Build/.git'"
+  check "a .git that is made in the Build folder while a round asks which processes use the build folder: no part goes (exit 0)" test "$?" = 0 -a \
+    -f "$R/git-late/Build/Products/app" -a -z "$(find "$R/git-late" -name '.satellites-deleting-*')"
+  check "  the round says why: it asks for a .git above the parts once more after that look" kept "$R/git-late" "its Build folder holds a .git: that folder is a git checkout, or a repository: $stays"
+  # The same once the parts have their hidden names: the round asks for the processes once more then, and looks
+  # right before each removal. Every part that is still there goes back under its own name.
+  mkbuilt "$R/moved-late" && mkdir -p "$R/moved-late/Index.noindex" && echo x >"$R/moved-late/Index.noindex/i" && old "$R/moved-late"
+  during "$R/moved-late" 2 "mv '$R/moved-late' '$W/late-build'"
+  check "a build folder that is moved into a checkout once its parts have their hidden names: every part is back under its own name there, and nothing is deleted (exit 0)" test "$?" = 0 -a \
+    -f "$W/late-build/Build/Products/app" -a -f "$W/late-build/Index.noindex/i" -a -z "$(find "$W/late-build" -name '.satellites-deleting-*' 2>&1)"
+  check "  the round says why" kept "$R/moved-late" "$R/moved-late $gone: $back"
+  mkbuilt "$R/git-hidden"
+  during "$R/git-hidden" 2 "for d in '$R/git-hidden'/.satellites-deleting-part-*; do mkdir -p \"\$d/Lib/.git\"; done"
+  check "a .git that is made in a part once it has its hidden name: the look right before the removal finds it, the part is back under its own name with it, and nothing is deleted (exit 0)" test "$?" = 0 -a \
+    -d "$R/git-hidden/Build/Products/Lib/.git" -a -f "$R/git-hidden/Build/Products/app" -a -z "$(find "$R/git-hidden" -name '.satellites-deleting-*')"
+  check "  the round says why" kept "$R/git-hidden" "it holds a git repository or checkout (Build/Products/Lib/.git): $back"
+  # The folder that held a part counts too, once the part has its hidden name: the part goes back into it.
+  mkbuilt "$R/build-late"
+  during "$R/build-late" 2 "mv '$R/build-late/Build' '$W/LateBuild'"
+  check "the Build folder of a build folder, moved into a checkout once its part has its hidden name: the part goes back into it under its own name, and nothing is deleted (exit 0)" test "$?" = 0 -a \
+    -f "$W/LateBuild/Products/app" -a -z "$(find "$R/build-late" -name '.satellites-deleting-*')"
+  check "  the round says why" kept "$R/build-late" "$R/build-late/Build $gone: $back"
+  mkbuilt "$R/git-above"
+  during "$R/git-above" 2 "mkdir '$R/git-above/Build/.git'"
+  check "a .git that is made in the Build folder once its part has its hidden name: the part goes back into it, and nothing is deleted (exit 0)" test "$?" = 0 -a \
+    -f "$R/git-above/Build/Products/app" -a -z "$(find "$R/git-above" -name '.satellites-deleting-*')"
+  check "  the round says why" kept "$R/git-above" "$R/git-above/Build holds a .git by now: $back"
+  # The Build folder counts for the parts next to it too: here the one part is the index, at the top of the build folder.
+  mkdir -p "$R/beside-late/Build" "$R/beside-late/Index.noindex" && echo x >"$R/beside-late/Index.noindex/i" && mkmark "$R/beside-late" && old "$R/beside-late"
+  during "$R/beside-late" 2 "mkdir '$R/beside-late/Build/.git'"
+  check "a .git that is made in the Build folder once a part next to Build has its hidden name: the part goes back under its own name, and nothing is deleted (exit 0)" test "$?" = 0 -a \
+    -f "$R/beside-late/Index.noindex/i" -a -z "$(find "$R/beside-late" -name '.satellites-deleting-*')"
+  check "  the round says why" kept "$R/beside-late" "$R/beside-late/Build holds a .git by now: $back"
+  # A part that cannot go back, because its own name is taken again: the line of the build folder does not say that it is back.
+  mkbuilt "$R/stuck"
+  during "$R/stuck" 2 "for d in '$R/stuck'/.satellites-deleting-part-*; do mkdir -p \"\$d/Lib/.git\"; done; mkdir -p '$R/stuck/Build/Products' && echo new >'$R/stuck/Build/Products/new'"
+  check "a part that must go back under its own name, where a build made that folder anew meanwhile: it stays under its hidden name, what the build made is as it was, and that part of the round failed (exit 1)" test "$?" = 1 -a \
+    -n "$(find "$R/stuck" -maxdepth 1 -name '.satellites-deleting-part-*')" -a "$(cat "$R/stuck/Build/Products/new" 2>/dev/null)" = new
+  check "  a line that starts with failed names the part, and the line of the build folder does not say that every part is back" test \
+    "$(grep -c "^failed  *$R/stuck/.satellites-deleting-part-[0-9a-f]* (was Build/Products: it could not be put back under its own name (" "$T/out")" = 1 -a \
+    "$(grep -c "^kept  *$R/stuck (it holds a git repository or checkout (Build/Products/Lib/.git): it is kept, but not every part of it is back under its own name: see the line above that starts with \"failed\")\$" "$T/out")" = 1
+  # A file that a build writes into a part after the round read the dates of the build folder: each look at a part
+  # under its hidden name reads the dates in it once more, the last one right before the removal.
+  mkbuilt "$R/written-late" && mkdir -p "$R/written-late/Index.noindex" && echo x >"$R/written-late/Index.noindex/i" && old "$R/written-late"
+  during "$R/written-late" 1 "echo new >'$R/written-late/Build/Products/new.o'"
+  check "a file that is written into a part while a round asks which processes use the build folder, after it read the dates: every part is back under its own name, with that file, and nothing is deleted (exit 0)" test "$?" = 0 -a \
+    "$(cat "$R/written-late/Build/Products/new.o" 2>/dev/null)" = new -a -f "$R/written-late/Build/Products/app" -a -f "$R/written-late/Index.noindex/i" -a -z "$(find "$R/written-late" -name '.satellites-deleting-*')"
+  check "  the round says why" kept "$R/written-late" "something in its Build/Products changed since the round read its dates: $back"
+  mkbuilt "$R/written-last"
+  looking "$R/written-last" 2 "for d in '$R/written-last'/.satellites-deleting-part-*; do echo new >\"\$d/new.o\"; done"
+  check "  and so with a file that is written into a part at the end of the look under its hidden name: the last look, right before the removal, reads the dates once more (exit 0)" test "$?" = 0 -a \
+    "$(cat "$R/written-last/Build/Products/new.o" 2>/dev/null)" = new -a -f "$R/written-last/Build/Products/app" -a -z "$(find "$R/written-last" -name '.satellites-deleting-*')"
+  check "    the round says why" kept "$R/written-last" "something in its Build/Products changed since the round read its dates: $back"
+  # A round that is told to end: SIGTERM (launchd stops the job, as when the cleanup is switched off) and SIGHUP end
+  # it as Ctrl-C does, by an exception. So every part that has its hidden name, and in which no removal has begun,
+  # goes back under its own name first.
+  told() { # folder signal [removing] -> one round with --apply that gets the signal in that build folder of two parts: with the second look at the processes that use it, once the parts have their hidden names; with "removing", as the removal of its first part begins
+    mkbuilt "$1" && mkdir -p "$1/Index.noindex" && echo x >"$1/Index.noindex/i" && old "$1"
+    TOLD=$1 SIG=SIG$2 AT=${3:-used} ac_py 'import signal
+signal.signal(signal.SIGHUP, signal.SIG_DFL)  # also where the tests themselves run with an ignored hangup (nohup)
+used, remove, asked = ac.Round.in_use, ac.remove_tree, []
+def end(at):
+    if at == os.environ["AT"]:
+        os.kill(os.getpid(), getattr(signal, os.environ["SIG"]))
+def in_use(self, path, *more):
+    found = used(self, path, *more)
+    asked.append(path)
+    if path == os.environ["TOLD"] and asked.count(path) == 2:
+        end("used")
+    return found
+def removing(parent, name, ident):
+    if os.path.samestat(os.fstat(parent), os.stat(os.environ["TOLD"])):
+        end("removing")
+    remove(parent, name, ident)
+ac.Round.in_use, ac.remove_tree = in_use, removing
+sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
+  }
+  whole() { [ -f "$1/Build/Products/app" ] && [ -f "$1/Index.noindex/i" ] && [ -z "$(find "$1" -name '.satellites-deleting-*')" ]; } # folder -> its two parts are under their own names, and nothing in it has a hidden one
+  for d in TERM HUP; do
+    told "$R/told-$d" "$d"
+    check "a round that gets SIG$d once the parts of a build folder have their hidden names ends there (exit 128 + the signal)" is "$?" "$((128 + $(kill -l "$d")))"
+    check "  every part is back under its own name first, and nothing was deleted" whole "$R/told-$d"
+  done
+  mkbuilt "$R/told-look" && mkdir -p "$R/told-look/Index.noindex" && echo x >"$R/told-look/Index.noindex/i" && old "$R/told-look"
+  looking "$R/told-look" 5 "kill -TERM \$PPID"
+  check "  and so with a signal during the last look into the first part, right before its removal (the fifth look into the two parts; exit 143)" is "$?" 143
+  check "    every part is back under its own name first, and nothing was deleted" whole "$R/told-look"
+  told "$R/told-removing" TERM removing
+  check "a round that is told to end as the removal of the first part begins: that part stays under its hidden name, for a later round, and the part after it is back under its own name" test "$?" = 143 -a \
+    ! -e "$R/told-removing/Build/Products" -a -f "$R/told-removing"/.satellites-deleting-part-*/app -a -f "$R/told-removing/Index.noindex/i" -a \
+    "$(find "$R/told-removing" -maxdepth 1 -name '.satellites-deleting-*' | wc -l | tr -d ' ')" = 1
+  # A build folder that is moved away while its first part is removed, which can take minutes: the look before the next removal.
+  mkbuilt "$R/moved-between" && mkdir -p "$R/moved-between/Index.noindex" && echo x >"$R/moved-between/Index.noindex/i" && old "$R/moved-between"
+  MOVED=$R/moved-between ASIDE=$W/between-build ac_py 'real = ac.remove_tree
+def then_moved(parent, name, ident):
+    real(parent, name, ident)
+    if os.path.isdir(os.environ["MOVED"]) and os.path.samestat(os.fstat(parent), os.stat(os.environ["MOVED"])):
+        os.rename(os.environ["MOVED"], os.environ["ASIDE"])
+ac.remove_tree = then_moved
+sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
+  check "a build folder that is moved into a checkout while its first part is removed: the part after it is back under its own name there, and is not deleted (exit 0)" test "$?" = 0 -a \
+    ! -e "$W/between-build/Build/Products" -a -f "$W/between-build/Index.noindex/i" -a -z "$(find "$W/between-build" -name '.satellites-deleting-*' 2>&1)"
+  check "  the round says why, and has a line for the part that went before" test \
+    "$(grep -c "^kept  *$R/moved-between ($R/moved-between $gone: the parts that were not removed yet are back under their own names, and nothing more in it was deleted)\$" "$T/out")" = 1 -a \
+    "$(grep -c "^deleted .* $R/moved-between (.*: Build/Products)\$" "$T/out")" = 1
+  # What an earlier round left of a part is removed after the same looks.
+  mkbuilt "$R/rest-moved" && mkdir -p "$R/rest-moved/.satellites-deleting-part-00000000000000dd/Debug" && echo x >"$R/rest-moved/.satellites-deleting-part-00000000000000dd/Debug/app" &&
+    old "$R/rest-moved" && touch "$R/rest-moved/.satellites-build"
+  during "$R/rest-moved" 1 "mv '$R/rest-moved' '$W/rest-build'"
+  check "what an earlier round left of a part, in a build folder that is moved into a checkout while the round asks which processes use it: it is not removed (exit 0)" test "$?" = 0 -a \
+    -f "$W/rest-build/.satellites-deleting-part-00000000000000dd/Debug/app"
+  check "  the round says why" kept "$R/rest-moved/.satellites-deleting-part-00000000000000dd" "the rest of a delete that an earlier round began: $R/rest-moved $gone"
+  check "  and its log has that line" has "$(aclog)" " kept  *$R/rest-moved/.satellites-deleting-part-00000000000000dd (the rest of a delete that an earlier round began: $R/rest-moved $gone)\$"
+  # The last look into a part reads every file of it, which can take minutes too: the way to the part is asked once
+  # more after that look, right before the removal. Here the folder is moved, or a .git is made, at the end of that look.
+  mkbuilt "$R/look-moved" && echo "a draft" >"$R/look-moved/Build/Products/Draft.swift" && old "$R/look-moved"
+  looking "$R/look-moved" 3 "mv '$R/look-moved' '$W/look-build'"
+  check "a build folder that is moved into a checkout during the last look into its part: nothing in it is deleted at its new place (exit 0)" test "$?" = 0 -a \
+    "$(cat "$W/look-build/Build/Products/Draft.swift" 2>/dev/null)" = "a draft" -a -f "$W/look-build/Build/Products/app"
+  check "  the part is back under its own name there: nothing is left under a hidden one" [ -z "$(find "$W/look-build" -name '.satellites-deleting-*' 2>&1)" ]
+  check "  the round says why" kept "$R/look-moved" "$R/look-moved $gone: $back"
+  mkbuilt "$R/look-git" && echo "a draft" >"$R/look-git/Build/Products/Draft.swift" && old "$R/look-git"
+  looking "$R/look-git" 3 "mkdir '$R/look-git/.git'"
+  check "a .git that is made at the top of a build folder during the last look into its part: the part is back under its own name, and nothing is deleted (exit 0)" test "$?" = 0 -a \
+    "$(cat "$R/look-git/Build/Products/Draft.swift" 2>/dev/null)" = "a draft" -a -z "$(find "$R/look-git" -name '.satellites-deleting-*')"
+  check "  the round says why" kept "$R/look-git" "$R/look-git holds a .git by now: $back"
+  mkbuilt "$R/look-build-git" && echo "a draft" >"$R/look-build-git/Build/Products/Draft.swift" && old "$R/look-build-git"
+  looking "$R/look-build-git" 3 "mkdir '$R/look-build-git/Build/.git'"
+  check "  and so with a .git that is made in its Build folder during that look (exit 0)" test "$?" = 0 -a \
+    "$(cat "$R/look-build-git/Build/Products/Draft.swift" 2>/dev/null)" = "a draft" -a -z "$(find "$R/look-build-git" -name '.satellites-deleting-*')"
+  check "    the round says why" kept "$R/look-build-git" "$R/look-build-git/Build holds a .git by now: $back"
+  # The same for what an earlier round left of a part: its last look, right before its removal.
+  rested() { # folder -> a build folder that was handed out again, with what an earlier round left of a part in it
+    mkbuilt "$1" && mkdir -p "$1/.satellites-deleting-part-00000000000000ee/Debug" && echo "a draft" >"$1/.satellites-deleting-part-00000000000000ee/Debug/Draft.swift" &&
+      old "$1" && touch "$1/.satellites-build"
+  }
+  rested "$R/rest-look"
+  looking "$R/rest-look" 2 "mv '$R/rest-look' '$W/rest-look-build'"
+  check "what an earlier round left of a part, in a build folder that is moved into a checkout during the last look into it: it is not removed (exit 0)" test "$?" = 0 -a \
+    "$(cat "$W/rest-look-build/.satellites-deleting-part-00000000000000ee/Debug/Draft.swift" 2>/dev/null)" = "a draft"
+  check "  the round says why" kept "$R/rest-look/.satellites-deleting-part-00000000000000ee" "the rest of a delete that an earlier round began: $R/rest-look $gone"
+  rested "$R/rest-look-git"
+  looking "$R/rest-look-git" 2 "mkdir '$R/rest-look-git/.git'"
+  check "  nor is it where a .git is made at the top of its build folder during that look (exit 0)" test "$?" = 0 -a \
+    "$(cat "$R/rest-look-git/.satellites-deleting-part-00000000000000ee/Debug/Draft.swift" 2>/dev/null)" = "a draft"
+  check "    the round says why" kept "$R/rest-look-git/.satellites-deleting-part-00000000000000ee" "the rest of a delete that an earlier round began: $R/rest-look-git holds a .git by now"
+  # A .git that appears above the shared build folder ends the work in it: the folder is asked as at the start of the round.
+  mkbuilt "$R/home-git"
+  during "$R/home-git" 2 ": >'$HOME/.git'"
+  rc=$?
+  rm -f "$HOME/.git"
+  check "a .git that appears in the home folder once the parts have their hidden names: every part is back, nothing is deleted, and that part of the round failed (exit 1)" test "$rc" = 1 -a \
+    -f "$R/home-git/Build/Products/app" -a -z "$(find "$R/home-git" -name '.satellites-deleting-*')"
+  check "  a line that starts with failed says why" has "$T/out" \
+    "^failed  *build folders that Satellites made (RuntimeError: nothing more is cleaned in $R: it is inside a git checkout ($HOME holds a .git); the rest of this part was not done)\$"
+
+  # The same in Xcode's DerivedData, with the second opt-in: a folder of Xcode, and a cache folder at its top.
+  xdd "$X/App-moved" && old "$X"
+  AC_ARGS="--apply --xcode-caches" during "$X/App-moved" 1 "mv '$X/App-moved' '$W/xcode-build'"
+  check "a folder of Xcode's DerivedData that is moved into a checkout while a round with the second opt-in asks which processes use it: nothing in it is deleted (exit 0)" test "$?" = 0 -a \
+    -f "$W/xcode-build/Build/Products/app" -a -f "$W/xcode-build/Build/Intermediates.noindex/f"
+  check "  the round says why" kept "$X/App-moved" "$X/App-moved $gone: $back"
+  mkdir -p "$X/SymbolCache.noindex" && echo x >"$X/SymbolCache.noindex/s" && old "$X"
+  AC_ARGS="--apply --xcode-caches" during "$X/SymbolCache.noindex" 1 "mv '$X/SymbolCache.noindex' '$W/symbols'"
+  check "a cache folder at the top of Xcode's DerivedData that is moved away meanwhile: it is not deleted at its new place (exit 0)" test "$?" = 0 -a -f "$W/symbols/s"
+  check "  the round says why" kept "$X" "$X/SymbolCache.noindex $gone: $back"
+
+  # A build folder of Satellites inside a part: no round deletes a marked build folder whole.
+  mkbuilt "$R/outer" && mkdir -p "$R/outer/Build/Products/inner" && mkmark "$R/outer/Build/Products/inner" build-folder && echo "my notes" >"$R/outer/Build/Products/inner/notes.txt" && old "$R/outer"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "a build folder of Satellites inside a part of another one: the part stays, and that folder with it, whole (exit 0)" test "$?" = 0 -a \
+    "$(cat "$R/outer/Build/Products/inner/notes.txt" 2>/dev/null)" = "my notes" -a -f "$R/outer/Build/Products/inner/.satellites-build" -a -f "$R/outer/Build/Products/app"
+  check "  the round says why" kept "$R/outer" "it holds a folder that Satellites marked as a build folder, or as a shared one (Build/Products/inner/.satellites-build): $stays"
+  # A build folder inside a part that nobody marked: one that someone named for a build (xcodebuild -derivedDataPath,
+  # test-change --derived-data), which Satellites marks in no way. A round tells it by what a build leaves in its
+  # folder: Xcode's info.plist (a property list with a WorkspacePath), a SourcePackages folder, the test-change-runs
+  # folder of test-change, the .satellites-run file of one of its runs. Each one keeps its part, and with it every
+  # part of the build folder around it.
+  nest() { # folder part -> a build folder of Satellites with a folder "inner" in that part, which holds a draft, and with one more part
+    mkbuilt "$1" && mkdir -p "$1/$2/inner" "$1/SymbolCache.noindex" && echo "a draft" >"$1/$2/inner/Draft.swift" && echo x >"$1/SymbolCache.noindex/s"
+  }
+  nest "$R/nest-plist" Build/Products && /usr/bin/plutil -create binary1 "$R/nest-plist/Build/Products/inner/info.plist" &&
+    /usr/bin/plutil -insert WorkspacePath -string /tmp/MyApp/MyApp.xcodeproj "$R/nest-plist/Build/Products/inner/info.plist"
+  nest "$R/nest-packages" Index.noindex && mkdir -p "$R/nest-packages/Index.noindex/inner/SourcePackages"
+  nest "$R/nest-runs" Build/Intermediates.noindex && mkdir -p "$R/nest-runs/Build/Intermediates.noindex/inner/test-change-runs"
+  nest "$R/nest-run" ModuleCache.noindex && mkdir -p "$R/nest-run/ModuleCache.noindex/inner/run-1" && echo complete >"$R/nest-run/ModuleCache.noindex/inner/run-1/.satellites-run"
+  # What a build writes into a part anyway is no such sign: the Info.plist of an app, which names no workspace; an
+  # info.plist that is cut off in the middle; files with the names of those two folders.
+  nest "$R/nest-none" Build/Products && mkdir -p "$R/nest-none/Build/Products/MyApp.app" "$R/nest-none/Build/Products/cut" &&
+    /usr/bin/plutil -create xml1 "$R/nest-none/Build/Products/MyApp.app/Info.plist" && /usr/bin/plutil -insert CFBundleName -string MyApp "$R/nest-none/Build/Products/MyApp.app/Info.plist" &&
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>WorkspacePath</key><string>/tmp/My' >"$R/nest-none/Build/Products/cut/info.plist" &&
+    echo x >"$R/nest-none/Build/Products/SourcePackages" && echo x >"$R/nest-none/Build/Products/test-change-runs"
+  mkbuilt "$R/nest-shut" && mkdir -p "$R/nest-shut/Build/Products/inner" && echo "a draft" >"$R/nest-shut/Build/Products/inner/Draft.swift" && echo "who knows" >"$R/nest-shut/Build/Products/inner/info.plist"
+  mkbuilt "$R/nest-rest" && mkdir -p "$R/nest-rest/.satellites-deleting-part-00000000000000ff/inner/SourcePackages" && echo "a draft" >"$R/nest-rest/.satellites-deleting-part-00000000000000ff/inner/Draft.swift"
+  # An info.plist that a round does not examine is no proof that its folder is no build folder. Two property lists
+  # with a WorkspacePath: one of over 1 MB, which a round does not examine, and one with five hundred lists inside
+  # each other, which plutil reads and Python 3.9 cannot follow (a newer Python can: it then finds the WorkspacePath).
+  nest "$R/nest-large" Build/Products && nest "$R/nest-folded" Build/Products && python3 -c 'import plistlib, struct, sys
+path = "/tmp/MyApp/MyApp.xcodeproj"
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump({"WorkspacePath": path, "Padding": b"x" * 1000000}, f, fmt=plistlib.FMT_BINARY)
+objects = [b"\xd2" + struct.pack(">4H", 1, 3, 2, 4), b"\x5dWorkspacePath", b"\x5f\x10" + bytes([len(path)]) + path.encode(), b"\x56Folded"]
+objects += [b"\xa1" + struct.pack(">H", 5 + n) for n in range(500)] + [b"\xa0"]
+data, offsets = b"bplist00", []
+for one in objects:
+    offsets.append(len(data))
+    data += one
+with open(sys.argv[2], "wb") as f:
+    f.write(data + struct.pack(f">{len(offsets)}H", *offsets) + struct.pack(">6xBBQQQ", 2, 2, len(objects), 0, len(data)))' \
+    "$R/nest-large/Build/Products/inner/info.plist" "$R/nest-folded/Build/Products/inner/info.plist"
+  check "(the fixture: plutil reads both as property lists that name a workspace, and the first one is over 1 MB)" test \
+    "$(/usr/bin/plutil -extract WorkspacePath raw "$R/nest-large/Build/Products/inner/info.plist")" = /tmp/MyApp/MyApp.xcodeproj -a \
+    "$(stat -f %z "$R/nest-large/Build/Products/inner/info.plist")" -gt 1000000 -a \
+    "$(/usr/bin/plutil -extract WorkspacePath raw "$R/nest-folded/Build/Products/inner/info.plist")" = /tmp/MyApp/MyApp.xcodeproj
+  for d in plist packages runs run none shut rest large folded; do old "$R/nest-$d"; done
+  touch "$R/nest-rest/.satellites-build" && chmod 000 "$R/nest-shut/Build/Products/inner/info.plist"
+  before=$(snap "$R/nest-plist" "$R/nest-packages" "$R/nest-runs" "$R/nest-run" "$R/nest-rest" "$R/nest-large" "$R/nest-folded")
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  rc=$?
+  chmod 644 "$R/nest-shut/Build/Products/inner/info.plist"
+  check "build folders that nobody marked, inside a part of a build folder of Satellites: every part stays, and the folder inside with it, byte for byte" test \
+    -n "$before" -a "$(snap "$R/nest-plist" "$R/nest-packages" "$R/nest-runs" "$R/nest-run" "$R/nest-rest" "$R/nest-large" "$R/nest-folded")" = "$before"
+  check "  Xcode's info.plist in a folder of a part, a property list with a WorkspacePath: the round says why" kept "$R/nest-plist" \
+    "it holds what looks like a build folder of its own (Build/Products/inner/info.plist: Xcode's info.plist, with a WorkspacePath): $stays"
+  check "  an info.plist of over 1 MB, which a round does not examine: nothing shows that it is not Xcode's, so the round says why" kept "$R/nest-large" \
+    "it holds what looks like a build folder of its own (Build/Products/inner/info.plist: an info.plist that is too large or folded too deep to examine, which may be Xcode's): $stays"
+  check "  and one that is folded deeper than a round can follow (a newer Python follows it, and finds its WorkspacePath)" has "$T/out" \
+    "^kept  *$R/nest-folded (it holds what looks like a build folder of its own (Build/Products/inner/info.plist: .*): $stays)\$"
+  check "  a SourcePackages folder" kept "$R/nest-packages" "it holds what looks like a build folder of its own (Index.noindex/inner/SourcePackages: the packages that Xcode fetched): $stays"
+  check "  the test-change-runs folder of test-change" kept "$R/nest-runs" \
+    "it holds what looks like a build folder of its own (Build/Intermediates.noindex/inner/test-change-runs: the results of test-change): $stays"
+  check "  the .satellites-run file of a run of test-change" kept "$R/nest-run" \
+    "it holds what looks like a build folder of its own (ModuleCache.noindex/inner/run-1/.satellites-run: the results of test-change): $stays"
+  check "  and what an earlier round left of a part is not removed with such a folder in it: the round names it, for a person to look at" kept "$R/nest-rest/.satellites-deleting-part-00000000000000ff" \
+    "the rest of a delete that an earlier round began: it holds what looks like a build folder of its own (inner/SourcePackages: the packages that Xcode fetched). Look at it, and delete it by hand"
+  check "what a build writes into a part anyway is no such sign (the Info.plist of an app, an info.plist that is cut off, files with the names of those folders): the parts go" test \
+    ! -e "$R/nest-none/Build/Products" -a ! -e "$R/nest-none/SymbolCache.noindex" -a "$(grep -c "^deleted .* $R/nest-none (.*: Build/Products, SymbolCache.noindex)\$" "$T/out")" = 1
+  check "an info.plist in a part that cannot be read: nothing shows what it is, so no part goes, and that look failed (exit 1)" test "$rc" = 1 -a \
+    "$(cat "$R/nest-shut/Build/Products/inner/Draft.swift" 2>/dev/null)" = "a draft" -a "$(grep -c "^failed  *$R/nest-shut (cannot read all of it (info.plist: Permission denied): it is kept)\$" "$T/out")" = 1
+  # The same where the shared build folder is a part of a folder of Xcode's DerivedData, which the second opt-in cleans.
+  xdd "$X/MyApp-xyz" && mkdir -p "$T/Nested"
+  mkagent xcode-caches
+  config "DERIVED_DATA_ROOT=$X/MyApp-xyz/Build/Products\n"
+  B=$(cd "$T/Nested" && "$S/build-folder" 2>"$T/err")
+  check "a shared build folder that is a part of a folder of Xcode's DerivedData: build-folder hands out a folder in it, with its origin file" test \
+    "$B" = "$X/MyApp-xyz/Build/Products/Nested-$(bfkey "$T/Nested")" -a -f "$B/.satellites-build"
+  check "  and says that the automatic cleanup will not clean it" has "$T/err" \
+    "^build-folder: the automatic cleanup will not clean $B: nothing in $X/MyApp-xyz/Build/Products is cleaned: it is in Xcode's own DerivedData"
+  mkdir -p "$B/Logs" "$B/test-change-runs/run-1" "$B/SourcePackages" && echo "my notes" >"$B/notes.txt" && echo "a log" >"$B/Logs/build.log" &&
+    echo complete >"$B/test-change-runs/run-1/.satellites-run" && echo '{"version": 6}' >"$B/SourcePackages/workspace-state.json" && old "$X"
+  before=$(snap "$B")
+  "$S/auto-cleanup" --apply --xcode-caches >"$T/out" 2>&1
+  check "a round with the second opt-in keeps that folder whole (exit 0): its notes, its logs, its test results and its packages are as they were, byte for byte" test "$?" = 0 -a \
+    -n "$before" -a "$(snap "$B" 2>/dev/null)" = "$before"
+  check "  it says why the folder of Xcode around it keeps every part" kept "$X/MyApp-xyz" \
+    "it holds a folder that Satellites marked as a build folder, or as a shared one (Build/Products/Nested-$(bfkey "$T/Nested")/.satellites-build): $stays"
+  rm -f "$HOME/Library/LaunchAgents/local.satellites.auto-cleanup.plist"
+  unset HEALTH_LOW_FREE_GB
+}
+
+# The command that the last line of a round without --apply prints must run that same round: with every setting
+# that the shell gave the round, also one that is empty (it takes the place of the one in the config file), and
+# with a value that holds a tab or a line break written so that a shell reads it back as it was, on one line.
+test_auto_cleanup_command() {
+  new_env auto_cleanup_command
+  local R=$HOME/.derived O=$HOME/other again tab nl
+  printed() { sed -n 's/^done: would delete .* Nothing was deleted\. This deletes it: //p' "$T/out"; } # the command of the last line
+  export HEALTH_LOW_FREE_GB=0
+  mkroot "$R" && mkroot "$O" && mkbuilt "$O/app"
+  config "DERIVED_DATA_ROOT=$O\n"
+  "$S/auto-cleanup" >"$T/out" 2>&1
+  check "(the fixture: the shared build folder of the config file holds a build folder that a round would clean)" has "$T/out" "^would-delete .* $O/app "
+  DERIVED_DATA_ROOT='' "$S/auto-cleanup" >"$T/out" 2>&1
+  check "a round in a shell whose DERIVED_DATA_ROOT is empty looks in the default folder, not in the one of the config file: it names nothing there" hasnt "$T/out" "$O/app"
+  again=$(printed)
+  check "  the command that it prints holds that empty setting" is "$again" "DERIVED_DATA_ROOT='' HEALTH_LOW_FREE_GB=0 $SAT_BIN auto-cleanup --apply --no-xcode-caches"
+  (eval "$again") >"$T/out" 2>&1
+  check "  run as it is printed, it is the same round (exit 0): it deletes nothing in the folder of the config file" test "$?" = 0 -a -f "$O/app/Build/Products/app"
+  mkbuilt "$O/app"
+  tab=$(printf '%s\t%s' "$PROT" "$OTHER")
+  PROTECTED_SIMS=$tab "$S/auto-cleanup" >"$T/out" 2>&1
+  again=$(printed)
+  check "a setting with a tab in it (two protected simulators, with a tab between them): the printed command is on one line, with the tab as a shell reads it back" is "$again" \
+    "HEALTH_LOW_FREE_GB=0 PROTECTED_SIMS=\$'$PROT\\t$OTHER' $SAT_BIN auto-cleanup --apply --no-xcode-caches"
+  (eval "$again") >"$T/out" 2>&1
+  check "  run as it is printed, it is that round (exit 0): it deletes what the preview named" test "$?" = 0 -a ! -e "$O/app/Build/Products"
+  nl=$(printf 'line\nbreak')
+  mkroot "$HOME/$nl" && mkbuilt "$HOME/$nl/app"
+  DERIVED_DATA_ROOT=$HOME/$nl "$S/auto-cleanup" >"$T/out" 2>&1
+  again=$(printed)
+  check "a shared build folder with a line break in its name: the printed command is on one line too" is "$again" \
+    "DERIVED_DATA_ROOT=\$'$HOME/line\\nbreak' HEALTH_LOW_FREE_GB=0 $SAT_BIN auto-cleanup --apply --no-xcode-caches"
+  (eval "$again") >"$T/out" 2>&1
+  check "  run as it is printed, the round looks in that folder: it has a line for the build folder there" has "$T/out" "^kept  *$HOME/line?break/app (lsof prints its name in another form"
+  # bash and zsh must read the printed command alike. zsh reads "=word" at the start of a value, and after a colon
+  # in it, as the path of the command of that name (=sh is /bin/sh), and refuses to run a line with such a word
+  # that names no command. So every word that holds more than letters, digits and _ . / - stands in single
+  # quotes, the value of a setting too. Here the command names a stand-in for the satellites command, which
+  # writes down the settings that the shell gave it.
+  mkdir -p "$T/probe/bin" && printf '#!/bin/sh\n/usr/bin/env >"%s"\n' "$T/got" >"$T/probe/bin/satellites" && chmod +x "$T/probe/bin/satellites"
+  SATELLITES_ROOT=$T/probe JOB_SIM_RUNTIME='=ls' JOB_SIM_DEVICE_TYPE=':=ls' JOB_SIM_SLIM_EXCEPT='==' JOB_SIM_SLIM_KEEP='a:=sh,~/b c' "$S/auto-cleanup" >"$T/out" 2>&1
+  again=$(printed)
+  check "settings whose values start with =, := and ==, and one with := and ~ in it: the printed command has each value in single quotes" is "$again" \
+    "HEALTH_LOW_FREE_GB=0 JOB_SIM_DEVICE_TYPE=':=ls' JOB_SIM_RUNTIME='=ls' JOB_SIM_SLIM_EXCEPT='==' JOB_SIM_SLIM_KEEP='a:=sh,~/b c' $T/probe/bin/satellites auto-cleanup --apply --no-xcode-caches"
+  for sh in "/bin/bash" "/bin/zsh -f"; do
+    rm -f "$T/got"
+    # shellcheck disable=SC2086 # the shell and its option, as words
+    $sh -c "$again" >"$T/replay" 2>&1
+    check "  $sh runs the command as it is printed (exit 0)" is "$?" 0
+    check "    and gives the round each of those values byte for byte" is "$(grep '^JOB_SIM_[A-Z_]*=' "$T/got" 2>/dev/null | LC_ALL=C sort | tr '\n' '|')" \
+      "JOB_SIM_DEVICE_TYPE=:=ls|JOB_SIM_RUNTIME==ls|JOB_SIM_SLIM_EXCEPT===|JOB_SIM_SLIM_KEEP=a:=sh,~/b c|"
+  done
+  # And the round that the command runs is the one of the preview. Two shared build folders: the name of the first
+  # ends with ":=sh", and the second is the folder that zsh reads into that value when it is not quoted.
+  mkroot "$HOME/dd:=sh" && mkroot "$HOME/dd:/bin/sh" && mkbuilt "$HOME/dd:=sh/app" && mkbuilt "$HOME/dd:/bin/sh/app"
+  DERIVED_DATA_ROOT="$HOME/dd:=sh" "$S/auto-cleanup" >"$T/out" 2>&1
+  again=$(printed)
+  check "a shared build folder with := in its name: the preview names the build folder in it, and the printed command has the path in single quotes" test \
+    "$(grep -c "^would-delete .* $HOME/dd:=sh/app " "$T/out")" = 1 -a "$again" = "DERIVED_DATA_ROOT='$HOME/dd:=sh' HEALTH_LOW_FREE_GB=0 $SAT_BIN auto-cleanup --apply --no-xcode-caches"
+  for sh in "/bin/zsh -f" "/bin/bash"; do
+    # shellcheck disable=SC2086 # the shell and its option, as words
+    $sh -c "$again" >"$T/replay" 2>&1
+    check "  run by $sh as it is printed, it is that round (exit 0): it deletes what the preview named, and nothing in the other folder" test "$?" = 0 -a \
+      ! -e "$HOME/dd:=sh/app/Build/Products" -a -f "$HOME/dd:/bin/sh/app/Build/Products/app"
+    mkbuilt "$HOME/dd:=sh/app" && mkbuilt "$HOME/dd:/bin/sh/app"
+  done
+  unset HEALTH_LOW_FREE_GB
+}
+
+# The invariant of the automatic cleanup, over every way in which a round of an earlier version lost work, or could
+# have: after a round with --apply, with both opt-ins and on a nearly full disk, every byte outside the listed parts
+# of a build folder is as it was, and the round started no git. The fixtures are the ones of those earlier tests
+# (work in a Swift package checkout: a changed, a new or an ignored file, a commit that was not pushed, one that only
+# the reflog names, a stash, a file that git was told not to look at, a filter, a .git file, a submodule, a grafts
+# file; a linked worktree, a repository and a checkout in a build folder; the same in Xcode's DerivedData; what
+# version 0.2.0 left of a delete) and the ones of the third review: a fix that was pushed only to Xcode's own copy
+# of the package; a linked worktree outside the build folder whose repository is a package checkout, with staged
+# work; the repository of a submodule in .git/modules; a rebase that waits, with its autostash; a file whose path
+# git cannot open; a reflog that cannot be read; a pack without its index; a build folder inside a checkout,
+# with a changed file of that checkout in a part. And the one of the fourth: a build folder of Satellites inside a
+# part. And the one of the fifth: a build folder inside a part that nobody marked (one that was named for a build),
+# with the results of test-change in it. (What changes while a round looks, a folder that is moved or a .git that
+# appears, is in auto_cleanup_chain.)
+test_auto_cleanup_invariant() {
+  new_env auto_cleanup_invariant
+  local R=$HOME/.derived X=$HOME/Library/Developer/Xcode/DerivedData W=$T/repo P=SourcePackages/checkouts U=$T/upstream K N=$HOME/enclosing d before parts
+  export HEALTH_LOW_FREE_GB=0
+  mkroot "$R" && mkdir -p "$X"
+  if ! mkrepo "$W" || ! mkpkg "$U" || ! mkrepo "$N"; then
+    skip "git cannot make a repository here: the invariant of the automatic cleanup was not tested"
+    return
+  fi
+  config "# a round that deletes needs a config file\n"
+  for d in plain clean edited new ignored unpushed reflog stash assume filter gitfile submodule grafts wtadmin modules rebase toolong unread noindex; do
+    mkbuilt "$R/$d" && mkdir -p "$R/$d/Index.noindex" "$R/$d/Logs" && echo x >"$R/$d/Index.noindex/i" && echo "a log" >"$R/$d/Logs/l"
+    [ "$d" = plain ] || { mkdir -p "$R/$d/$P" && mkpkg "$R/$d/$P/First" && mkpkg "$R/$d/$P/Lib"; }
+  done
+  # A checkout as Xcode makes one: a clone of Xcode's own bare copy of the package, which shares its objects, with the
+  # pinned release checked out on no branch. A fix in it that was pushed only to that bare copy, in the same build folder.
+  K=$R/xcode/SourcePackages
+  mkbuilt "$R/xcode" && mkdir -p "$K/repositories" "$K/checkouts"
+  echo "let answer = 1 // the release" >"$U/Sources/Lib.swift" && tgit "$U" checkout -q --detach >/dev/null 2>&1 &&
+    tgit "$U" commit -q -a -m "release 1.0.0" >/dev/null 2>&1 && tgit "$U" tag 1.0.0 && tgit "$U" checkout -q - >/dev/null 2>&1 &&
+    tgit "$T" -c protocol.file.allow=always clone -q --mirror "$U" "$K/repositories/Third-1a2b3c" >/dev/null 2>&1 &&
+    tgit "$T" -c protocol.file.allow=always clone -q --no-checkout --shared "$K/repositories/Third-1a2b3c" "$K/checkouts/Third" >/dev/null 2>&1 &&
+    tgit "$K/checkouts/Third" checkout -q -f 1.0.0 >/dev/null 2>&1 &&
+    echo "let answer = 2 // my fix" >"$K/checkouts/Third/Sources/Lib.swift" && tgit "$K/checkouts/Third" commit -q -a -m "my fix" >/dev/null 2>&1 &&
+    tgit "$K/checkouts/Third" -c protocol.file.allow=always push -q origin HEAD:refs/heads/my-fix >/dev/null 2>&1
+  check "(the fixture: a fix in a package checkout that is pushed only to the bare copy in the same build folder)" is \
+    "$(tgit "$T" --git-dir "$K/repositories/Third-1a2b3c" log -1 --format=%s my-fix 2>/dev/null)" "my fix"
+  echo "let answer = 43 // my fix" >"$R/edited/$P/Lib/Sources/Lib.swift"
+  echo "my new file" >"$R/new/$P/Lib/Sources/New.swift"
+  echo "my notes" >"$R/ignored/$P/Lib/notes.log"
+  echo "let answer = 44 // my fix" >"$R/unpushed/$P/Lib/Sources/Lib.swift" && tgit "$R/unpushed/$P/Lib" commit -q -a -m "my fix, not pushed" >/dev/null 2>&1
+  echo "let answer = 45 // my fix" >"$R/reflog/$P/Lib/Sources/Lib.swift" && tgit "$R/reflog/$P/Lib" commit -q -a -m "my fix, reset away" >/dev/null 2>&1 &&
+    tgit "$R/reflog/$P/Lib" reset -q --hard HEAD~1
+  echo "let answer = 46 // work in progress" >"$R/stash/$P/Lib/Sources/Lib.swift" && tgit "$R/stash/$P/Lib" stash -q >/dev/null 2>&1
+  tgit "$R/assume/$P/Lib" update-index --assume-unchanged Sources/Lib.swift && echo "let answer = 47 // the only copy of my edit" >"$R/assume/$P/Lib/Sources/Lib.swift"
+  echo "* filter=mark" >"$R/filter/$P/Lib/.git/info/attributes" && tgit "$R/filter/$P/Lib" config filter.mark.clean "touch '$T/ran-filter'; cat"
+  mv "$R/gitfile/$P/Lib/.git" "$T/elsewhere.git" && echo "gitdir: $T/elsewhere.git" >"$R/gitfile/$P/Lib/.git"
+  mkdir -p "$R/submodule/$P/Lib/vendor/lib" && echo "my notes" >"$R/submodule/$P/Lib/vendor/lib/notes.txt"
+  : >"$R/grafts/$P/Lib/.git/info/grafts"
+  # The third review. A linked worktree outside the build folder whose repository is a package checkout: its index, with
+  # a staged file, is in the .git of that checkout. And the repository of a submodule, with a commit, in .git/modules.
+  tgit "$R/wtadmin/$P/Lib" worktree add -q --detach "$T/lib-fix" >/dev/null 2>&1 && echo "staged" >"$T/lib-fix/Sources/Lib.swift" &&
+    tgit "$T/lib-fix" add -A && echo "working" >"$T/lib-fix/Sources/Lib.swift"
+  mkpkg "$T/vendor" && echo "let answer = 48 // only here" >"$T/vendor/Sources/Lib.swift" && tgit "$T/vendor" commit -q -a -m "not pushed" >/dev/null 2>&1 &&
+    mkdir -p "$R/modules/$P/Lib/.git/modules" && mv "$T/vendor/.git" "$R/modules/$P/Lib/.git/modules/vendor"
+  # A rebase that waits at its one commit, with the work that was in progress in its autostash.
+  echo "let answer = 49" >"$R/rebase/$P/Lib/Sources/Lib.swift" && tgit "$R/rebase/$P/Lib" commit -q -a -m "second" >/dev/null 2>&1 &&
+    tgit "$R/rebase/$P/Lib" update-ref refs/remotes/origin/main HEAD && echo "let answer = 50 // in progress" >"$R/rebase/$P/Lib/Sources/Lib.swift" &&
+    GIT_SEQUENCE_EDITOR="sed -i '' 's/^pick/edit/'" tgit "$R/rebase/$P/Lib" rebase -q -i --autostash HEAD~1 >/dev/null 2>&1
+  check "(the fixture: a rebase that waits, with an autostash)" [ -f "$R/rebase/$P/Lib/.git/rebase-merge/autostash" ]
+  deep "$R/toolong/$P/Lib/Sources" Draft.swift
+  echo "let answer = 51" >"$R/unread/$P/Lib/Sources/Lib.swift" && tgit "$R/unread/$P/Lib" commit -q -a -m "reset away" >/dev/null 2>&1 &&
+    tgit "$R/unread/$P/Lib" reset -q --hard HEAD~1 && chmod 000 "$R/unread/$P/Lib/.git/logs/HEAD"
+  echo "let answer = 52" >"$R/noindex/$P/Lib/Sources/Lib.swift" && tgit "$R/noindex/$P/Lib" commit -q -a -m "packed" >/dev/null 2>&1 &&
+    tgit "$R/noindex/$P/Lib" repack -q -a -d >/dev/null 2>&1 && rm -f "$R/noindex/$P/Lib/.git/objects/pack/"*.idx
+  # Work that is no package checkout: a linked worktree of a repository (locked, with a file that is nowhere else), a
+  # repository of its own, three folders down, and a build folder that is a checkout itself. Each also inside a part.
+  for d in worktree repo own inpart nested unmarked; do mkbuilt "$R/$d"; done
+  mkwt "$W" "$R/worktree/thread-1" && echo "only here" >"$R/worktree/thread-1/Draft.swift" && tgit "$W" worktree lock "$R/worktree/thread-1"
+  mkdir -p "$R/repo/Tools" && mkrepo "$R/repo/Tools/mine" && echo "only here" >"$R/repo/Tools/mine/Draft.swift"
+  tgit "$R/own" init -q >/dev/null 2>&1 && echo "only here" >"$R/own/Draft.swift"
+  mkwt "$W" "$R/inpart/Build/Products/thread-4" && echo "only here" >"$R/inpart/Build/Products/thread-4/Draft.swift"
+  # A build folder of Satellites inside a part (a shared build folder that was named there), with a file that is nowhere else.
+  mkdir -p "$R/nested/Build/Products/inner" && mkmark "$R/nested/Build/Products/inner" build-folder && echo "only here" >"$R/nested/Build/Products/inner/Draft.swift"
+  # A build folder inside a part that nobody marked, as test-change leaves one that was named for it (--derived-data): Xcode's
+  # info.plist, the packages that Xcode fetched (no repository among them here), and the results of a run, which are nowhere else.
+  mkdd "$R/unmarked/Build/Products/inner" && mkdir -p "$R/unmarked/Build/Products/inner/SourcePackages/artifacts" "$R/unmarked/Build/Products/inner/test-change-runs/run-1/fast.xcresult" &&
+    echo complete >"$R/unmarked/Build/Products/inner/test-change-runs/run-1/.satellites-run" && echo "only here" >"$R/unmarked/Build/Products/inner/test-change-runs/run-1/fast.log"
+  # The same in Xcode's DerivedData: folders of Xcode with a package checkout, one with an edit; a linked worktree
+  # directly in that folder; and what version 0.2.0 left of a delete, with an edit in a package checkout.
+  for d in MyApp-clean MyApp-edited; do xdd "$X/$d" && mkdir -p "$X/$d/$P" "$X/$d/Logs" && mkpkg "$X/$d/$P/Lib" && echo "a log" >"$X/$d/Logs/l"; done
+  echo "let answer = 53 // my fix" >"$X/MyApp-edited/$P/Lib/Sources/Lib.swift"
+  mkwt "$W" "$X/thread-2" && echo "only here" >"$X/thread-2/Draft.swift"
+  mkdir -p "$X/ModuleCache.noindex" && echo x >"$X/ModuleCache.noindex/m.pcm"
+  mkbuilt "$R/begun" && mkdir -p "$R/begun/$P" && mkpkg "$R/begun/$P/Lib" && echo "let answer = 54 // my fix" >"$R/begun/$P/Lib/Sources/Lib.swift" &&
+    mv "$R/begun" "$R/.satellites-deleting-0123456789abcdef"
+  # A build folder inside a checkout: a file of that checkout in a part, staged and then changed again.
+  mkroot "$N/derived" && mkbuilt "$N/derived/app" && echo "a file of the repository" >"$N/derived/app/Build/Products/Tracked.swift" &&
+    tgit "$N" add -f derived/app/Build/Products/Tracked.swift && echo "changed since" >"$N/derived/app/Build/Products/Tracked.swift"
+  # On a nearly full disk a build folder is cleaned after 6 idle hours: these were idle 7.
+  old "$R" "$X" "$W" "$N" "$T/elsewhere.git" "$T/lib-fix" 2>/dev/null
+  mkbuilt "$R/low-plain" 7
+  mkbuilt "$R/low" && mkwt "$W" "$R/low/thread-3" && echo "only here" >"$R/low/thread-3/Draft.swift" && aged 7 "$R/low" "$W/.git/worktrees/thread-3"
+  parts=$(printf '%s' "$PART_NAMES" | sed -e 's/\./\\./g' -e 's/ /|/g')
+  export SNAP_SKIP="^($R|$X|$N/derived)/[^/]+/($parts)(/|\$)|^$X/(ModuleCache|SDKStatCaches|SymbolCache|CompilationCache)\.noindex(/|\$)"
+  before=$(snap "$R" "$X" "$W" "$N" "$T/elsewhere.git" "$T/lib-fix")
+  HEALTH_LOW_FREE_GB=99999999 ac_spy --apply --xcode-caches >"$T/out" 2>&1
+  check "a round with --apply, with both opt-ins and on a nearly full disk: it ends (exit 0 or 1)" test "$?" -le 1
+  HEALTH_LOW_FREE_GB=99999999 DERIVED_DATA_ROOT=$N/derived ac_spy --apply --xcode-caches >"$T/out2" 2>&1
+  check "  and so does one whose shared build folder lies inside a checkout" test "$?" -le 1
+  check "THE INVARIANT: every byte outside the listed parts of a build folder is as it was: every file, folder and symlink, in the build folders, in Xcode's DerivedData, in the repository and its checkouts" \
+    is "$(snap "$R" "$X" "$W" "$N" "$T/elsewhere.git" "$T/lib-fix")" "$before"
+  check "  and the round started no git: it started lsof and ps, and nothing else" test "$(grep -c '^started: lsof ps$' "$T/out")" = 1 -a "$(grep -h '^started: ' "$T/out" "$T/out2" | grep -c git)" = 0
+  check "the round did delete: the parts of the folder with nothing but build output, of the ones with package checkouts, whatever is in those, and of such a folder of Xcode" test \
+    ! -e "$R/plain/Build/Products" -a ! -e "$R/edited/Build/Products" -a ! -e "$R/xcode/Build/Products" -a ! -e "$R/rebase/Index.noindex" -a ! -e "$X/MyApp-edited/Build/Products" \
+    -a ! -e "$X/ModuleCache.noindex" -a ! -e "$R/low-plain/Build/Products"
+  for d in edited new ignored unpushed reflog stash assume filter gitfile submodule grafts wtadmin modules rebase toolong unread noindex xcode; do
+    check "  the build folder $d has a line for its parts, and none that it is kept: what its packages hold decides nothing" test \
+      "$(grep -c "^deleted .* $R/$d (" "$T/out"):$(grep -c "^kept  *$R/$d (" "$T/out")" = "1:0"
+  done
+  check "the edit in a package checkout is still there, and git still answers for the checkout" test "$(grep -c "my fix" "$R/edited/$P/Lib/Sources/Lib.swift")" = 1 -a \
+    "$(tgit "$R/edited/$P/Lib" status --porcelain 2>/dev/null)" = " M Sources/Lib.swift"
+  check "  the fix that only Xcode's own copy of the package holds is still in both" is \
+    "$(tgit "$K/checkouts/Third" log -1 --format=%s 2>/dev/null):$(tgit "$T" --git-dir "$K/repositories/Third-1a2b3c" log -1 --format=%s my-fix 2>/dev/null)" "my fix:my fix"
+  check "  the linked worktree outside the build folder still has its staged file and its change: git reads its index in the package checkout" is \
+    "$(tgit "$T/lib-fix" status --porcelain 2>/dev/null)" "MM Sources/Lib.swift"
+  check "  the repository of the submodule in .git/modules still has its commit" is "$(tgit "$R/modules/$P/Lib" --git-dir "$R/modules/$P/Lib/.git/modules/vendor" log -1 --format=%s 2>/dev/null)" "not pushed"
+  check "  the rebase still waits, and its autostash still names a commit that is there" is \
+    "$(tgit "$R/rebase/$P/Lib" cat-file -t "$(cat "$R/rebase/$P/Lib/.git/rebase-merge/autostash" 2>/dev/null)" 2>/dev/null)" commit
+  check "  the linked worktrees in a build folder, in a part and in Xcode's DerivedData are still checkouts of their repository" is "$(wtlist "$W" | grep -c "/thread-[1234]\$")" 4
+  check "  a build folder with a checkout in a part kept every part" kept_part "$R/inpart"
+  check "  and so did one with a build folder of Satellites in a part: that folder is there, whole" test "$(cat "$R/nested/Build/Products/inner/Draft.swift" 2>/dev/null)" = "only here" -a \
+    -f "$R/nested/Build/Products/inner/.satellites-build" -a -f "$R/nested/Build/Products/app" -a -z "$(find "$R/nested" -maxdepth 1 -name '.satellites-deleting-*')"
+  check "  and one with a build folder in a part that nobody marked: that folder is there, whole, with the results of test-change in it" test \
+    "$(cat "$R/unmarked/Build/Products/inner/test-change-runs/run-1/fast.log" 2>/dev/null)" = "only here" -a -f "$R/unmarked/Build/Products/inner/info.plist" -a \
+    -d "$R/unmarked/Build/Products/inner/SourcePackages/artifacts" -a -f "$R/unmarked/Build/Products/inner/Build/Intermediates.noindex/f" -a -f "$R/unmarked/Build/Products/app" -a \
+    -z "$(find "$R/unmarked" -maxdepth 1 -name '.satellites-deleting-*')"
+  check "  the folder that version 0.2.0 left of a delete is named, and as it was" has "$T/out" "^kept  *$R/.satellites-deleting-0123456789abcdef (it has the name of a delete that version 0\.2\.0 began"
+  check "  the build folder inside a checkout was not cleaned: the changed file of that checkout is as it was, and git still shows it as staged and changed" test \
+    "$(cat "$N/derived/app/Build/Products/Tracked.swift")" = "changed since" -a "$(tgit "$N" status --porcelain 2>/dev/null | grep -c '^AM derived/app/Build/Products/Tracked.swift$')" = 1
+  check "    the round said why" has "$T/out2" "^kept  *$N/derived (nothing in it is cleaned: it is inside a git checkout ($N holds a .git))\$"
+  check "  the filter of a package checkout did not run" [ ! -e "$T/ran-filter" ]
+  chmod 644 "$R/unread/$P/Lib/.git/logs/HEAD"
+  unset HEALTH_LOW_FREE_GB SNAP_SKIP
+}
+kept_part() { [ -f "$1/Build/Products/app" ] && [ -z "$(find "$1" -maxdepth 1 -name '.satellites-deleting-*')" ]; } # build folder -> its build output is there, and nothing under a hidden name
+
+# The checkouts of your agents (experimental, an inventory). A round lists the linked git worktrees of the
+# repositories in AUTO_CLEANUP_WORKTREE_REPOS, and of no other one. It removes none of them, with --apply or
+# without. Each line holds where the checkout is, its branch, its size, its last activity, and two answers:
+# whether it holds uncommitted files, and unpushed commits. Each is yes, no or unknown, and any doubt is unknown.
+# No line holds a command, and none says that a checkout can go. The repositories here are real ones, which the
+# test makes in its own folder.
+test_auto_cleanup_checkouts() {
+  new_env auto_cleanup_checkouts
+  local W=$T/repo A=$T/repo/.git/worktrees L=$HOME/Library/Logs/satellites/auto-cleanup-checkouts.txt d rc sha before ran=$T/ran
+  # checkout branch uncommitted unpushed -> the round has this line for the checkout (each of the three as a pattern)
+  listed() { has "$T/out" "^checkout  *[0-9.]*GB $T/$1 (checkout of $W: $2; last activity 20[0-9-]* ([a-z0-9 ]* ago); uncommitted: $3; unpushed: $4)\$"; }
+  ran() { find "$T" -maxdepth 1 -name 'ran-*' | wc -l | tr -d ' '; } # how many of the commands that a repository names ran
+  snapshot() { find "$W" "$T"/wt-* -exec stat -f '%N %HT %z %m %Mp%Lp %Sf' {} + | LC_ALL=C sort; } # every file of the repository and of its checkouts: its kind, size, date, mode and flags
+  export HEALTH_LOW_FREE_GB=0
+  if ! mkrepo "$W" || ! mkrepo "$T/other" || ! mkwt "$T/other" "$T/other-wt"; then
+    skip "git cannot make a repository with a linked worktree here: the inventory of the checkouts was not tested"
+    return
+  fi
+  tgit "$W" config status.showUntrackedFiles no # the repository hides new files from git status: a round must see them all the same
+  for d in clean modified staged new ignored unpushed reflog rebase assume submodule unread missing locked gone lock; do mkwt "$W" "$T/wt-$d"; done
+  mkwt "$W" "$T/wt-detached" --detach HEAD~1 && mkwt "$W" "$T/deep-wt"
+  echo "let answer = 0" >"$T/wt-modified/App.swift"
+  echo x >"$T/wt-staged/Staged.swift" && tgit "$T/wt-staged" add Staged.swift
+  echo x >"$T/wt-new/New.swift" && echo "TOKEN=only-here" >"$T/wt-new/.env" && mkdir -p "$T/wt-new/build" && echo x >"$T/wt-new/build/local.txt" # a new file, next to files that git ignores
+  mkdir -p "$T/wt-ignored/build/x" && echo x >"$T/wt-ignored/build/x/a.o" && echo "TOKEN=only-here" >"$T/wt-ignored/.env"
+  for d in unpushed rebase; do echo x >"$T/wt-$d/Mine.swift" && tgit "$T/wt-$d" add -A && tgit "$T/wt-$d" commit -q -m "not pushed" >/dev/null 2>&1; done
+  GIT_SEQUENCE_EDITOR="sed -i '' 's/^pick/edit/'" tgit "$T/wt-rebase" rebase -q -i HEAD~1 >/dev/null 2>&1 # a rebase that waits at its one commit
+  for d in reflog unread missing; do # a commit that only the reflog of its checkout names
+    echo "$d" >"$T/wt-$d/Mine.swift" && tgit "$T/wt-$d" add -A && tgit "$T/wt-$d" commit -q -m "left behind" >/dev/null 2>&1 &&
+      tgit "$T/wt-$d" rev-parse HEAD >"$T/sha-$d" && tgit "$T/wt-$d" reset -q --hard main
+  done
+  chmod 000 "$A/wt-unread/logs/HEAD" # a reflog that cannot be read
+  sha=$(cat "$T/sha-missing") && rm -f "$W/.git/objects/$(printf '%s' "$sha" | cut -c1-2)/$(printf '%s' "$sha" | cut -c3-)" # a commit that git cannot read
+  tgit "$T/wt-assume" update-index --assume-unchanged App.swift && echo "let answer = 99" >"$T/wt-assume/App.swift"
+  mkdir -p "$T/wt-submodule/vendor/lib" && echo "my notes" >"$T/wt-submodule/vendor/lib/notes.txt"
+  tgit "$W" worktree lock "$T/wt-locked"
+  rm -r "$T/wt-gone"
+  : >"$A/wt-lock/index.lock" # the lock of a git command that runs, or that died
+  deep "$T/deep-wt" Draft.swift # a new file whose path git cannot open: git status has a warning, and no line for it
+  old "$W" "$T"/wt-* "$T/other" "$T/other-wt" 2>/dev/null
+  sha=$(tgit "$T/wt-clean" rev-parse HEAD | cut -c1-7)
+
+  config "# a round that deletes needs a config file\n"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "without AUTO_CLEANUP_WORKTREE_REPOS a round with --apply exits 0" is "$?" 0
+  check "  it has no line for a checkout, and writes no list of them" test "$(grep -c "$T" "$T/out")" = 0 -a ! -e "$L"
+  config "AUTO_CLEANUP_WORKTREE_REPOS=$W\n"
+  before=$(snapshot)
+  GIT_DIR=$T/other/.git GIT_WORK_TREE=$T/other GIT_INDEX_FILE=$T/no-index "$S/auto-cleanup" >"$T/out" 2>&1
+  check "with the repository listed in the config file, a round without --apply exits 0, also in a shell whose GIT_DIR and GIT_WORK_TREE name another repository" is "$?" 0
+  check "a checkout in which git status shows nothing, at a pushed commit: its line has its repository, its branch and commit, its size, its last activity, and no for both answers" \
+    listed wt-clean "branch wt-clean, at $sha" no no
+  check "  one without a branch says so" listed wt-detached "no branch, at [0-9a-f]\{7\}" no no
+  check "a checkout with a changed file: uncommitted is yes, with the file" listed wt-modified "branch wt-modified, at $sha" "yes (1 changed or new: App.swift)" no
+  check "  and so with a staged file" listed wt-staged ".*" "yes (1 changed or new: Staged.swift)" no
+  check "  and with a new file, though the repository hides new files from git status; what git ignores next to it is named too, a folder that it ignores as a whole by the name of the folder" \
+    listed wt-new ".*" "yes (1 changed or new: New.swift; and 2 that git ignores: .env, build/)" no
+  check "a checkout with nothing but files that git ignores: uncommitted is yes too, and the answer names them" listed wt-ignored ".*" "yes (only what git ignores: .env, build/)" no
+  check "a checkout with a commit that is on no remote-tracking branch: unpushed is yes" listed wt-unpushed ".*" no "yes (1 commit of it on no remote-tracking branch)"
+  check "  also when only its reflog still names that commit" listed wt-reflog ".*" no \
+    "yes (1 commit that it was at, on no remote-tracking branch: its reflog, ORIG_HEAD, REBASE_HEAD or FETCH_HEAD names them)"
+  check "a doubt is unknown, for both answers: a rebase in progress, whose state no status shows" listed wt-rebase ".*" \
+    "unknown (a rebase is in progress in it (rebase-merge in its git folder))" "unknown (a rebase is in progress in it (rebase-merge in its git folder))"
+  check "  and the lock of a git command in its private git folder" listed wt-lock ".*" "unknown (its git folder holds index.lock, .*)" "unknown (its git folder holds index.lock, .*)"
+  check "uncommitted is unknown for a file that git was told not to look at" listed wt-assume ".*" \
+    "unknown (git was told not to look at a file in it (skip-worktree or assume-unchanged: App.swift))" no
+  check "  and for something in the folder of a submodule, which no status looks into" listed wt-submodule ".*" \
+    "unknown (the folder of its submodule vendor/lib holds something, and no git status looks into it)" no
+  check "  and for a path that git skipped: a file in the checkout that git named neither as one of its commit nor as new or ignored" has "$T/out" \
+    "^checkout  *[0-9.]*GB $T/deep-wt (checkout of $W: branch deep-wt, at $sha; last activity .*; uncommitted: unknown (it holds a file that git did not name: d*/.*Draft.swift); unpushed: no)\$"
+  check "unpushed is unknown for a reflog that cannot be read" listed wt-unread ".*" no "unknown (cannot read $A/wt-unread/logs/HEAD: Permission denied)"
+  check "  and for a commit that git cannot read: nothing says that it is gone" listed wt-missing ".*" no "unknown (git cannot read a commit that ORIG_HEAD names ($(cut -c1-7 "$T/sha-missing")))"
+  check "a checkout whose folder is gone has a line too, with unknown for all that a round cannot read" has "$T/out" \
+    "^checkout  *$T/wt-gone (checkout of $W: branch wt-gone, at $sha; last activity unknown; uncommitted: unknown (git has a record of it, but its folder is not there, or is not this checkout anymore); unpushed: unknown (git has .*))\$"
+  check "a locked checkout says so" has "$T/out" "^checkout .* $T/wt-locked (.*; uncommitted: no; unpushed: no; locked)\$"
+  check "every linked checkout of the repository has one line: 17 of them" is "$(grep -c "^checkout .* (checkout of $W: " "$T/out")" 17
+  check "  the main checkout has none, and no checkout of a repository that is not listed" test "$(grep -c " $W (" "$T/out")" = 0 -a "$(grep -c "$T/other" "$T/out")" = 0
+  check "no line holds a command, and none says that a checkout can go: no git, no remove, no candidate, no word that it is safe" is \
+    "$(grep '^checkout ' "$T/out" | grep -ci "git -C\|git worktree\|worktree remove\|worktree prune\|rm -\|look first\|then remove\|candidate\|safe\|can go\|may go"):$(grep -ci "candidate\|worktree remove\|look first\|then remove" "$T/out")" "0:0"
+  check "the last line of the list counts them, and says what the list is, and what its answers go by" has "$T/out" \
+    "^checkouts: 17 listed, [0-9.]* GB by size\. This is an inventory (experimental): a round removes no checkout, and says of none that it can go\. \"unpushed\" goes by what the repository knew at its last fetch or push (a round makes no fetch), \"last activity\" by the dates of the files (a tool that only reads leaves none), and \"unknown\" stands where a round has a doubt\. git: git version [0-9][0-9.]*.* (/usr/bin/git)\.\$"
+  check "  nothing was changed in the repository or in a checkout: every file has its kind, size, date, mode and flags; and no list was written" test "$(snapshot)" = "$before" -a ! -e "$L"
+  # A round with --apply removes no checkout either: it writes the same list to a file of its own.
+  ac_py 'real, asked = ac.git, set()
+def watched(args, *a):
+    words = list(args)
+    while words[0] in ("-c", "--git-dir", "--work-tree"):
+        words = words[2:]
+    asked.add(" ".join(words[:2]) if words[0] == "worktree" else words[0])
+    return real(args, *a)
+ac.git = watched
+code = ac.main(["--apply"])
+print("git was asked:", ", ".join(sorted(asked)))
+sys.exit(code)' >"$T/out" 2>&1
+  check "a round with --apply exits 0, and changes nothing in the repository and its checkouts either" test "$?" = 0 -a "$(snapshot)" = "$before"
+  check "  git lists every checkout as before" is "$(wtlist "$W" | wc -l | tr -d ' ')" 18
+  check "  it asks git questions only: no call of it removes, prunes, moves or changes a checkout" has "$T/out" \
+    "^git was asked: --version, cat-file, config, ls-files, rev-list, rev-parse, status, worktree list\$"
+  check "  its last line counts the checkouts, says that a round removes none, and where the list is" has "$T/out" \
+    "^done: deleted 0 items, 0\.0 GB by size; [0-9.]* GB free\. Checkouts: 17 listed; a round removes none (the list: $L)\.\$"
+  check "it wrote the list to a file of its own, which says what it is" is "$(head -1 "$L")" \
+    "# Satellites: the checkouts in the repositories that you listed for the automatic cleanup. It lists them, and removes none (satellites auto-cleanup --help)."
+  check "  that file has every line about them that the round printed" is "$(sed 1,2d "$L")" "$(grep -v '^done: \|^git was asked: ' "$T/out")"
+  check "  the log has the last line of the round, and no line for a checkout: a round would write those every hour" is \
+    "$(grep -c " checkout \|checkouts: " "$(aclog)"):$(grep -c " done: deleted 0 items, .* Checkouts: 17 listed; " "$(aclog)")" "0:1"
+  # The second line of the list says when the list was written. The list is the last part of a round, so that is
+  # later than the start of the round: here the round began half an hour before it came to the checkouts.
+  ac_py 'real = ac.Round.checkouts
+def late(self):
+    self.now -= 1800
+    return real(self)
+ac.Round.checkouts = late
+sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
+  d=$(sed -n '2s/^# A round with --apply wrote it at \([0-9-]* [0-9:]*\)\. .*/\1/p' "$L")
+  check "the second line of the list names the time at which the list was written, not the one at which the round began: here half an hour before" test \
+    -n "$d" -a "$(($(date +%s) - $(date -j -f '%Y-%m-%d %H:%M:%S' "${d:-1970-01-01 00:00:00}" +%s)))" -lt 900
+  # The option of an earlier, unreleased version that looked at one checkout before git removed it is gone: the command
+  # that such a list printed ends there, before its git.
+  for d in "--candidate" "--candidate $T/wt-clean" "--candidate $T/wt-clean --apply"; do
+    # shellcheck disable=SC2086 # the options, as words
+    ("$S/auto-cleanup" $d && echo "git would run") >"$T/out" 2>&1
+    check "auto-cleanup $d: it exits 64, with one short line, and what follows it in a command does not run" test "$?" = 64 -a "$(wc -l <"$T/out" | tr -d ' ')" = 1 -a \
+      "$(grep -c "^satellites auto-cleanup: --candidate is gone: a round lists the checkouts, and no look of it says that one can go" "$T/out")" = 1
+  done
+  check "  it looked at nothing, and removed nothing" test -d "$T/wt-clean" -a "$(snapshot)" = "$before"
+  # git runs no command that the settings of a repository name. A file-system monitor and a folder of hooks are
+  # switched off for every call. A filter cannot be: git is not run there, and its checkouts are not listed.
+  mkdir -p "$T/hooks" && printf '#!/bin/sh\n: >"%s-$(basename "$0")"\n' "$ran" >"$T/monitor" && cp "$T/monitor" "$T/hooks/post-index-change"
+  chmod +x "$T/monitor" "$T/hooks/post-index-change"
+  tgit "$W" config core.fsmonitor "$T/monitor" && tgit "$W" config core.hooksPath "$T/hooks"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "a repository with a file-system monitor and a folder of hooks of its own: the round lists its checkouts (exit 0), and neither the monitor nor a hook ran" \
+    test "$?" = 0 -a "$(grep -c "^checkout " "$T/out")" = 17 -a "$(ran)" = 0
+  tgit "$W" config --unset core.fsmonitor && tgit "$W" config --unset core.hooksPath
+  echo "* filter=mark" >"$W/.git/info/attributes" && tgit "$W" config filter.mark.clean "touch '$ran-filter'; cat"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "a repository with a filter of its own: its checkouts are not listed (exit 0), one line says why, and the filter did not run" test "$?" = 0 -a "$(grep -c '^checkout ' "$T/out")" = 0 -a "$(ran)" = 0 -a \
+    "$(grep -c "^skipped  *$W (its checkouts are not listed: its git config names a command (filter.mark.clean), and git is not run where it would run one)\$" "$T/out")" = 1
+  tgit "$W" config --unset filter.mark.clean && rm "$W/.git/info/attributes"
+  # A git that fails for one checkout is a doubt about that checkout: unknown, and no failed round.
+  BROKEN=$T/wt-clean ac_py 'real = ac.git
+def breaks(args, *a):
+    return (128, "", "fatal: a test breaks this call") if "status" in args and os.environ["BROKEN"] in args else real(args, *a)
+ac.git = breaks
+sys.exit(ac.main([]))' >"$T/out" 2>&1
+  check "when git status fails for one checkout: uncommitted is unknown, with what git said, and the round goes on (exit 0)" test "$?" = 0 -a \
+    "$(grep -c "^checkout .* $T/wt-clean (.*; uncommitted: unknown (git status failed (fatal: a test breaks this call)); unpushed: no)\$" "$T/out")" = 1
+  ac_py 'real = ac.git
+def older(args, *a):
+    return (0, "git version 2.30.1\n", "") if args == ["--version"] else real(args, *a)
+ac.git = older
+sys.exit(ac.main([]))' >"$T/out" 2>&1
+  check "a git that is older than 2.36: no checkout is looked at, and that part failed (exit 1)" test "$?" = 1 -a "$(grep -c "^checkout " "$T/out")" = 0 -a \
+    "$(grep -c "^failed  *checkouts (no checkout was looked at: that takes git 2\.36 or newer, and a round asks git version 2\.30\.1 (/usr/bin/git))\$" "$T/out")" = 1
+  CLEANUP_BUDGET_SECS=1 ac_py 'real = ac.Round.checkout
+def slow(self, *a):
+    ac.time.sleep(1.5)
+    return real(self, *a)
+ac.Round.checkout = slow
+sys.exit(ac.main([]))' >"$T/out" 2>&1
+  check "a round whose time for the checkouts is over after the first one (CLEANUP_BUDGET_SECS=1): it starts no other look (exit 0), and one line says how many it did not look at" \
+    test "$?" = 0 -a "$(grep -c "^checkout " "$T/out")" -le 1 -a "$(grep -c "^skipped  *[0-9]* more checkouts (not looked at: the time for the checkouts is over (CLEANUP_BUDGET_SECS, 1 s)\. " "$T/out")" = 1
+  ln -s "$W" "$T/repo-link" && tgit "$T" init -q --bare "$T/bare.git" >/dev/null 2>&1
+  AUTO_CLEANUP_WORKTREE_REPOS="$T/wt-clean, $T/no-such-repo,$T/repo-link,$T/bare.git" "$S/auto-cleanup" >"$T/out" 2>&1
+  check "paths in the list that are no main checkout of a repository: no checkout is listed (exit 0), and each path has a line that says why" test "$?" = 0 -a "$(grep -c '^checkout ' "$T/out")" = 0 -a \
+    "$(grep -c "^skipped  *$T/wt-clean (its checkouts are not listed: its .git is not a folder: \|^skipped  *$T/no-such-repo (its checkouts are not listed: it is not there)\|^skipped  *$T/repo-link (its checkouts are not listed: it is not a real folder, or a symlink leads to it ($W))\|^skipped  *$T/bare.git (its checkouts are not listed: it holds no .git folder, " "$T/out")" = 4
+  for d in "AUTO_CLEANUP_WORKTREE_REPOS=repo" "CLEANUP_BUDGET_SECS=0"; do
+    env "$d" "$S/auto-cleanup" --apply >"$T/out" 2>&1
+    check "$d: the round stops (exit 64), and names the setting" test "$?" = 64 -a "$(grep -c "^satellites auto-cleanup: ${d%%=*} " "$T/out")" = 1
+  done
+  # The list of a round goes when no repository is listed anymore. A list that cannot be removed is never left
+  # without a word: that part of the round failed.
+  config "# no repository is listed anymore\n"
+  "$S/auto-cleanup" >"$T/out" 2>&1
+  check "once no repository is listed, a round without --apply leaves the list of the last round alone (exit 0)" test "$?" = 0 -a -f "$L"
+  chflags uchg "$L"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  rc=$?
+  chflags nouchg "$L"
+  check "a list that cannot be removed (it is locked: chflags uchg): the round ends with exit 1, and the list is still there" test "$rc" = 1 -a -f "$L"
+  check "  a line that starts with failed says so; the log has it" test \
+    "$(grep -c "^failed  *checkouts (no repository is listed anymore, and the list that an earlier round wrote could not be removed ($L: Operation not permitted): its lines are out of date)\$" "$T/out")" = 1 -a \
+    "$(grep -c " failed  *checkouts (no repository is listed anymore, " "$(aclog)")" = 1
+  chmod 000 "$L"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  rc=$?
+  chmod 600 "$L"
+  check "a list of yours that cannot be read, so that nothing shows whether a round wrote it: exit 1 too, with a line that starts with failed" test "$rc" = 1 -a -f "$L" -a \
+    "$(grep -c "^failed  *checkouts (no repository is listed anymore, and the list that an earlier round wrote could not be removed ($L: Permission denied)" "$T/out")" = 1
+  chmod 400 "$L"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "a list without write permission is removed like any list of a round (exit 0): one line says so, and the log has it" test "$?" = 0 -a ! -e "$L" -a \
+    "$(grep -c "^checkouts: no repository is listed anymore (AUTO_CLEANUP_WORKTREE_REPOS): the list that an earlier round wrote was removed ($L)\$" "$T/out")" = 1 -a \
+    "$(grep -c " checkouts: no repository is listed anymore " "$(aclog)")" = 1
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "  the round after that has no such line (exit 0)" test "$?" = 0 -a "$(grep -c "^checkouts: " "$T/out")" = 0
+  echo "my own notes" >"$L"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "a file in the place of the list that no round wrote stays as it is (exit 0)" test "$?" = 0 -a "$(cat "$L")" = "my own notes"
+  config "AUTO_CLEANUP_WORKTREE_REPOS=$W\n"
+  "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  check "  and a round never writes its list over such a file: that part failed (exit 1), and the round still printed the list" test "$?" = 1 -a "$(cat "$L")" = "my own notes" -a \
+    "$(grep -c "^failed  *checkouts (their list could not be written to $L (a file is there that no round wrote): the lines that this round printed are all of it)\$" "$T/out")" = 1 -a "$(grep -c '^checkout ' "$T/out")" = 17
+  rm "$L"
+  # A round deletes first, and lists the checkouts last: it starts no git before its last delete, also not before
+  # the deletes of a nearly full disk, which come after everything else that it deletes.
+  mkroot "$HOME/.derived" && mkbuilt "$HOME/.derived/idle" && mkbuilt "$HOME/.derived/young" 7
+  HEALTH_LOW_FREE_GB=99999999 ac_py 'order = []
+def spy(real, word):
+    def call(*a, **k):
+        order.append(word)
+        return real(*a, **k)
+    return call
+ac.git, ac.remove_tree = spy(ac.git, "git"), spy(ac.remove_tree, "delete")
+code = ac.main(["--apply"])
+print("order:", *[word for n, word in enumerate(order) if n == 0 or order[n - 1] != word])
+sys.exit(code)' >"$T/out" 2>&1
+  check "a round with a repository listed, on a nearly full disk (exit 0): the build output of both build folders goes, of the one that was idle 7 hours too" test "$?" = 0 -a \
+    ! -e "$HOME/.derived/idle/Build/Products" -a ! -e "$HOME/.derived/young/Build/Products"
+  check "  every delete comes before the first git: the round lists the checkouts last" has "$T/out" "^order: delete git\$"
+  # A split index (core.splitIndex) keeps a second file in the private git folder: its reason names it as what it is.
+  mkdir -p "$T/admin" && : >"$T/admin/HEAD" && : >"$T/admin/index" && : >"$T/admin/sharedindex.0123456789abcdef0123456789abcdef01234567"
+  check "a checkout with a split index: both answers are unknown, and the reason names the split index, not a git command at work" is \
+    "$(ADMIN=$T/admin ac_py 'print(ac.satlib.at_rest(os.environ["ADMIN"])[0])')" \
+    "its index is split in two files (core.splitIndex; sharedindex in its git folder), and a round reads the checkout only with a whole index"
+  chmod 644 "$A/wt-unread/logs/HEAD"
   unset HEALTH_LOW_FREE_GB
 }
 
@@ -5594,8 +6836,9 @@ test_setup_modes() {
 test_setup_auto_cleanup() {
   new_env setup_auto_cleanup
   local M=$HOME/.config/satellites/setup-manifest A o D=$HOME/.derived X=$HOME/Library/Developer/Xcode/DerivedData before
-  local own="Satellites deletes by itself, with no Trash and no undo: build folders that it made (satellites build-folder, test-change), when nothing in them changed for 72 hours (6 when the disk is nearly full), and simulators that its jobs left behind. A file that you saved inside such a build folder goes with it, and so do the test results that test-change keeps there. It deletes nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
-  local xcode="Also clear Xcode's own caches, as Delete Derived Data does: every folder in Xcode's DerivedData in which nothing changed for 72 hours, also one that you named yourself, and every shut-down simulator in Xcode's testing set that is named \"Clone <number> of ...\" and was idle 6 hours, whoever made it. A file that you saved in them goes with them."
+  local own="Satellites deletes by itself, with no Trash and no undo: the build output in build folders that it made (satellites build-folder, test-change), when nothing in such a folder changed for 72 hours (6 when the disk is nearly full), and simulators that its jobs left behind. The build output is seven folders, with all that is in them: Build/Intermediates.noindex, Build/Products, Index.noindex, ModuleCache.noindex, SDKStatCaches.noindex, SymbolCache.noindex and CompilationCache.noindex. A file that you saved in one of them goes with it. The build folder itself stays, with everything else in it. It deletes nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
+  local lists="lists the checkouts of your agents (linked git worktrees) in the repositories of AUTO_CLEANUP_WORKTREE_REPOS, and removes none of them (experimental, an inventory)\. satellites auto-cleanup shows the list: where each one is, its size and last activity, and whether it holds uncommitted files or unpushed commits\. The repositories:"
+  local xcode="Also clear Xcode's own caches: the same seven folders in every folder of Xcode's DerivedData that holds Xcode's info.plist, also in one that you named yourself, when nothing in that folder changed for 72 hours; the four cache folders at the top of Xcode's DerivedData (ModuleCache.noindex, SDKStatCaches.noindex, SymbolCache.noindex, CompilationCache.noindex), each when nothing in it changed for 72 hours; and every shut-down simulator in Xcode's testing set that is named \"Clone <number> of ...\" and was idle 6 hours, whoever made it. A file that you saved in one of those folders goes with it."
   A=$(agent auto-cleanup)
   round() { # one round, with the arguments that the LaunchAgent gives it
     local n=0 a
@@ -5612,9 +6855,9 @@ test_setup_auto_cleanup() {
   check "  status says that it is not installed, and how to opt in" has "$T/status" \
     "^agent auto-cleanup: not installed (opt in: satellites setup --auto-cleanup; it then deletes by itself, with no Trash and no undo)$"
   "$S/setup" --dry-run --auto-cleanup >"$T/out" 2>&1
-  check "the dry run of the opt-in says what you opt in to, in these words: also that a file saved in such a folder goes with it, and the results of test-change" has "$T/out" "^opt-in  $own$"
+  check "the dry run of the opt-in says what you opt in to, in these words: the seven folders by their names, that a file saved in one of them goes with it, and that the build folder itself stays" has "$T/out" "^opt-in  $own$"
   check "  not the words for Xcode's caches" hasnt "$T/out" "Xcode's own caches, as"
-  check "  it shows the step" has "$T/out" "^would   LaunchAgent local.satellites.auto-cleanup (deletes the build folders that Satellites made and leftover job simulators)$"
+  check "  it shows the step" has "$T/out" "^would   LaunchAgent local.satellites.auto-cleanup (deletes the build output in the build folders that Satellites made, and leftover job simulators)$"
   check "  and installs nothing" [ ! -e "$A" ]
   "$S/setup" --xcode-caches >"$T/out" 2>&1
   check "--xcode-caches without the automatic cleanup is refused (exit 64): it is a second opt-in, not the first" is "$?" 64
@@ -5632,18 +6875,18 @@ test_setup_auto_cleanup() {
   check "  and in the manifest, for undo" has "$M" "$A"
   check "  its file says how to switch it off again" has "$A" "setup's option no-auto-cleanup"
   "$S/setup" --status >"$T/status" 2>&1
-  check "status shows what it deletes" has "$T/status" "^agent auto-cleanup: installed, loaded, deletes the build folders that Satellites made and leftover job simulators$"
+  check "status shows what it deletes" has "$T/status" "^agent auto-cleanup: installed, loaded, deletes the build output in the build folders that Satellites made, and leftover job simulators$"
   check "  and no line about a folder in which nothing is cleaned" hasnt "$T/status" "^auto-cleanup root:"
   STUB_PRINT_FAIL=1 "$S/setup" --status >"$T/status" 2>&1
   check "status while launchctl cannot say whether the job is loaded: it says that this is unknown, not that the job is not loaded" has "$T/status" \
-    "^agent auto-cleanup: installed, unknown whether loaded (launchctl cannot say) (its mode cannot be read from launchctl); its file says: deletes the build folders that Satellites made and leftover job simulators$"
+    "^agent auto-cleanup: installed, unknown whether loaded (launchctl cannot say) (its mode cannot be read from launchctl); its file says: deletes the build output in the build folders that Satellites made, and leftover job simulators$"
   # A round, with the arguments that the LaunchAgent gives it.
   mkbuilt "$D/MyApp-1234"
-  mkdir -p "$X/App-old/Build" && old "$X"
+  mkdd "$X/App-old" && old "$X"
   round >"$T/out" 2>&1
   check "a round with the LaunchAgent's arguments exits 0" is "$?" 0
-  check "  it deletes the idle build folder that Satellites made" emptied "$D/MyApp-1234"
-  check "  and nothing in Xcode's DerivedData" [ -d "$X/App-old/Build" ]
+  check "  it deletes the build output in the idle build folder that Satellites made" cleaned "$D/MyApp-1234"
+  check "  and nothing in Xcode's DerivedData" [ -d "$X/App-old/Build/Intermediates.noindex" ]
   "$S/setup" --status >"$T/status" 2>&1
   check "status shows the last line of its log" has "$T/status" "^auto-cleanup log: 20[0-9-]* [0-9:]* done: deleted 1 item, "
   STUB_LAST_EXIT=1 "$S/setup" --status >"$T/status" 2>&1
@@ -5653,36 +6896,36 @@ test_setup_auto_cleanup() {
   check "  after exit 64 (a setting that stopped the round) it names the error log" has "$T/status" \
     "^agent auto-cleanup: installed, loaded, but its last run ended with exit 64 (see $HOME/Library/Logs/satellites/auto-cleanup.err), deletes "
   "$S/setup" --dry-run --xcode-caches >"$T/out" 2>&1
-  check "the dry run of the second opt-in says its own words: also that every shut-down simulator of Xcode's testing set with the name of a clone goes, whoever made it" has "$T/out" "^opt-in  $xcode$"
+  check "the dry run of the second opt-in says its own words: the folders of Xcode that it clears, by their names, and that every shut-down simulator of Xcode's testing set with the name of a clone goes, whoever made it" has "$T/out" "^opt-in  $xcode$"
   check "  and changes nothing" has "$A" "<string>--no-xcode-caches</string>"
   "$S/setup" --xcode-caches >"$T/out" 2>&1
   check "setup --xcode-caches exits 0" is "$?" 0
   check "  it says the words" has "$T/out" "^opt-in  $xcode$"
   check "  the change is printed" has "$T/out" \
-    "^change  auto-cleanup: deletes the build folders that Satellites made and leftover job simulators -> deletes the build folders that Satellites made, leftover job simulators, and Xcode's own caches$"
+    "^change  auto-cleanup: deletes the build output in the build folders that Satellites made, and leftover job simulators -> deletes the build output in the build folders that Satellites made, leftover job simulators, and Xcode's own caches$"
   check "  the LaunchAgent has the argument" is "$(/usr/bin/plutil -extract ProgramArguments.2 raw -o - "$A")" "--xcode-caches"
   "$S/setup" --status >"$T/status" 2>&1
-  check "status says so" has "$T/status" "^agent auto-cleanup: installed, loaded, deletes the build folders that Satellites made, leftover job simulators, and Xcode's own caches$"
+  check "status says so" has "$T/status" "^agent auto-cleanup: installed, loaded, deletes the build output in the build folders that Satellites made, leftover job simulators, and Xcode's own caches$"
   # The preview shows what the LaunchAgent that is installed would delete: with its option, and
   # with the settings that it sees. It sees the config file, never the variables of a shell.
-  mkroot "$T/shell-root" && mkbuilt "$T/shell-root/App-x"
-  DERIVED_DATA_ROOT=$T/shell-root "$S/auto-cleanup" >"$T/out" 2>&1
+  mkroot "$HOME/shell-root" && mkbuilt "$HOME/shell-root/App-x"
+  DERIVED_DATA_ROOT=$HOME/shell-root "$S/auto-cleanup" >"$T/out" 2>&1
   check "satellites auto-cleanup, with the automatic cleanup installed, shows what its LaunchAgent would delete: also in Xcode's DerivedData" has "$T/out" \
-    "^would-delete .* $X/App-old (folder in Xcode's DerivedData, idle [0-9]* h)$"
+    "^would-delete .* $X/App-old (build output in a folder of Xcode's DerivedData, idle [0-9]* h: Build/Intermediates.noindex)$"
   check "  its first line says so" is "$(head -1 "$T/out")" \
     "satellites auto-cleanup: what the installed LaunchAgent would delete in its next round (it runs with --xcode-caches); left out: DERIVED_DATA_ROOT of this shell, which the LaunchAgent does not see"
   check "  nothing is shown for a setting that only this shell has" hasnt "$T/out" "shell-root/App-x"
-  check "  and nothing was deleted" test -d "$X/App-old/Build" -a -d "$T/shell-root/App-x/Build"
+  check "  and nothing was deleted" test -d "$X/App-old/Build/Intermediates.noindex" -a -d "$HOME/shell-root/App-x/Build/Products"
   check "  its last line prints the command that deletes what it showed" is \
     "$(sed -n 's/^done: would delete .* Nothing was deleted\. This deletes it: //p' "$T/out")" "$SAT_BIN auto-cleanup --apply"
-  DERIVED_DATA_ROOT=$T/shell-root "$S/auto-cleanup" --no-xcode-caches >"$T/out" 2>&1
+  DERIVED_DATA_ROOT=$HOME/shell-root "$S/auto-cleanup" --no-xcode-caches >"$T/out" 2>&1
   check "  with an option for Xcode's caches, the preview is the round that you ask for, with the settings of this shell" has "$T/out" \
-    "^would-delete .* $T/shell-root/App-x (build folder that Satellites made, idle "
+    "^would-delete .* $HOME/shell-root/App-x (build output in a build folder that Satellites made, idle "
   o=$(sed -n 's/^done: would delete .* Nothing was deleted\. This deletes it: //p' "$T/out")
   check "    its last line prints the command for that round: with the setting that it read from this shell, and with its option" is \
-    "$o" "DERIVED_DATA_ROOT=$T/shell-root $SAT_BIN auto-cleanup --apply --no-xcode-caches"
+    "$o" "DERIVED_DATA_ROOT=$HOME/shell-root $SAT_BIN auto-cleanup --apply --no-xcode-caches"
   (eval "$o") >"$T/out" 2>&1
-  check "    that command deletes what the preview showed" emptied "$T/shell-root/App-x"
+  check "    that command deletes what the preview showed" cleaned "$HOME/shell-root/App-x"
   # The preview shows the job that launchd has loaded: after a reload that failed, that is not the job of the file.
   sed -i '' 's/^--xcode-caches$/--no-xcode-caches/' "$STUB_STATE/jobs/local.satellites.auto-cleanup"
   "$S/auto-cleanup" >"$T/out" 2>&1
@@ -5703,7 +6946,7 @@ test_setup_auto_cleanup() {
   mv "$T/job-aside" "$STUB_STATE/jobs/local.satellites.auto-cleanup"
   config "PROTECTED_SIMS=$PROT\nDERIVED_DATA_ROOT=$X\n"
   "$S/auto-cleanup" >"$T/out" 2>&1
-  check "a shared build folder that is Xcode's own DerivedData, with the second opt-in: the preview names the idle folder there, as one of Xcode's caches" has "$T/out" "^would-delete .* $X/App-old (folder in Xcode's DerivedData, idle "
+  check "a shared build folder that is Xcode's own DerivedData, with the second opt-in: the preview names the idle folder of Xcode there, with its build output" has "$T/out" "^would-delete .* $X/App-old (build output in a folder of Xcode's DerivedData, idle "
   check "  and says in one line that Xcode's DerivedData is no shared build folder of Satellites" is \
     "$(grep -c "^kept  *$X (it is in Xcode's own DerivedData, which is never a shared build folder of Satellites " "$T/out")" 1
   "$S/setup" --status >"$T/status" 2>&1
@@ -5713,26 +6956,26 @@ test_setup_auto_cleanup() {
   check "  neither of the two says that nothing is cleaned there: with the second opt-in, what is in it goes as Xcode's caches" test \
     "$(grep -c "nothing in $X is cleaned\|delete nothing in $X" "$T/out" "$T/status" | awk -F: '{ n += $NF } END { print n }')" = 0
   config "PROTECTED_SIMS=$PROT\n"
-  DERIVED_DATA_ROOT=$T/shell-root "$S/setup" --auto-cleanup >"$T/out" 2>&1
+  DERIVED_DATA_ROOT=$HOME/shell-root "$S/setup" --auto-cleanup >"$T/out" 2>&1
   check "setup with a DERIVED_DATA_ROOT that is only in the environment, which the LaunchAgent would not see: refused (exit 1)" is "$?" 1
-  check "  it says why" has "$T/out" "FAILED .*DERIVED_DATA_ROOT is $T/shell-root in your environment, and $D for the LaunchAgent"
+  check "  it says why" has "$T/out" "FAILED .*DERIVED_DATA_ROOT is $HOME/shell-root in your environment, and $D for the LaunchAgent"
   # Preview and round are one: --apply without an option for Xcode's caches is the round of the installed LaunchAgent
   # too, with its config file and its option, as the preview showed it.
-  mkdir -p "$X/App-prev/Build" && old "$X/App-prev" && mkbuilt "$T/shell-root/App-y"
-  DERIVED_DATA_ROOT=$T/shell-root "$S/auto-cleanup" --apply >"$T/out" 2>&1
+  mkdd "$X/App-prev" && old "$X/App-prev" && mkbuilt "$HOME/shell-root/App-y"
+  DERIVED_DATA_ROOT=$HOME/shell-root "$S/auto-cleanup" --apply >"$T/out" 2>&1
   check "satellites auto-cleanup --apply, with the automatic cleanup installed, is the round of its LaunchAgent, as the preview showed it: it deletes in Xcode's DerivedData" \
-    [ ! -e "$X/App-prev" ]
-  check "  and nothing in the shared build folder that only this shell names" [ -d "$T/shell-root/App-y/Build" ]
+    [ ! -e "$X/App-prev/Build/Intermediates.noindex" ]
+  check "  and nothing in the shared build folder that only this shell names" [ -d "$HOME/shell-root/App-y/Build/Products" ]
   check "  its first line says so" is "$(head -1 "$T/out")" \
     "satellites auto-cleanup: the next round of the installed LaunchAgent, now (it runs with --xcode-caches); left out: DERIVED_DATA_ROOT of this shell, which the LaunchAgent does not see"
-  mkdir -p "$X/App-old/Build" && old "$X/App-old"
+  mkdd "$X/App-old" && old "$X/App-old"
   round >"$T/out" 2>&1
-  check "a round with the LaunchAgent's arguments now clears the idle folder in Xcode's DerivedData" [ ! -e "$X/App-old" ]
+  check "a round with the LaunchAgent's arguments now clears the build output of the idle folder in Xcode's DerivedData" test ! -e "$X/App-old/Build/Intermediates.noindex" -a -f "$X/App-old/info.plist"
   "$S/setup" >"$T/out" 2>&1
   check "a plain re-run (after brew upgrade) keeps both opt-ins" has "$A" "<string>--xcode-caches</string>"
   check "  and prints no change" hasnt "$T/out" "^change"
   "$S/setup" --no-xcode-caches >"$T/out" 2>&1
-  check "--no-xcode-caches takes the second opt-in back, and says so" has "$T/out" "^change  auto-cleanup: .*Xcode's own caches -> deletes the build folders that Satellites made and leftover job simulators$"
+  check "--no-xcode-caches takes the second opt-in back, and says so" has "$T/out" "^change  auto-cleanup: .*Xcode's own caches -> deletes the build output in the build folders that Satellites made, and leftover job simulators$"
   check "  the LaunchAgent no longer has the argument" has "$A" "<string>--no-xcode-caches</string>"
   PROTECTED_SIMS=$OTHER "$S/setup" --auto-cleanup >"$T/out" 2>&1
   check "with a protection that is only in the environment, which the LaunchAgent would not see: refused (exit 1)" is "$?" 1
@@ -5800,6 +7043,38 @@ test_setup_auto_cleanup() {
   "$S/setup" --agents auto-cleanup >"$T/out" 2>&1
   check "setup --agents auto-cleanup installs it too" has "$A" "<string>--no-xcode-caches</string>"
   check "  and says the words: there is no way in without them" has "$T/out" "^opt-in  $own$"
+  # The checkouts are no opt-in: the cleanup lists them in the repositories that the config file names, and removes
+  # none. Setup says so in a note each time, and status shows the list of repositories, both as the LaunchAgent
+  # reads it: from the config file and not from the variables of a shell, and with "~/" as the home folder in
+  # every entry of the list.
+  check "  with no repository in AUTO_CLEANUP_WORKTREE_REPOS, setup has no line about checkouts" is "$(grep -c "^opt-in "  "$T/out"):$(grep -c "old checkouts" "$T/out")" "1:0"
+  AUTO_CLEANUP_WORKTREE_REPOS=$T/Shell "$S/setup" --status >"$T/status" 2>&1
+  check "  and status has no line about them, also in a shell that lists one" hasnt "$T/status" "^auto-cleanup checkouts:"
+  "$S/setup" --no-auto-cleanup >"$T/out" 2>&1
+  # shellcheck disable=SC2088 # the text "~/" itself, as a person writes it in the config file
+  printf 'AUTO_CLEANUP_WORKTREE_REPOS=%s\n' "~/MyApp, ~/Other" >>"$HOME/.config/satellites/config"
+  "$S/setup" --dry-run --auto-cleanup >"$T/out" 2>&1
+  check "with repositories listed in the config file, the dry run of the opt-in has a note: the cleanup lists their checkouts, and removes none; each ~/ in the list is the home folder" has "$T/out" \
+    "^note    the automatic cleanup $lists $HOME/MyApp,$HOME/Other\$"
+  check "  that is no opt-in: the one opt-in line is the one of the cleanup itself, and it names no checkouts" is "$(grep -c "^opt-in " "$T/out"):$(grep "^opt-in " "$T/out")" "1:opt-in  $own"
+  AUTO_CLEANUP_WORKTREE_REPOS=$T/Shell "$S/setup" --auto-cleanup >"$T/out" 2>&1
+  check "  setup --auto-cleanup has the note too (exit 0), for the list of the config file and not for the one of this shell" \
+    test "$?" = 0 -a "$(grep -c "^note    the automatic cleanup $lists $HOME/MyApp,$HOME/Other\$" "$T/out")" = 1
+  "$S/setup" --status >"$T/status" 2>&1
+  check "  status shows the list, and says that the cleanup removes none of the checkouts" has "$T/status" "^auto-cleanup checkouts: it $lists $HOME/MyApp,$HOME/Other\$"
+  round >"$T/out" 2>&1
+  "$S/setup" --status >"$T/status" 2>&1
+  check "  after a round of the LaunchAgent, status names the file that this round wrote its list of checkouts to" has "$T/status" \
+    "^auto-cleanup checkouts: it $lists $HOME/MyApp,$HOME/Other\. The list of its last round: $HOME/Library/Logs/satellites/auto-cleanup-checkouts.txt\$"
+  check "    that list has a line for each repository of the config file: neither is there" is \
+    "$(grep -c "^skipped  *$HOME/[MO][a-zA-Z]* (its checkouts are not listed: it is not there)\$" "$HOME/Library/Logs/satellites/auto-cleanup-checkouts.txt")" 2
+  "$S/setup" >"$T/out" 2>&1
+  check "  a plain re-run keeps the cleanup, has no opt-in line, and has the note again" test -f "$A" -a "$(grep -c "^opt-in " "$T/out")" = 0 -a \
+    "$(grep -c "^note    the automatic cleanup $lists $HOME/MyApp,$HOME/Other\$" "$T/out")" = 1
+  printf 'CLEANUP_BUDGET_SECS=0\n' >>"$HOME/.config/satellites/config"
+  "$S/setup" --auto-cleanup >"$T/out" 2>&1
+  check "a setting of the checkouts that cannot be right (a time of 0 seconds): setup refuses the LaunchAgent (exit 1), and names the setting" \
+    test "$?" = 1 -a "$(grep -c "^FAILED  *LaunchAgent local.satellites.auto-cleanup: its settings are wrong (satellites auto-cleanup: CLEANUP_BUDGET_SECS must be " "$T/out")" = 1
 
   # A shared build folder that was there before setup, or that undo left without its file: the
   # opt-in adopts it. Until then nothing in it is cleaned, and setup says so.
@@ -5817,14 +7092,14 @@ test_setup_auto_cleanup() {
   check "  recorded for undo" has "$M" "^root.*$D/.satellites-root$"
   check "  and has no line about a folder in which nothing is cleaned" hasnt "$T/out" "will delete nothing in"
   round >"$T/out" 2>&1
-  check "  the next round deletes the idle build folder that Satellites made there" emptied "$D/App-1"
+  check "  the next round deletes the build output in the idle build folder that Satellites made there" cleaned "$D/App-1"
   mkbuilt "$D/App-2"
   "$S/setup" --undo --apply >"$T/out" 2>&1
-  check "undo --apply removes that file, and keeps the folder with its build folder" test ! -e "$D/.satellites-root" -a -d "$D/App-2/Build"
+  check "undo --apply removes that file, and keeps the folder with its build folder" test ! -e "$D/.satellites-root" -a -d "$D/App-2/Build/Products"
   "$S/setup" --auto-cleanup >"$T/out" 2>&1
   check "  setup --auto-cleanup after it adopts the folder again" has "$D/.satellites-root" "^made by satellites setup"
   round >"$T/out" 2>&1
-  check "  and a round deletes in it again" emptied "$D/App-2"
+  check "  and a round deletes in it again" cleaned "$D/App-2"
 
   # A folder that cannot be adopted: setup and status say in one line that nothing will be
   # cleaned there, and why.
@@ -6626,7 +7901,7 @@ test_workflows() {
   # On the real Mac the install check also installs the automatic cleanup, starts one round of it,
   # reads its log, and removes it again. Xcode's own caches are never part of it.
   check "install.yml installs the automatic cleanup from the clone" has "$W/install.yml" "^ *satellites setup --auto-cleanup$"
-  check "  it checks that the LaunchAgent is loaded" has "$W/install.yml" "agent auto-cleanup: installed, loaded, deletes the build folders that Satellites made and leftover job simulators"
+  check "  it checks that the LaunchAgent is loaded" has "$W/install.yml" "agent auto-cleanup: installed, loaded, deletes the build output in the build folders that Satellites made, and leftover job simulators"
   check "  it starts one round with launchctl kickstart" has "$W/install.yml" "launchctl kickstart .*local.satellites.auto-cleanup"
   check "  and waits for the last line of that round in the log" grep -qF "grep -q ' done: deleted ' \"\$log\"" "$W/install.yml"
   check "  it makes a build folder of Satellites that is old enough to go" grep -qF 'old=$(cd "$RUNNER_TEMP/MyApp" && satellites build-folder)' "$W/install.yml"
@@ -6634,6 +7909,19 @@ test_workflows() {
   check "  it never opts in to Xcode's own caches" hasnt "$W/install.yml" "xcode-caches"
   check "  undo checks that it is gone, like the other LaunchAgents" has "$W/install.yml" \
     "^ *for agent in memguard load-logger auto-cleanup; do$"
+  # The time limit of the test step is the documented bound of the suite (timeout 1300 tests/run.sh), with headroom:
+  # CI must not cut a suite that needs the time that the pages give it.
+  local bound step job
+  bound=$(sed -n 's/.*timeout \([0-9][0-9]*\) tests\/run\.sh.*/\1/p' "$REPO/AGENTS.md" | head -1)
+  check "AGENTS.md names the time limit of the suite" [ -n "$bound" ]
+  check "  CONTRIBUTING.md names the same one" has "$REPO/CONTRIBUTING.md" "timeout $bound tests/run.sh"
+  check "  and so does the header of tests/run.sh" has "$REPO/tests/run.sh" "^# limit: timeout $bound tests/run.sh"
+  for f in ci.yml release.yml; do
+    step=$(awk '/^      - name: Script tests/ { on = 1; next } on && /^      - name: / { exit } on && /^        timeout-minutes:/ { print $2 }' "$W/$f")
+    job=$(awk '/^  check:$/ { on = 1; next } on && /^  [a-z]/ { exit } on && /^    timeout-minutes:/ { print $2 }' "$W/$f")
+    check "$f: the test step may run for the documented $bound seconds, and at least 2 minutes more" [ "$((${step:-0} * 60))" -ge "$((${bound:-0} + 120))" ]
+    check "  its job may run longer than that step: the checkout and the lint come first" [ "${job:-0}" -ge "$((${step:-0} + 5))" ]
+  done
   check "CI runs on the two runners that the pages name" is "$(sed -n 's/^ *os: *//p' "$W/ci.yml")" "[macos-15, macos-latest]"
   check "  the known limits name both" has "$REPO/docs/15-known-limits.md" 'macos-15' &&
     check "  (the second one)" has "$REPO/docs/15-known-limits.md" 'macos-latest'
@@ -6666,8 +7954,9 @@ test_workflows() {
   new_env workflows_cleanup
   cleanup_step
   check "the step of the automatic cleanup in install.yml, with a round that deletes its one build folder and keeps the folder next to it: it passes" is "$?" 0
-  check "  the round ran with --apply, as the LaunchAgent's file starts it, and deleted that folder" has "$(aclog)" " deleted .* $HOME/.derived/MyApp-[0-9a-f]* (build folder that Satellites made, idle "
-  check "  the folder that Satellites did not make is still there" [ -d "$HOME/.derived/not-made-by-satellites/Build" ]
+  check "  the round ran with --apply, as the LaunchAgent's file starts it, and deleted that folder" has "$(aclog)" " deleted .* $HOME/.derived/MyApp-[0-9a-f]* (build output in a build folder that Satellites made, idle "
+  check "  the build folder itself is still there, with its origin file" [ -f "$(echo "$HOME"/.derived/MyApp-*)/.satellites-build" ]
+  check "  and the folder that Satellites did not make, with its build output" [ -f "$HOME/.derived/not-made-by-satellites/Build/Products/app" ]
   new_env workflows_cleanup_failed
   mkdir -p "$HOME/.cache/satellites/sims" && printf '\377\376 not text\n' >"$HOME/.cache/satellites/sims/$JOB"
   cleanup_step
@@ -6824,9 +8113,9 @@ test_setup_md() {
 # tests. With it, an identity must be the owner's GitHub noreply address (or
 # GitHub's own committer identity), or it is scanned like every other line.
 # Rules: home paths, email addresses (noreply and example.com are fine), UDIDs
-# (the synthetic fixture UDIDs of this file, 8 letters A-F then
-# -0000-4000-8000-0000000000NN, and the made-up id in the fixture test plan are
-# fine), host names, IPv4 addresses, and the owner's account name anywhere but
+# (the synthetic fixture UDIDs that this file held in its history, 8 letters
+# A-F then -0000-4000-8000-0000000000NN, and the made-up id in the fixture test
+# plan are fine), host names, IPv4 addresses, and the owner's account name anywhere but
 # in the public GitHub and tap names (the name is read from the formula's
 # homepage). This file holds no list of private words. With
 # SATELLITES_PRIVATE_WORDS set to an untracked file (one regular expression per
@@ -7065,6 +8354,8 @@ test_runner() {
   bash "$REPO/tests/run.sh" --help >"$T/out" 2>"$T/err"
   check "--help exits 0" is "$?" 0
   check "  it prints the usage and the names of the tests, and runs none" grep -q "^  runner$" "$T/out"
+  check "  the usage is whole: its last line is there" has "$T/out" "^  tests/run.sh --help     this text and the names of the tests$"
+  check "  and the note for the maintainer, which follows the usage, is not" hasnt "$T/out" "For the maintainer"
   check "  nothing is on stderr" [ ! -s "$T/err" ]
 }
 
@@ -7075,15 +8366,16 @@ all="protected_config_variants config_parsing config_paths config_keys config_ex
   heavy_slot_room heavy_slot_disk build_lock_unavailable limits_by_ram capped_run capped_run_unreadable_registry nohup_keeps_jobs end_groups group_registry registration_required test_change_group memguard memguard_apply
   memguard_recheck memguard_groups test_change_args test_change_runs test_change_protection protection_after_build_slot test_change_slot_wait fast_test_plan dev_cleanup
   dev_cleanup_results dev_cleanup_simulators dev_cleanup_json dev_cleanup_delete dev_cleanup_ownership dev_cleanup_opt_in
-  dev_cleanup_package_checkouts dev_cleanup_runs_no_repo_command cleanup_packages_and_logs cleanup_traces homebrew_paths
-  build_folder_marker auto_cleanup_folders auto_cleanup_in_use auto_cleanup_sims auto_cleanup_xcode
+  dev_cleanup_package_checkouts dev_cleanup_runs_no_repo_command dev_cleanup_worktrees dev_cleanup_late_git cleanup_packages_and_logs cleanup_traces homebrew_paths
+  build_folder_marker auto_cleanup_folders auto_cleanup_in_use auto_cleanup_sims auto_cleanup_xcode auto_cleanup_parts auto_cleanup_chain auto_cleanup_command
+  auto_cleanup_invariant auto_cleanup_checkouts
   setup_and_undo setup_folders setup_safety setup_undo_checks setup_options setup_protect_existing setup_protect_unavailable
   setup_modes setup_auto_cleanup setup_shells log_rotation version_agrees dispatcher health_verdicts free_space_number health_and_logger help doc_links
   formula workflows
   setup_md privacy_scan privacy_words privacy_history runner"
 case ${1:-} in
   -h | --help)
-    sed -n '3,26p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,/^# For the maintainer/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//' # the header, to its usage lines
     printf '\nThe tests:\n'
     # shellcheck disable=SC2086 # the list is split on purpose
     printf '  %s\n' $all

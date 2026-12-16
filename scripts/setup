@@ -16,9 +16,13 @@
 #     a .satellites-root file in it when it makes that folder. It records each
 #     folder that it makes, and changes the mode only of those (700 for the
 #     config, cache and log folders). `satellites cleanup` suggests deletes of
-#     build output only in such folders and in CLEANUP_DERIVED_ROOTS. Xcode's
+#     build output only in a shared build folder with that file (test-change
+#     and `satellites build-folder` write it too, when they make the folder)
+#     and in CLEANUP_DERIVED_ROOTS. Xcode's
 #     own DerivedData gets no such file, also as DERIVED_DATA_ROOT, nor does a
-#     folder inside it: only CLEANUP_DERIVED_ROOTS opts it in;
+#     folder inside it: only CLEANUP_DERIVED_ROOTS opts it in. Nor does a
+#     folder inside a git checkout (a .git in a folder above it, up to your
+#     home folder): no cleanup deletes, or suggests a delete, in one;
 #   - copies config.example to ~/.config/satellites/config if there is none;
 #   - --protect: adds whole UDIDs to PROTECTED_SIMS in the config (it only adds;
 #     each UDID must be a simulator that simctl lists, with a runtime that is
@@ -46,11 +50,16 @@
 #   - --auto-cleanup: installs one more LaunchAgent, the automatic cleanup
 #     (auto-cleanup). Setup installs it only when you ask for it, with this
 #     option or by its name in --agents, and then it says what you opt in to
-#     (the line that starts with "opt-in": what it deletes, and that a file
-#     that you saved inside such a build folder goes with it, like the test
-#     results of test-change). Every hour it runs one round with --apply (see:
+#     (the line that starts with "opt-in": the folders that it deletes in a
+#     build folder, by their names, and that a file that you saved in one of
+#     them goes with it). Every hour it runs one round with --apply (see:
 #     satellites auto-cleanup --help). There is no watch mode: `satellites
-#     auto-cleanup` shows at any time what its next round would delete. It is
+#     auto-cleanup` shows at any time what its next round would delete. It
+#     removes no checkout of your agents (a linked git worktree): for the
+#     repositories that you list in AUTO_CLEANUP_WORKTREE_REPOS in the config
+#     file it only lists them (experimental, an inventory). While that list
+#     holds a repository, setup says so in a "note" line each time it
+#     installs or keeps the cleanup, and status shows the list. It is
 #     installed under the rule of memguard's acting mode: the config file must
 #     hold every protected simulator, and DERIVED_DATA_ROOT, if you set it.
 #     With the opt-in, setup adopts a shared build folder that was there
@@ -122,8 +131,11 @@
 #   cleanup it shows the mode of the job that is loaded (the arguments that
 #   launchctl shows for it), and says when the file on disk holds another
 #   mode. For the automatic cleanup it also shows the last line of its log,
-#   and each folder in which it will delete nothing, with the reason: as the
-#   loaded job reads them, with its own config file and its option.
+#   each folder in which it will delete nothing, with the reason, and the
+#   repositories whose checkouts it lists (AUTO_CLEANUP_WORKTREE_REPOS;
+#   it removes none of them), with the file that its last round wrote that
+#   list to: as the loaded job reads them, with its own config file and its
+#   option.
 # undo shows what it would remove; undo --apply removes only what the
 #   manifest lists, one file at a time, and only if it is unchanged: the
 #   LaunchAgents (it stops each job first, also when its file is gone or was
@@ -359,15 +371,17 @@ mode_words() { # agent mode
   case $1:$2 in
     memguard:apply) echo "acts: stops runaway job work" ;;
     memguard:*) echo "observe mode: logs, stops nothing" ;;
-    auto-cleanup:xcode-caches) echo "deletes the build folders that Satellites made, leftover job simulators, and Xcode's own caches" ;;
-    auto-cleanup:*) echo "deletes the build folders that Satellites made and leftover job simulators" ;;
+    auto-cleanup:xcode-caches) echo "deletes the build output in the build folders that Satellites made, leftover job simulators, and Xcode's own caches" ;;
+    auto-cleanup:*) echo "deletes the build output in the build folders that Satellites made, and leftover job simulators" ;;
     *) echo "logs what runs when the Mac is busy" ;;
   esac
 }
 two_modes() { case $1 in memguard | auto-cleanup) return 0 ;; esac; return 1; } # agent -> 0 when it has two modes
 # What setup says when you opt in to the automatic cleanup, and to Xcode's own caches for it.
-OPT_IN="Satellites deletes by itself, with no Trash and no undo: build folders that it made (satellites build-folder, test-change), when nothing in them changed for 72 hours (6 when the disk is nearly full), and simulators that its jobs left behind. A file that you saved inside such a build folder goes with it, and so do the test results that test-change keeps there. It deletes nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
-OPT_IN_XCODE="Also clear Xcode's own caches, as Delete Derived Data does: every folder in Xcode's DerivedData in which nothing changed for 72 hours, also one that you named yourself, and every shut-down simulator in Xcode's testing set that is named \"Clone <number> of ...\" and was idle 6 hours, whoever made it. A file that you saved in them goes with them."
+OPT_IN="Satellites deletes by itself, with no Trash and no undo: the build output in build folders that it made (satellites build-folder, test-change), when nothing in such a folder changed for 72 hours (6 when the disk is nearly full), and simulators that its jobs left behind. The build output is seven folders, with all that is in them: Build/Intermediates.noindex, Build/Products, Index.noindex, ModuleCache.noindex, SDKStatCaches.noindex, SymbolCache.noindex and CompilationCache.noindex. A file that you saved in one of them goes with it. The build folder itself stays, with everything else in it. It deletes nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
+OPT_IN_XCODE="Also clear Xcode's own caches: the same seven folders in every folder of Xcode's DerivedData that holds Xcode's info.plist, also in one that you named yourself, when nothing in that folder changed for 72 hours; the four cache folders at the top of Xcode's DerivedData (ModuleCache.noindex, SDKStatCaches.noindex, SymbolCache.noindex, CompilationCache.noindex), each when nothing in it changed for 72 hours; and every shut-down simulator in Xcode's testing set that is named \"Clone <number> of ...\" and was idle 6 hours, whoever made it. A file that you saved in one of those folders goes with it."
+# What setup and status say when the config file lists repositories for the checkouts, in front of the list. No opt-in: the cleanup removes no checkout.
+CHECKOUTS="lists the checkouts of your agents (linked git worktrees) in the repositories of AUTO_CLEANUP_WORKTREE_REPOS, and removes none of them (experimental, an inventory). satellites auto-cleanup shows the list: where each one is, its size and last activity, and whether it holds uncommitted files or unpushed commits. The repositories:"
 # The mode of the automatic cleanup that setup installed, when it is one that deletes: its file
 # is there, and is no watcher of an earlier version (which ran with --dry-run). Else nothing.
 ac_mode() { case $(installed_mode auto-cleanup) in *xcode-caches) installed_mode auto-cleanup ;; esac; }
@@ -401,8 +415,8 @@ uncleaned() { # shared-build-folder mode before after
     *) echo "$3$1$4: $why" ;;
   esac
   case $2 in xcode-caches | unknown) more+=("$XCODE_DD" "$HOME/Library/Developer/XCTestDevices") ;; esac # unknown: the option of the loaded job
-  for d in "${more[@]}"; do
-    [ ! -d "$d" ] || { fixed=$(sat_root_trouble "$d" plain) && [ -n "$fixed" ] && [ "$d:$fixed" != "$1:$why" ] && echo "$3$d$4: $fixed"; }
+  for d in "${more[@]}"; do # Xcode's DerivedData must also lie in no git checkout: a round deletes in it itself
+    [ ! -d "$d" ] || { fixed=$(sat_root_trouble "$d" "$([ "$d" = "$XCODE_DD" ] && echo xcode || echo plain)") && [ -n "$fixed" ] && [ "$d:$fixed" != "$1:$why" ] && echo "$3$d$4: $fixed"; }
   done
 }
 
@@ -463,6 +477,8 @@ status() {
     mode=${out%%$'\n'*} out=${out#*$'\n'}
     uncleaned "$(sat_agent_root "$out")" "${mode#--}" "nothing in " " is cleaned" |
       while IFS= read -r line; do say "auto-cleanup root: $line"; done
+    line=$(sat_agent_list "$out" AUTO_CLEANUP_WORKTREE_REPOS)
+    [ -z "$line" ] || say "auto-cleanup checkouts: it $CHECKOUTS $line$([ ! -f "$LOG_DIR/auto-cleanup-checkouts.txt" ] || echo ". The list of its last round: $LOG_DIR/auto-cleanup-checkouts.txt")"
     line=""
     [ ! -f "$f" ] || [ -L "$f" ] || line=$(tail -1 "$f")
     case $line in '' | '#'*) ;; *) say "auto-cleanup log: $line" ;; esac
@@ -536,7 +552,7 @@ backup_of() { # file suffix -> prints the name of the copy
 
 ROOT_TEXT="made by satellites setup; satellites cleanup may suggest deleting idle build folders in here"
 write_root() { echo "$ROOT_TEXT" >"$1/$ROOT_MARK" && manifest_set root "$(hash_of "$1/$ROOT_MARK")" "$1/$ROOT_MARK"; } # folder
-make_root() { # folder -> makes it, with the ownership file that the cleanups look for (unless sat_root_trouble names a reason against it)
+make_root() { # folder -> makes it, with the ownership file that the cleanups look for (unless sat_root_trouble names a reason against it: so not inside a git checkout)
   local why
   make_dir "$1" || return 1
   why=$(sat_root_trouble "$1" unmarked) && [ -z "$why" ] || return 0
@@ -951,7 +967,11 @@ setup() {
     if [ "$a" = auto-cleanup ]; then
       { [ "$ac_opt" -eq 0 ] && [ -n "$cur" ]; } || step opt-in "$OPT_IN"
       { [ "$xc_flag" != xcode-caches ] && { [ "$mode" != xcode-caches ] || [ -n "$cur" ]; }; } || step opt-in "$OPT_IN_XCODE"
-      [ "$adopt" -eq 0 ] || { adopted=1 && run_step "adopt the shared build folder $derived, which was there before (a $ROOT_MARK file in it: the automatic cleanup deletes the build folders in it that Satellites made, and satellites cleanup may suggest deletes in it)" write_root "$derived"; }
+      # The checkouts are no opt-in: the cleanup lists them, and removes none. Setup says so each time, for the
+      # list of repositories that the LaunchAgent will read: the one of the config file, entry by entry.
+      why=$(sat_agent_list "$SAT_CONFIG" AUTO_CLEANUP_WORKTREE_REPOS)
+      [ -z "$why" ] || step note "the automatic cleanup $CHECKOUTS $why"
+      [ "$adopt" -eq 0 ] || { adopted=1 && run_step "adopt the shared build folder $derived, which was there before (a $ROOT_MARK file in it: the automatic cleanup deletes the build output in the build folders there that Satellites made, and satellites cleanup may suggest deletes in it)" write_root "$derived"; }
     fi
     run_step "LaunchAgent local.satellites.$a ($(mode_words "$a" "$mode")${cur:+; was installed})" install_agent "$a" "$mode"
   done

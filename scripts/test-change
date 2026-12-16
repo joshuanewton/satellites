@@ -59,12 +59,12 @@
 # run folders use. Delete the ones you no longer need by hand
 # (`satellites cleanup` lists the complete, idle ones).
 # The build folder of the checkout (not one that you name with --derived-data)
-# gets the file .satellites-build when test-change finds it empty or makes it:
-# everything in it is then build output and results of Satellites. If you
-# opted in to the automatic cleanup (see: satellites auto-cleanup --help), it
-# deletes such a folder, with its results, when nothing in it changed for 72
-# hours. test-change holds a lock on the folder until it ends: the cleanup
-# keeps a locked folder.
+# gets the file .satellites-build when test-change finds it empty or makes it.
+# If you opted in to the automatic cleanup (see: satellites auto-cleanup
+# --help), it deletes the build output in such a folder when nothing in the
+# folder changed for 72 hours: never the folder itself, and never these
+# results (`satellites cleanup` lists the idle ones). test-change holds a lock
+# on the folder until it ends: the cleanup leaves a locked folder alone.
 #
 # Exit codes: 0 every run passed; 1 the build or a run failed, or the fast plan
 # is out of date; 64 bad options or settings, or a protected simulator (also

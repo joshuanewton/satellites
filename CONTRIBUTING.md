@@ -16,10 +16,10 @@ Run the checks. Both must pass:
 
 ```sh
 tests/lint.sh     # bash -n, zsh -n, Python 3.9 syntax, plutil; shellcheck if installed
-tests/run.sh      # the script tests, about eight minutes; each test has its own time limits
+tests/run.sh      # the script tests, about eleven minutes; each test has its own time limits
 ```
 
-To bound the whole run, use `timeout 900 tests/run.sh`. Run one
+To bound the whole run, use `timeout 1300 tests/run.sh`. Run one
 `tests/run.sh` at a time, because the in-use checks look at every process on
 the Mac. CI runs the same checks, plus shellcheck, on macOS. The tests also
 scan every tracked file and every commit for personal data; your own name and
@@ -47,12 +47,53 @@ email address as a commit's author are fine.
   removed: it is moved to the user's Trash (`satlib.move_to_trash`), so a
   wrong choice can be undone. The one exception is the automatic cleanup
   (`scripts/auto-cleanup`), which a person must opt in to: it removes for
-  good a build folder that Satellites made (the folder holds the
-  `.satellites-build` file that Satellites wrote while it was empty, and
-  that names it) and, on a second opt-in, Xcode's own caches. It does not
-  judge a folder by its contents, as its `--help` says. Do not add a
-  second exception, and do not add a check that guesses from a folder's
-  contents whether it may go.
+  good seven folders of build output, by their names (`PARTS` in that
+  script), inside a build folder that Satellites made (the folder holds
+  the `.satellites-build` file that Satellites wrote while it was empty,
+  and that names it) and, on a second opt-in, inside a folder of Xcode's
+  own DerivedData. It is correct by what it cannot reach, not by what it
+  checks. Keep it so:
+  - The list of parts is a constant. No setting, option or code path adds
+    a part, and a round never deletes a build folder itself, a file at its
+    top, `SourcePackages`, `Logs`, `test-change-runs`, or a name that is
+    not on the list.
+  - The code that deletes starts no git, and no answer of git decides a
+    delete. A round deletes first: the inventory, which alone asks git,
+    is its last part. It looks at names: a `.git` above a part or in it,
+    a folder with `HEAD` and `objects`, an `*.xcarchive`, the file that
+    marks a build folder of Satellites, and what a build leaves in a
+    build folder that nobody marked (`nested`). What it cannot read, it
+    keeps. Do not add a check that asks git whether something may go. The
+    report (`scripts/dev-cleanup`) goes by the same names
+    (`satlib.git_name`) before it offers a folder for the Trash, and asks
+    git nothing either.
+    It makes that look once more after its scans, right before the
+    would-delete line, and `cleanup delete` once more right before the
+    move (`Reporter.again`).
+  - A part is renamed to a hidden name inside its own build folder, looked
+    at once more under that name, and only then removed. Right before
+    each rename and each removal, the way to the part is asked once more
+    (`Round.chain`): every folder on it is still the one that the round
+    opened, by device and inode, at its place, and none above the part
+    holds a `.git`. Before a removal that question comes once more after
+    the last look into the part, so that nothing but the removal itself
+    follows it. Keep every delete behind that question.
+  - A git checkout is never removed: nothing but its contents says whether
+    it may go. The automatic cleanup lists checkouts as an inventory
+    (yes, no or unknown for uncommitted files and unpushed commits; any
+    doubt is unknown), prints no git or remove command, and gives no
+    verdict. Its git calls, which only the inventory makes, keep the
+    sealed environment (`satlib.git` and `satlib.GIT_ENV`). The look at
+    one checkout is in `satlib` (`checkout_look`), and the report makes
+    the same one for the worktrees of `CLEANUP_REPOS`: change it there,
+    for both lists, and never turn a doubt into a count or a "no".
+  - `tests/run.sh auto_cleanup_invariant` holds the invariant: after a
+    round with `--apply`, every byte outside the listed parts is as it
+    was, and the round started no git. Add a fixture there for every new
+    way in which work could sit in a build folder. `auto_cleanup_chain`
+    holds the same for what changes while a round looks: a folder that is
+    moved into a checkout, a `.git` that appears, a file that is written
+    into a part, a signal that ends the round.
 - A process group is signalled only while it is proven to be the one that a
   wrapper started and registered (`satlib.end_groups` checks this right before
   each signal). A wrapper reaps its command only after it has removed the
