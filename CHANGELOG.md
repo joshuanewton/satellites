@@ -6,6 +6,186 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+A safer way to end jobs is planned for a later version.
+
+## [0.3.0] - 2026-12-16
+
+This version changes the storage cleanup only. `capped-run`, `job-sim`,
+`test-change` and `memguard` run, end and stop jobs as in 0.2.0.
+
+### Changed
+
+- **The automatic cleanup deletes build output by its place, and never a
+  build folder.** In 0.2.0 a round deleted a build folder that Satellites
+  made whole, with everything in it: also a Swift package checkout that
+  was edited in place, a linked worktree or a repository that someone put
+  there, and the results of `test-change`. Now a round deletes seven
+  folders in such a build folder, under exactly these names, and nothing
+  else: `Build/Intermediates.noindex`, `Build/Products`, `Index.noindex`,
+  `ModuleCache.noindex`, `SDKStatCaches.noindex`, `SymbolCache.noindex`
+  and `CompilationCache.noindex`. The list is fixed: no setting adds to
+  it. The build folder itself stays, with its `SourcePackages` (the
+  packages that Xcode fetched), its `Logs`, its `test-change-runs`, every
+  file at its top and every folder of another name. `satellites cleanup`
+  lists what is left of an idle build folder, and offers it for the Trash
+  while it holds no git data. How much
+  space the seven folders hold has not been measured
+  ([how it works](https://github.com/joshuanewton/satellites/blob/main/docs/07-storage-cleanup.md#keep-your-disk-from-filling-up),
+  [known limits](https://github.com/joshuanewton/satellites/blob/main/docs/15-known-limits.md#limits-of-the-tools)).
+- **It asks git nothing before a delete.** A round deletes first, and
+  starts git only for the list of the checkouts, which comes last. No
+  answer of git decides what a round deletes. The only git data that Xcode
+  writes into a build folder
+  is in `SourcePackages`, which no round reaches. For the seven folders a
+  round looks at names: one goes only when no folder above it holds a
+  `.git` (up to your home folder), and when nothing in it is named `.git`,
+  no folder in it holds both `HEAD` and `objects`, no folder in it is
+  named `*.xcarchive`, and nothing in it is named `.satellites-build` or
+  `.satellites-root` (a build folder of Satellites inside it: no round
+  deletes one whole). A build folder inside it that nobody marked, one
+  that was named for a build, keeps it too: a round tells it by Xcode's
+  `info.plist` (with a `WorkspacePath`; one that it does not examine,
+  over 1 MB or folded too deep, counts as such), a `SourcePackages`
+  folder, a `test-change-runs` folder or a `.satellites-run` file. A
+  `.git` in `Build` keeps the folders next to `Build` as well. What it
+  cannot read, it keeps. Else no part of
+  that build folder goes, and a `kept` line says why. So a shared build
+  folder inside a git checkout is not cleaned, and none is while your home
+  folder itself holds a `.git`: setup, `satellites status` and `satellites
+  build-folder` say so.
+- **A part is renamed, looked at again, and only then removed.** A round
+  takes the lock of the build folder, reads its dates, looks at each part
+  and asks whether a process uses the folder. Then it renames each part to
+  a hidden name inside its own build folder
+  (`.satellites-deleting-part-<16 hex digits>`), looks at it once more
+  under that name, and removes it; a finding puts every part back. Each
+  look under that name reads the dates in the part once more: a file that
+  was written into it meanwhile keeps it. A round that is told to end
+  (`SIGTERM`, `SIGHUP`, Ctrl-C) puts the parts back first, all but one
+  whose removal has begun. Right
+  before each rename and each removal it asks once more whether every
+  folder on the way is still the one that it opened, at its place (the
+  shared build folder, the build folder in it, `Build`, the part), and
+  whether a `.git` was made above the part or in it: a build folder that
+  you moved into a checkout while the round looked keeps its parts. Before
+  a removal it asks that a last time after its last look into the part,
+  which reads every file of it: only the removal itself comes after that
+  question. What a
+  round that died left under such a name is finished only directly in a
+  build folder. A folder that 0.2.0 left under
+  `.satellites-deleting-<16 hex digits>` is named in a `kept` line, and
+  never removed: delete it by hand, after a look. A round leaves no empty
+  folder in the place of a build folder anymore, because the folder stays.
+- **Xcode's own caches, the second opt-in, follow the same rule.** With
+  `--xcode-caches` a round deletes the same seven folders in each folder
+  of Xcode's DerivedData that holds Xcode's `info.plist`, and the four
+  cache folders at the top of Xcode's DerivedData. In 0.2.0 it deleted
+  every idle folder there whole. A folder without that `info.plist` is no
+  longer looked at. Setup's two `opt-in` lines name the folders.
+- **The report offers no folder that holds git data.** `satellites
+  cleanup` gave a build folder with Swift package checkouts a delete
+  command when git said that every checkout was as git made it. That
+  check missed work: a commit that only the reflog still names, a rebase
+  that waits with its autostash, the staged files of a linked worktree
+  whose repository is a package checkout, the repository of a submodule.
+  Now the report goes by the names that the automatic cleanup goes by,
+  and asks git nothing: an entry named `.git`, at any depth, or a folder
+  with both `HEAD` and `objects`, keeps a folder report-only. So does a
+  folder in a folder of `SourcePackages` without git data: the sources of
+  a package (a checkout without its `.git`, a package from a registry),
+  which someone can have edited. So a build
+  folder with the packages that Xcode fetched is only listed, with its
+  size, and you delete it by hand, after a look. Nothing is offered in a
+  root inside a git checkout either, and setup, `satellites build-folder`
+  and `test-change` write no `.satellites-root` file into a shared build
+  folder that they make inside one: setup's line for the folder says so,
+  and the report names the checkout as its reason. And the report makes
+  its look twice:
+  once more after it listed the processes and measured a folder, right
+  before the `would-delete` line, and `satellites cleanup delete` a third
+  time right before the move to the Trash. Git data that arrived in a
+  folder meanwhile, or a `.git` above it, keeps the folder where it is
+  ([the checks](https://github.com/joshuanewton/satellites/blob/main/docs/07-storage-cleanup.md#how-it-works)).
+- **The worktrees of the report get the look of the inventory.** For the
+  repositories in `CLEANUP_REPOS`, `satellites cleanup` counted changed
+  files and unpushed commits, and printed "0 changed, 0 unpushed commits"
+  for a worktree whose work git status does not show: a file that git was
+  told not to look at (skip-worktree, assume-unchanged), a new file in a
+  repository that hides new files, a commit that only the reflog names, a
+  rebase that waits with its autostash. It also read a file name outside
+  ASCII wrong, so a worktree with a fresh edit in such a file counted as
+  idle. Now each worktree gets the look that the automatic cleanup gives
+  a checkout (below), with the same git: its line says `uncommitted` and
+  `unpushed`, each yes, no or unknown, with the reason (a doubt is
+  unknown, never a count of zero), and a worktree is old by the date of
+  every file in it. A commit that a worktree was at does not count once
+  a commit on a remote-tracking branch holds the same files, or makes the
+  same change to the same files: after a squash merge on a remote that
+  then deleted the branch, the answer is `no`, where 0.2.0 counted 0. The
+  lines have a new form, and the report asks the
+  git in `/usr/bin` (2.36 or newer), without your own git config.
+
+### Added
+
+- **An inventory of the checkouts of your agents (experimental).** A coding
+  agent makes a linked git worktree for each of its threads, and nothing
+  removes them. List a repository in `AUTO_CLEANUP_WORKTREE_REPOS` in the
+  config file (none by default), and `satellites auto-cleanup` has one
+  line for each of its checkouts: where it is, its branch, its size, its
+  last activity, and whether it holds uncommitted files and unpushed
+  commits. Each of those two answers is yes, no or unknown, and any doubt
+  is unknown: a file that git skipped, a commit that git cannot read, a
+  reflog that cannot be read, a rebase in progress. A line names the
+  first three files that git ignores in a checkout. **No round removes a
+  checkout**, the list holds no command that removes one, and no line of
+  it says that a checkout can go: a person decides
+  ([why](https://github.com/joshuanewton/satellites/blob/main/docs/15-known-limits.md#why-the-automatic-cleanup-removes-no-checkout)).
+  A round makes no fetch, and asks git without your own git config and
+  without the git variables of your shell. The installed cleanup writes
+  the same list every hour, to
+  `~/Library/Logs/satellites/auto-cleanup-checkouts.txt`, and removes it
+  once no repository is listed anymore (a list that it cannot remove is a
+  `failed` line); setup has a note about it, and `satellites status` shows
+  the repositories and that file
+  ([how it works](https://github.com/joshuanewton/satellites/blob/main/docs/07-storage-cleanup.md#see-what-the-checkouts-of-your-agents-hold)).
+
+### Fixed
+
+- **The command that a preview prints runs the same round.** The last
+  line of `satellites auto-cleanup` left out a setting that is empty in
+  your shell, though such a setting takes the place of the one in the
+  config file, and printed a tab or a line break in a value as `?`. The
+  printed command now holds every setting that the shell gave the round,
+  and names such a value as `$'...'`, on one line. And zsh, the default
+  shell of macOS, read some values of that command in another way than
+  bash: `=word` at the start of a value, or after a colon in it, as the
+  path of the command `word`. With a shared build folder of such a name,
+  the pasted command cleaned another folder than the preview showed. Every
+  value that holds more than letters, digits and `_ . / -` now stands in
+  single quotes.
+- **An `info.plist` that is cut off in the middle stops nothing.** Such a
+  file in one folder of Xcode's DerivedData ended that part of a round
+  with a line that starts with `failed`, every hour, and ended the report
+  of `satellites cleanup` with an error. The folder is now one without
+  Xcode's `info.plist`: not looked at by a round, and for the report a
+  build folder only while it holds `Build/Intermediates.noindex`; without
+  that the report keeps it.
+- **git is asked without your own ignore and attributes files.** The
+  cleanups asked git without your git config, but git still read
+  `~/.config/git/ignore` and `~/.config/git/attributes` (or the ones in
+  the folder that `XDG_CONFIG_HOME` names). A new file that only your own
+  ignore file hides now counts as a new file: in the worktrees that the
+  report lists, and in the checkouts that the automatic cleanup lists.
+- **The report gives no advice to prune.** For a worktree whose folder is
+  gone, `satellites cleanup` suggested `git worktree prune`, which drops
+  the record of every such worktree of a repository at once, with the
+  commit that each one was at. It now says to look at that record by hand.
+- **A process that names a folder with `~/` counts as a user of it.** The
+  cleanups read a command line such as `sh -c 'cd ~/folder && ...'` as a
+  shell does, from the home folder. Such a folder is in use: for the
+  report, for `satellites cleanup delete`, for `satellites job-sim delete`
+  and for the automatic cleanup.
+
 ## [0.2.0] - 2026-12-13
 
 Still an **alpha**. The new automatic cleanup is **experimental** and off
@@ -279,7 +459,8 @@ stub commands, harmless processes) and one smoke check on a real Mac.
 - A Homebrew formula, tests with a fake home folder and stubs, CI, a Code of
   Conduct, a security policy, and issue and PR templates.
 
-[Unreleased]: https://github.com/joshuanewton/satellites/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/joshuanewton/satellites/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/joshuanewton/satellites/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/joshuanewton/satellites/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/joshuanewton/satellites/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/joshuanewton/satellites/releases/tag/v0.1.0

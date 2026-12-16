@@ -48,9 +48,10 @@ that is handed out counts as just used. With the build lock, `xcodebuild`
 also holds a lock on a marked folder while it runs (descriptor 20), and
 `test-change` holds one until it ends. The
 [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up),
-if you opt in, deletes a marked folder only when it gets that lock alone,
-and no process has a file open in the folder or names it. A folder that
-you name yourself gets no mark and no lock.
+if you opt in, deletes the build output in a marked folder only when it
+gets that lock alone, and no process has a file open in the folder or
+names it. It never deletes the folder itself, or the packages that Xcode
+fetched into it. A folder that you name yourself gets no mark and no lock.
 
 ## Example numbers
 

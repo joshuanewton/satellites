@@ -19,7 +19,7 @@ verdict:
 | `WAIT` | 1 | The Mac is busy: wait, or queue the work. The load is above the core count, compressed memory is above a quarter of RAM, or the kernel's memory pressure level is "warning". Swap in use is shown, but does not count: macOS keeps it long after the pressure has passed. |
 | `STOP` | 2 | The Mac is overloaded (the load is above three times the core count, compressed memory is above half of RAM, or the pressure level is "critical"), or less than 5% of the disk is free (a line of at most 15 GB): fix that first. Below this disk line `heavy-slot` starts no heavy job (`HEAVY_MIN_FREE_GB`). |
 | `UNKNOWN` | 3 | A reading could not be read: treat it like `STOP`. |
-| `LOW-DISK` | 4 | Less than 15% of the disk is free (a line of at most 50 GB): start, but free space soon, because waiting does not free it. Below this line the [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up), if you opted in, deletes its build folders after 6 idle hours instead of 72. |
+| `LOW-DISK` | 4 | Less than 15% of the disk is free (a line of at most 50 GB): start, but free space soon, because waiting does not free it. Below this line the [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up), if you opted in, deletes the build output in its build folders after 6 idle hours instead of 72. |
 
 ### See what slowed your Mac down
 
@@ -79,4 +79,7 @@ swap reached 6-21 GB.
   the pressure has passed, so health-check shows it but does not count it.
 - **Logs that grow without end fill the disk too.** The logs that Satellites
   writes itself (`memguard.log`, `load.log`, `auto-cleanup.log`, a cleanup
-  log) move to `.1` at 1-5 MB.
+  log) move to `.1` at 1-5 MB. The list of checkouts
+  (`auto-cleanup-checkouts.txt`) does not grow: while a repository is
+  listed for it, every round with `--apply` writes it anew, and such a
+  round removes it once none is listed anymore.

@@ -64,20 +64,52 @@
 # `satellites build-folder` prints the one of a checkout). Default
 # ~/.derived. `satellites cleanup` suggests deleting idle ones (the report
 # deletes nothing; `satellites cleanup delete` moves one to the Trash;
-# CLEANUP_SHARED_DERIVED_IDLE_HOURS) only if setup or test-change made this
-# folder (a .satellites-root file in it). The automatic cleanup, if you opt
+# CLEANUP_SHARED_DERIVED_IDLE_HOURS) only while this folder holds the
+# .satellites-root file of Satellites: setup, test-change or `satellites
+# build-folder` made the folder, or `satellites setup --auto-cleanup`
+# adopted it. It never suggests one that holds git data (a .git at any
+# depth) or the sources of a package: so not one with the Swift packages
+# that Xcode fetched, which it only lists. The automatic cleanup, if you opt
 # in (satellites setup --auto-cleanup), looks in that same folder, and
-# deletes only the build folders in it that Satellites made (a
-# .satellites-build file in them). It has no settings of its own: its idle
-# times are fixed (satellites auto-cleanup --help). Name the folder itself:
-# nothing is cleaned in a path with ".." in it, or that a symlink leads to,
-# and Xcode's own DerivedData, or a folder in it, is no shared build folder.
+# only in the build folders in it that Satellites made (a
+# .satellites-build file in them). In such a folder it deletes seven
+# folders of build output, by their names (Build/Intermediates.noindex,
+# Build/Products, Index.noindex, ModuleCache.noindex,
+# SDKStatCaches.noindex, SymbolCache.noindex, CompilationCache.noindex),
+# and nothing else: no setting adds a folder or a name to that, and their
+# idle times are fixed (satellites auto-cleanup --help). Name the shared
+# build folder itself: nothing is cleaned in a path with ".." in it, or
+# that a symlink leads to, or that lies inside a git checkout (a .git in a
+# folder above it, up to your home folder), and Xcode's own DerivedData,
+# or a folder in it, is no shared build folder.
 # DERIVED_DATA_ROOT=
+
+# Checkouts of your agents (experimental, an inventory). The automatic
+# cleanup removes no checkout, and no setting makes it remove one. For the
+# repositories that you list here it lists the linked git worktrees: the
+# checkouts that a coding agent makes for each of its threads (git
+# worktree add). Comma-separated; none by default. Name the main checkout
+# of each repository, the folder that holds its .git folder. `satellites
+# auto-cleanup` then has a line for each checkout: where it is, its
+# branch, its size, its last activity, and whether it holds uncommitted
+# files and unpushed commits (each: yes, no or unknown; any doubt is
+# unknown; a round makes no fetch). No line says that a checkout can go,
+# and none holds a command: you decide. The list is the last part of a
+# round, after everything that the round deletes. The installed cleanup
+# writes the same list every hour, to
+# ~/Library/Logs/satellites/auto-cleanup-checkouts.txt, and removes that
+# list once no repository is listed here anymore. A round starts no look
+# at a checkout after CLEANUP_BUDGET_SECS seconds (default 900).
+# `satellites auto-cleanup --help` has every rule.
+# AUTO_CLEANUP_WORKTREE_REPOS=
 
 # `satellites cleanup` (a report: it deletes nothing): more build-output
 # folders whose idle build folders get a would-delete line (for example
-# ~/Library/Developer/Xcode/DerivedData); folders with .xcresult bundles that it
-# only reports; repos whose linked worktrees it reports. Comma-separated.
+# ~/Library/Developer/Xcode/DerivedData; a folder inside a git checkout
+# gets none); folders with .xcresult bundles that it only reports; repos
+# whose linked worktrees it reports, each with whether it holds
+# uncommitted files and unpushed commits (yes, no or unknown, from the
+# look of the automatic cleanup). Comma-separated.
 # CLEANUP_DERIVED_ROOTS=
 # CLEANUP_RESULT_ROOTS=
 # CLEANUP_REPOS=
@@ -89,7 +121,8 @@
 # .trace document, a raw instruments*.ktrace file) and that nobody used for
 # so many days (default 7). Nothing in the temp folders is offered unless you
 # list one here. The automatic cleanup looks for no recordings: one goes only
-# with a build folder that it deletes, if you keep it inside that folder.
+# with the build output that it deletes, if you keep it inside one of those
+# seven folders of a build folder.
 # CLEANUP_TRACE_ROOTS=
 # CLEANUP_TRACE_IDLE_DAYS=
 
@@ -97,7 +130,10 @@
 # would-delete line: a build folder in the folders above so many hours
 # (default 72), a simulator that job-sim created so many days (default 2).
 # `satellites job-sim delete` asks for the same days, also when the automatic
-# cleanup runs it for a simulator that a job left behind.
+# cleanup runs it for a simulator that a job left behind: so the days are
+# the automatic cleanup's idle time for those simulators too. The hours are
+# the report's alone: for build output the automatic cleanup has fixed ones
+# (72, or 6 on a nearly full disk).
 # CLEANUP_SHARED_DERIVED_IDLE_HOURS=
 # CLEANUP_SIM_IDLE_DAYS=
 
@@ -109,7 +145,7 @@
 # MEMGUARD_PROTECT_NAMES=
 
 # health-check: free disk lines in GB (defaults scale with the disk size).
-# Below the LOW line the automatic cleanup, if you opted in, deletes its build
-# folders after 6 idle hours instead of 72.
+# Below the LOW line the automatic cleanup, if you opted in, deletes the build
+# output in its build folders after 6 idle hours instead of 72.
 # HEALTH_LOW_FREE_GB=
 # HEALTH_STOP_FREE_GB=

@@ -87,14 +87,22 @@ without that line. To update, run `git -C ~/satellites pull` and then
   observe mode.
 - `--auto-cleanup`: the automatic cleanup, a third LaunchAgent, which setup
   installs only when you ask for it. Every hour it deletes, for good, the
-  build folders that Satellites made and leftover job simulators; setup
+  build output in the build folders that Satellites made (seven folders by
+  name; never the build folder itself), and leftover job simulators; setup
   prints what you opt in to
   ([Keep your disk from filling up](07-storage-cleanup.md#keep-your-disk-from-filling-up)).
+  It deletes first, and starts no git before its last delete; it never
+  deletes the packages that Xcode fetched. It removes no checkout of your
+  agents, and has no option
+  for that: it lists them, with what each one holds, for the repositories
+  that you name in `AUTO_CLEANUP_WORKTREE_REPOS` in the config file
+  ([See what the checkouts of your agents hold](07-storage-cleanup.md#see-what-the-checkouts-of-your-agents-hold)).
   `--no-auto-cleanup` stops that one job and removes its LaunchAgent again,
   and does nothing else: give it no other option.
 - `--xcode-caches` / `--no-xcode-caches`: a second opt-in for the automatic
-  cleanup: also clear the idle folders in Xcode's DerivedData and shut-down
-  test clones; or take that back.
+  cleanup: also delete the build output in the idle folders of Xcode's
+  DerivedData, the cache folders at its top, and shut-down test clones; or
+  take that back.
 - `--dry-run`: show every step, change nothing.
 
 ## What setup changes, and what it keeps
@@ -155,9 +163,9 @@ limit and no memory limit. What the limits do not cover is in the
 | [health-check](../scripts/health-check) | read-only report with an OK / WAIT / STOP / UNKNOWN / LOW-DISK verdict | no |
 | [load-logger](../scripts/load-logger) | logs what runs when the Mac is busy | no |
 | [active-work-gate](../scripts/active-work-gate) | says if builds or tests run right now | no |
-| [auto-cleanup](../scripts/auto-cleanup) | the automatic cleanup (experimental): one round deletes the build folders that Satellites made and that were idle 72 hours (6 on a nearly full disk), and simulators that a job left behind; with `--xcode-caches` also idle folders in Xcode's DerivedData and shut-down test clones; a LaunchAgent only when you opt in | only with `--apply`, and then for good; without `--xcode-caches` no folder without its own `.satellites-build` file, and in no case a folder that a build of Satellites holds locked, or in which a process has a file open; without `--apply` it prints what it would delete |
-| [build-folder](../scripts/build-folder) | prints the build folder of a checkout for `-derivedDataPath`, makes it, marks it as made by Satellites while it is empty, and says when the automatic cleanup will not delete it | no |
-| [dev-cleanup](../scripts/dev-cleanup) | lists idle build output, finished test runs, Instruments recordings in the folders that you list, and job simulators that Satellites made, each with the command to delete it by hand; reports the rest; `--json` for agents | the report: no, never; `delete <path> --apply`: one listed folder or recording, checked again, moved to the Trash |
+| [auto-cleanup](../scripts/auto-cleanup) | the automatic cleanup (experimental): one round deletes seven folders of build output, by their names, in the build folders that Satellites made and that were idle 72 hours (6 on a nearly full disk), and simulators that a job left behind; with `--xcode-caches` also those folders in the folders of Xcode's DerivedData, the cache folders at its top, and shut-down test clones; for the repositories of `AUTO_CLEANUP_WORKTREE_REPOS` it lists the linked worktrees with what each one holds (experimental, an inventory, without a verdict and without a command); a LaunchAgent only when you opt in | only with `--apply`, and then for good; never a build folder itself, and nothing in it but those seven folders; without `--xcode-caches` nothing in a folder without its own `.satellites-build` file; in no case in a folder that a build of Satellites holds locked, in which a process has a file open, or that lies inside a git checkout, and no part of a build folder whose build output holds git data, an Xcode archive or another build folder; never a linked worktree; it starts no git before its last delete (the list of the checkouts comes last); without `--apply` it prints what it would delete |
+| [build-folder](../scripts/build-folder) | prints the build folder of a checkout for `-derivedDataPath`, makes it, marks it as made by Satellites while it is empty, and says when the automatic cleanup will not clean it | no |
+| [dev-cleanup](../scripts/dev-cleanup) | lists idle build output, finished test runs, Instruments recordings in the folders that you list, and job simulators that Satellites made, each with the command to delete it by hand; reports the rest, also every folder that holds git data (a build folder with fetched Swift packages) or that lies inside a git checkout, and the old worktrees of the repositories that you list, each with whether it holds uncommitted files and unpushed commits (yes, no or unknown); `--json` for agents | the report: no, never; `delete <path> --apply`: one listed folder or recording, checked again, moved to the Trash |
 | [fast-test-plan](../scripts/fast-test-plan) | generates and checks the fast test plan (experimental) | rewrites only a fast plan that it made |
 | [test-change](../scripts/test-change) | the test check for each change (experimental) | no; it prints the size of old results |
 
