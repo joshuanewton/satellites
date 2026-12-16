@@ -14,13 +14,21 @@ clones. Look there first: `du -sh ~/Library/Developer/*`.
 
 ## How it works
 
-**Your code and your git data are never deleted.** No cleanup here deletes
-source files, a git repository, a checkout or worktree, a branch, a commit or
-a stash. The automatic cleanup deletes only build output that the next build
-makes again, and test simulators that Satellites itself made for a job. The
-report deletes nothing, and the commands it prints move a folder to the
-Trash. The one exception: a file that you save by hand inside one of the seven
-build-output folders goes with that folder, as with Xcode's own Clean.
+**A cleanup is aimed at build output and job simulators, never at your code
+or your git data.** No cleanup here runs a git command that deletes: none
+removes a worktree, a branch, a commit or a stash that way. The automatic
+cleanup deletes only build output that the next build makes again, and test
+simulators that Satellites itself made for a job. The report deletes
+nothing, and the commands it prints move a folder to the Trash. Before a
+folder of build output goes, a look at names keeps it when it holds a git
+repository: a `.git`, or `HEAD` next to `objects`. Two places are not
+covered by that look. A file that you save by hand inside one of the seven
+build-output folders goes with that folder, as with Xcode's own Clean, and
+so does git data there under any other name
+([limits of the tools](15-known-limits.md#limits-of-the-tools)). And a
+simulator that a cleanup deletes goes with all that is in it, also a git
+repository: no cleanup looks for git data in a simulator
+([rare cases](15-known-limits.md#rare-cases-and-what-to-do)).
 
 **The report, [`dev-cleanup`](../scripts/dev-cleanup), never deletes
 anything.** Run it whenever you want, as `satellites cleanup`. It gives a
@@ -527,7 +535,12 @@ What each part of a line means:
   remote-tracking branch of the repository (`refs/remotes`), or when its
   private git folder names such a commit: its reflog (the list of the
   commits that it was at), `ORIG_HEAD`, `REBASE_HEAD` or `FETCH_HEAD`. A
-  round makes no fetch, because Satellites makes no network calls: the
+  commit that it was at does not count when a commit on a remote-tracking
+  branch holds exactly the same files, or makes the same change to the
+  same files. A squash merge leaves that: the remote makes one new commit
+  of the branch, and deletes the branch. The answer is then `no`, and
+  says so ([when it stays `yes`](15-known-limits.md#limits-of-the-tools)).
+  A round makes no fetch, because Satellites makes no network calls: the
   answer goes by what the repository knew at its last fetch or push.
 - **unknown**, with the reason, wherever a round has a doubt. It never
   turns a doubt into a `no`. For either answer: git fails when it is asked
@@ -621,7 +634,9 @@ cleanup's inventory
 ([what each answer means](#see-what-the-checkouts-of-your-agents-hold)),
 so a doubt is `unknown`, never a count of zero: a file that git was told
 not to look at, a rebase that waits. A commit that only the reflog of a
-worktree names counts as unpushed.
+worktree names counts as unpushed, unless a commit on a remote-tracking
+branch holds the same files or makes the same change to the same files, as
+after a squash merge.
 A worktree counts as old by the date of every file in it. It calls git
 without optional locks, so it never blocks a job's git command. It runs no
 command that a repository's own git settings name: a repository with a filter

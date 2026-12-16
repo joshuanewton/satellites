@@ -22,7 +22,8 @@
 #     own DerivedData gets no such file, also as DERIVED_DATA_ROOT, nor does a
 #     folder inside it: only CLEANUP_DERIVED_ROOTS opts it in. Nor does a
 #     folder inside a git checkout (a .git in a folder above it, up to your
-#     home folder): no cleanup deletes, or suggests a delete, in one;
+#     home folder): no cleanup deletes, or suggests a delete, in one, and
+#     setup's line about the file says so, with the reason;
 #   - copies config.example to ~/.config/satellites/config if there is none;
 #   - --protect: adds whole UDIDs to PROTECTED_SIMS in the config (it only adds;
 #     each UDID must be a simulator that simctl lists, with a runtime that is
@@ -551,13 +552,7 @@ backup_of() { # file suffix -> prints the name of the copy
 }
 
 ROOT_TEXT="made by satellites setup; satellites cleanup may suggest deleting idle build folders in here"
-write_root() { echo "$ROOT_TEXT" >"$1/$ROOT_MARK" && manifest_set root "$(hash_of "$1/$ROOT_MARK")" "$1/$ROOT_MARK"; } # folder
-make_root() { # folder -> makes it, with the ownership file that the cleanups look for (unless sat_root_trouble names a reason against it: so not inside a git checkout)
-  local why
-  make_dir "$1" || return 1
-  why=$(sat_root_trouble "$1" unmarked) && [ -z "$why" ] || return 0
-  write_root "$1"
-}
+write_root() { echo "$ROOT_TEXT" >"$1/$ROOT_MARK" && manifest_set root "$(hash_of "$1/$ROOT_MARK")" "$1/$ROOT_MARK"; } # folder -> the ownership file that the cleanups look for, in a folder in which they may delete (sat_root_trouble: so not inside a git checkout)
 
 copy_config() { make_dir "$CONFIG_DIR" 700 && cp "$SCRIPTS/config.example" "$SAT_CONFIG" && chmod 600 "$SAT_CONFIG"; }
 
@@ -916,9 +911,23 @@ setup() {
   elif [ -d "$derived" ] && [ "$opting" -eq 1 ] && why=$(sat_root_trouble "$derived" unmarked) && [ -z "$why" ]; then
     adopt=1 # with the opt-in, a folder that was there before becomes the shared build folder: below, once nothing refuses the LaunchAgent
   elif [ -d "$derived" ]; then
-    step skip "shared build folder $derived exists and setup did not make it: satellites cleanup only reports it (list it in CLEANUP_DERIVED_ROOTS to get delete commands for its build folders)"
-  else
-    run_step "shared build folder $derived (satellites cleanup may suggest deletes in it)" make_root "$derived"
+    # Inside a git checkout the list of CLEANUP_DERIVED_ROOTS would change nothing: the report offers nothing
+    # there, whoever made the folder (setup makes one there without the file), and says so in the same words.
+    why=$(sat_root_trouble "$derived" unmarked) || why=""
+    case $why in
+      "it is inside a git checkout"*) step skip "shared build folder $derived has no $ROOT_MARK file, so satellites cleanup only reports what is in it: $why" ;;
+      *) step skip "shared build folder $derived exists and setup did not make it: satellites cleanup only reports it (list it in CLEANUP_DERIVED_ROOTS to get delete commands for its build folders)" ;;
+    esac
+  elif run_step "shared build folder $derived" make_dir "$derived"; then
+    # Then the file that the cleanups look for in it. It goes only into a folder in which a cleanup may delete: so
+    # not into one inside a git checkout, also not while your home folder holds a .git. The line says which of the
+    # two it is, as the report of satellites cleanup does later: asked of the folder that was just made, and in a
+    # dry run of its place.
+    if why=$(sat_root_trouble "$derived" unmarked) && [ -z "$why" ]; then
+      run_step "its $ROOT_MARK file (with it, satellites cleanup may suggest deletes in $derived)" write_root "$derived"
+    else
+      step skip "no $ROOT_MARK file in $derived, so satellites cleanup only reports what is in it: ${why:-nothing shows whether a cleanup may delete in it}"
+    fi
   fi
   if [ -f "$SAT_CONFIG" ]; then step kept "config $SAT_CONFIG"; else run_step "config $SAT_CONFIG (from config.example)" copy_config; fi
   if [ -n "$protect_list" ]; then

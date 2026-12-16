@@ -299,7 +299,8 @@ except Exception:
 # for a folder in which it does (satlib.root_trouble). With "unmarked": without the look for the
 # file .satellites-root (asked before Satellites writes that file: when setup adopts a folder for
 # the automatic cleanup, and when setup, build-folder or test-change makes the folder; so no
-# folder inside a git checkout gets it). With "plain": for a folder at a fixed
+# folder inside a git checkout gets it), and for a folder that is not there yet by its place
+# alone (setup, before it makes one). With "plain": for a folder at a fixed
 # place (the folders of the simulators), only that it is a real folder of yours at which no other
 # disk is mounted (satlib.side_way). With "xcode": for Xcode's own DerivedData, also that it is
 # no git checkout, and not inside one (satlib.cache_trouble). Returns 1 when it cannot look.

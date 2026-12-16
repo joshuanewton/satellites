@@ -118,7 +118,9 @@ Categories (with the setting for the idle time, and its default):
                 with its reason, and any doubt is unknown: a file that git
                 was told not to look at, a rebase in progress. A commit
                 that only the reflog of a worktree names counts as
-                unpushed. git is asked as there: the git
+                unpushed, unless a commit on a remote-tracking branch
+                holds the same files or makes the same change to the
+                same files (a squash merge). git is asked as there: the git
                 in /usr/bin (2.36 or newer), without your own git config.
                 It runs no command that a repository's own settings name:
                 where they name one that cannot be switched off (a filter),
@@ -189,7 +191,8 @@ XCODE_CACHES = {"ModuleCache.noindex", "SDKStatCaches.noindex", "SymbolCache.noi
 TRACE_PATTERNS = ("*.trace", "instruments*.ktrace")  # what xctrace writes: a .trace document, a raw recording
 SAT = satlib.satellites_command()
 SAT_SHOWN = shlex.quote(SAT)  # in a printed command: the path may hold spaces
-NOT_LISTED = "not created by satellites setup and not in CLEANUP_DERIVED_ROOTS, so the report gives no delete command for it"
+NOT_LISTED = ("in a shared build folder without the .satellites-root file of Satellites, which is not in CLEANUP_DERIVED_ROOTS, "
+              "so the report gives no delete command for it")
 XCODE_OWN = "in Xcode's own DerivedData, which is not in CLEANUP_DERIVED_ROOTS, so the report gives no delete command for it"
 NOT_LISTED_PATH = ("the report does not list it. cleanup delete takes only a folder with a would-delete line, "
                    f"exactly as the report prints it; a simulator: {SAT_SHOWN} job-sim delete <UDID> --apply")
@@ -239,6 +242,19 @@ def root_marked(root):
     real file of yours (never a symlink) whose first line starts with "made by satellites ". A
     file of that name with other text proves nothing."""
     return satlib.first_line(root, satlib.ROOT_MARK).startswith("made by satellites ")
+
+
+def unmarked(root):
+    """Why the folders in a shared build folder without that file are only reported. Inside a git
+    checkout that is the reason, and the list of CLEANUP_DERIVED_ROOTS would not change it:
+    Satellites writes its file into no such folder that it makes, and setup says so when it
+    makes one. Else the file is what is missing, whoever made the folder (setup's undo takes
+    the file away too)."""
+    try:
+        above = satlib.checkout_above(root)
+    except OSError:
+        above = None
+    return f"inside a git checkout ({above} holds a .git), {NO_COMMAND}" if above else NOT_LISTED
 
 
 def downloads_and_logs(path, names):
@@ -870,7 +886,7 @@ def derived_roots(idle):
         elif key == xcode:
             held = XCODE_OWN
         else:
-            held = None if root_marked(r) else NOT_LISTED
+            held = None if root_marked(r) else unmarked(r)
         out.append((r, xcode_s if key == xcode else shared_s, held))
     return out
 

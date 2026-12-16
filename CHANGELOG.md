@@ -6,9 +6,12 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+A safer way to end jobs is planned for a later version.
+
+## [0.3.0] - 2026-12-16
+
 This version changes the storage cleanup only. `capped-run`, `job-sim`,
-`test-change` and `memguard` run, end and stop jobs as in 0.2.0. A safer way
-to end jobs is planned for a later version.
+`test-change` and `memguard` run, end and stop jobs as in 0.2.0.
 
 ### Changed
 
@@ -95,7 +98,9 @@ to end jobs is planned for a later version.
   size, and you delete it by hand, after a look. Nothing is offered in a
   root inside a git checkout either, and setup, `satellites build-folder`
   and `test-change` write no `.satellites-root` file into a shared build
-  folder that they make inside one. And the report makes its look twice:
+  folder that they make inside one: setup's line for the folder says so,
+  and the report names the checkout as its reason. And the report makes
+  its look twice:
   once more after it listed the processes and measured a folder, right
   before the `would-delete` line, and `satellites cleanup delete` a third
   time right before the move to the Trash. Git data that arrived in a
@@ -113,7 +118,11 @@ to end jobs is planned for a later version.
   a checkout (below), with the same git: its line says `uncommitted` and
   `unpushed`, each yes, no or unknown, with the reason (a doubt is
   unknown, never a count of zero), and a worktree is old by the date of
-  every file in it. The lines have a new form, and the report asks the
+  every file in it. A commit that a worktree was at does not count once
+  a commit on a remote-tracking branch holds the same files, or makes the
+  same change to the same files: after a squash merge on a remote that
+  then deleted the branch, the answer is `no`, where 0.2.0 counted 0. The
+  lines have a new form, and the report asks the
   git in `/usr/bin` (2.36 or newer), without your own git config.
 
 ### Added
@@ -450,7 +459,8 @@ stub commands, harmless processes) and one smoke check on a real Mac.
 - A Homebrew formula, tests with a fake home folder and stubs, CI, a Code of
   Conduct, a security policy, and issue and PR templates.
 
-[Unreleased]: https://github.com/joshuanewton/satellites/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/joshuanewton/satellites/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/joshuanewton/satellites/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/joshuanewton/satellites/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/joshuanewton/satellites/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/joshuanewton/satellites/releases/tag/v0.1.0

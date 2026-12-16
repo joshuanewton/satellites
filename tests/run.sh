@@ -12,7 +12,7 @@
 # folders and stub simulators under tests/.tmp. git commits only in fixture
 # repositories that the tests make there. Nothing here touches real
 # simulators, LaunchAgents or files outside tests/.tmp. Run it under a time
-# limit: timeout 1300 tests/run.sh. With CI=true, a skipped test is a failure.
+# limit: timeout 900 tests/run.sh. With CI=true, a skipped test is a failure.
 # Run one at a time: the in-use checks look at every process on the Mac. (The
 # UDIDs of the fixture simulators differ from run to run, so a second run does
 # not make the first one refuse deletes; it still makes both slower.)
@@ -2956,7 +2956,8 @@ EOF
   mv "$R/.satellites-root" "$T/mark"
   "$S/dev-cleanup" delete "$R/build-b" --apply >"$T/out" 2>&1
   check "a root that lost its setup file: refused" is "$?" 1
-  check "  as not created by setup" has "$T/out" "not created by satellites setup"
+  check "  as a folder in a shared build folder without that file: the line does not say who made the folder" test \
+    "$(grep -c "in a shared build folder without the .satellites-root file of Satellites, which is not in CLEANUP_DERIVED_ROOTS" "$T/out")" = 1 -a "$(grep -c "not created by" "$T/out")" = 0
   mv "$T/mark" "$R/.satellites-root"
   touch "$R/build-fresh/Build/Intermediates.noindex/f"
   "$S/dev-cleanup" delete "$R/build-fresh" --apply >"$T/out" 2>&1
@@ -3150,7 +3151,7 @@ test_dev_cleanup_opt_in() {
   check "after undo, the run folder is no longer safe to delete, and has no command" is \
     "$(jget "$T/out" "[it['$W/run-1'][k] for k in ('safe_to_delete', 'delete_command')]")" '[false, null]'
   check "  why" is "$(jget "$T/out" "it['$W/run-1']['why_not']")" \
-    '"not created by satellites setup and not in CLEANUP_DERIVED_ROOTS, so the report gives no delete command for it"'
+    '"in a shared build folder without the .satellites-root file of Satellites, which is not in CLEANUP_DERIVED_ROOTS, so the report gives no delete command for it"'
   "$S/dev-cleanup" --only test-results >"$T/text" 2>&1
   check "  the text report has report lines for the runs, and no command" is "$(grep -c "^report .*$W/run-" "$T/text")" 2
   check "  it offers nothing" has "$T/text" " 0 item(s) could be deleted by hand"
@@ -3388,10 +3389,29 @@ test_dev_cleanup_package_checkouts() {
     "$(tgit "$N" status --porcelain 2>/dev/null | grep -c '^AM derived/app/Build/Tracked.swift$')" = 1
   CLEANUP_DERIVED_ROOTS=$N/derived "$S/dev-cleanup" --json --only derived-data >"$T/out" 2>/dev/null
   check "  nor is it safe to delete when you list that folder in CLEANUP_DERIVED_ROOTS" is "$(jget "$T/out" "it['$N/derived/app']['safe_to_delete']")" false
+  DERIVED_DATA_ROOT=$N/made "$S/setup" --no-agents --dry-run >"$T/setup" 2>&1
+  check "a dry run of setup for a shared build folder inside a git checkout (exit 0): it makes nothing, and says already that the folder gets no .satellites-root file, and why" test "$?" = 0 -a ! -e "$N/made" -a \
+    "$(grep -c "^would  *shared build folder $N/made\$" "$T/setup")" = 1 -a \
+    "$(grep -c "^skip  *no .satellites-root file in $N/made, so satellites cleanup only reports what is in it: it is inside a git checkout ($N holds a .git)\$" "$T/setup")" = 1
   DERIVED_DATA_ROOT=$N/made "$S/setup" --no-agents >"$T/setup" 2>&1
   check "setup makes a shared build folder inside a git checkout (exit 0), and writes no .satellites-root file into it" test "$?" = 0 -a -d "$N/made" -a ! -e "$N/made/.satellites-root"
   mkdir -p "$T/Co" && (cd "$T/Co" && DERIVED_DATA_ROOT=$N/handed "$S/build-folder" >/dev/null 2>&1)
   check "  nor does build-folder, when it makes one there" test -d "$N/handed" -a ! -e "$N/handed/.satellites-root"
+  check "  the lines of setup say so, with the reason: none of them says that satellites cleanup may suggest deletes there" test "$(grep -c "^done  *shared build folder $N/made\$" "$T/setup")" = 1 -a \
+    "$(grep -c "^skip  *no .satellites-root file in $N/made, so satellites cleanup only reports what is in it: it is inside a git checkout ($N holds a .git)\$" "$T/setup")" = 1 -a \
+    "$(grep -c "may suggest deletes" "$T/setup")" = 0
+  mkdd "$N/made/app" && old "$N/made"
+  DERIVED_DATA_ROOT=$N/made "$S/dev-cleanup" --json --only derived-data >"$T/out" 2>/dev/null
+  check "  and the report agrees: a build folder there has no command, for the same reason, and no word says that setup did not make the folder" is \
+    "$(jget "$T/out" "[it['$N/made/app'][k] for k in ('safe_to_delete', 'delete_command', 'why_not')]")" \
+    "[false, null, \"inside a git checkout ($N holds a .git), so the report gives no delete command for it\"]"
+  DERIVED_DATA_ROOT=$N/made "$S/setup" --no-agents >"$T/setup" 2>&1
+  check "  a second setup, for which the folder is there without the file: its line says the same, and neither that setup did not make the folder nor that the list of CLEANUP_DERIVED_ROOTS would get delete commands there" test \
+    "$(grep -c "^skip  *shared build folder $N/made has no .satellites-root file, so satellites cleanup only reports what is in it: it is inside a git checkout ($N holds a .git)\$" "$T/setup")" = 1 -a \
+    "$(grep -c "did not make it\|CLEANUP_DERIVED_ROOTS" "$T/setup")" = 0
+  DERIVED_DATA_ROOT=$HOME/plain-derived "$S/setup" --no-agents >"$T/setup" 2>&1
+  check "outside a git checkout setup writes the file, and says in its line what the file is for" test -f "$HOME/plain-derived/.satellites-root" -a \
+    "$(grep -c "^done  *its .satellites-root file (with it, satellites cleanup may suggest deletes in $HOME/plain-derived)\$" "$T/setup")" = 1
   unset DERIVED_DATA_ROOT
 }
 
@@ -5954,7 +5974,7 @@ kept_part() { [ -f "$1/Build/Products/app" ] && [ -z "$(find "$1" -maxdepth 1 -n
 # test makes in its own folder.
 test_auto_cleanup_checkouts() {
   new_env auto_cleanup_checkouts
-  local W=$T/repo A=$T/repo/.git/worktrees L=$HOME/Library/Logs/satellites/auto-cleanup-checkouts.txt d rc sha before ran=$T/ran
+  local W=$T/repo A=$T/repo/.git/worktrees L=$HOME/Library/Logs/satellites/auto-cleanup-checkouts.txt Q=$T/merged d rc sha before ran=$T/ran
   # checkout branch uncommitted unpushed -> the round has this line for the checkout (each of the three as a pattern)
   listed() { has "$T/out" "^checkout  *[0-9.]*GB $T/$1 (checkout of $W: $2; last activity 20[0-9-]* ([a-z0-9 ]* ago); uncommitted: $3; unpushed: $4)\$"; }
   ran() { find "$T" -maxdepth 1 -name 'ran-*' | wc -l | tr -d ' '; } # how many of the commands that a repository names ran
@@ -6043,7 +6063,7 @@ sys.exit(code)' >"$T/out" 2>&1
   check "a round with --apply exits 0, and changes nothing in the repository and its checkouts either" test "$?" = 0 -a "$(snapshot)" = "$before"
   check "  git lists every checkout as before" is "$(wtlist "$W" | wc -l | tr -d ' ')" 18
   check "  it asks git questions only: no call of it removes, prunes, moves or changes a checkout" has "$T/out" \
-    "^git was asked: --version, cat-file, config, ls-files, rev-list, rev-parse, status, worktree list\$"
+    "^git was asked: --version, cat-file, config, diff-tree, ls-files, rev-list, rev-parse, status, worktree list\$"
   check "  its last line counts the checkouts, says that a round removes none, and where the list is" has "$T/out" \
     "^done: deleted 0 items, 0\.0 GB by size; [0-9.]* GB free\. Checkouts: 17 listed; a round removes none (the list: $L)\.\$"
   check "it wrote the list to a file of its own, which says what it is" is "$(head -1 "$L")" \
@@ -6062,8 +6082,8 @@ sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
   d=$(sed -n '2s/^# A round with --apply wrote it at \([0-9-]* [0-9:]*\)\. .*/\1/p' "$L")
   check "the second line of the list names the time at which the list was written, not the one at which the round began: here half an hour before" test \
     -n "$d" -a "$(($(date +%s) - $(date -j -f '%Y-%m-%d %H:%M:%S' "${d:-1970-01-01 00:00:00}" +%s)))" -lt 900
-  # The option of an earlier, unreleased version that looked at one checkout before git removed it is gone: the command
-  # that such a list printed ends there, before its git.
+  # The option of a development version before 0.3.0 that looked at one checkout before git removed it is gone (no
+  # release had it): the command that such a list printed ends there, before its git.
   for d in "--candidate" "--candidate $T/wt-clean" "--candidate $T/wt-clean --apply"; do
     # shellcheck disable=SC2086 # the options, as words
     ("$S/auto-cleanup" $d && echo "git would run") >"$T/out" 2>&1
@@ -6071,6 +6091,10 @@ sys.exit(ac.main(["--apply"]))' >"$T/out" 2>&1
       "$(grep -c "^satellites auto-cleanup: --candidate is gone: a round lists the checkouts, and no look of it says that one can go" "$T/out")" = 1
   done
   check "  it looked at nothing, and removed nothing" test -d "$T/wt-clean" -a "$(snapshot)" = "$before"
+  "$S/auto-cleanup" --help >"$T/out" 2>&1
+  check "  the help says where that option was: in a development version before 0.3.0, and in no release" test \
+    "$(grep -c "The option --candidate is gone (exit 64)\. No release had it" "$T/out")" = 1 -a "$(grep -c "^was an option of a development version before 0\.3\.0\." "$T/out")" = 1 -a \
+    "$(grep -c "unreleased" "$T/out")" = 0
   # git runs no command that the settings of a repository name. A file-system monitor and a folder of hooks are
   # switched off for every call. A filter cannot be: git is not run there, and its checkouts are not listed.
   mkdir -p "$T/hooks" && printf '#!/bin/sh\n: >"%s-$(basename "$0")"\n' "$ran" >"$T/monitor" && cp "$T/monitor" "$T/hooks/post-index-change"
@@ -6171,6 +6195,78 @@ sys.exit(code)' >"$T/out" 2>&1
   check "a checkout with a split index: both answers are unknown, and the reason names the split index, not a git command at work" is \
     "$(ADMIN=$T/admin ac_py 'print(ac.satlib.at_rest(os.environ["ADMIN"])[0])')" \
     "its index is split in two files (core.splitIndex; sharedindex in its git folder), and a round reads the checkout only with a whole index"
+  # A branch that the remote squash-merged, and then deleted. After a fetch with --prune no remote-tracking branch
+  # holds the commits of that branch, and a checkout that moved on to a pushed commit still names them (its
+  # reflog, ORIG_HEAD). Such a commit does not count once a commit on a remote-tracking branch holds the same
+  # files, or makes the same change to the same files. Work that the remote never got still counts: a commit
+  # that was never pushed, and a commit of a branch before its last one, whose files are in no commit there.
+  # The remote is a repository in the test's own folder; "elsewhere" is a clone of it that merges as a remote does.
+  merged() { # branch... -> the remote squash-merges each of these branches into its main, in this order, and deletes the branch
+    local b
+    tgit "$Q-elsewhere" fetch -q origin >/dev/null 2>&1 || return 1
+    for b in "$@"; do
+      tgit "$Q-elsewhere" merge -q --squash "origin/$b" >/dev/null 2>&1 && tgit "$Q-elsewhere" commit -q -m "$b (#1)" >/dev/null 2>&1 &&
+        tgit "$Q-elsewhere" push -q origin main ":$b" >/dev/null 2>&1 || return 1
+    done
+  }
+  was_at() { has "$T/out" "^checkout  *[0-9.]*GB $T/$1 (checkout of $Q: .*; uncommitted: no; unpushed: $2)\$"; } # checkout, its answer for unpushed (a pattern)
+  tgit "$T" init -q --bare -b main "$Q.git" >/dev/null 2>&1 && tgit "$T" init -q -b main "$Q" >/dev/null 2>&1 && tgit "$Q" remote add origin "$Q.git" &&
+    echo "let answer = 41" >"$Q/App.swift" && printf '[submodule "vendor/lib"]\n\tpath = vendor/lib\n\turl = ../lib.git\n\tignore = all\n' >"$Q/.gitmodules" &&
+    tgit "$Q" add -A && tgit "$Q" commit -q -m "an app" >/dev/null 2>&1 && tgit "$Q" update-index --add --cacheinfo "160000,$(tgit "$Q" rev-parse HEAD),vendor/lib" &&
+    tgit "$Q" commit -q -m "a submodule, which the repository tells git to ignore" >/dev/null 2>&1 && tgit "$Q" push -q origin main >/dev/null 2>&1 &&
+    tgit "$T" clone -q "$Q.git" "$Q-elsewhere" >/dev/null 2>&1
+  for d in one late mixed turns updated; do
+    mkwt "$Q" "$T/sq-$d" && echo "let $d = 1" >"$T/sq-$d/$d.swift" && tgit "$T/sq-$d" add -A && tgit "$T/sq-$d" commit -q -m "$d" >/dev/null 2>&1
+  done
+  echo "let turns = 2" >"$T/sq-turns/turns.swift" && tgit "$T/sq-turns" commit -q -am "turns, once more" >/dev/null 2>&1 # a second commit, which changes the file of the first one
+  for d in one late mixed turns; do tgit "$T/sq-$d" push -q origin "sq-$d" >/dev/null 2>&1; done
+  echo "let mine = 1" >"$T/sq-mixed/mine.swift" && tgit "$T/sq-mixed" add -A && tgit "$T/sq-mixed" commit -q -m "never pushed" >/dev/null 2>&1 # after the push: the remote never gets it
+  # The commit of sq-module is never pushed either. The remote gets its file in a commit of its own, but not the other commit of the submodule that it names.
+  mkwt "$Q" "$T/sq-module" && echo "let module = 1" >"$T/sq-module/module.swift" && tgit "$T/sq-module" add module.swift &&
+    tgit "$T/sq-module" update-index --cacheinfo "160000,$(tgit "$Q" rev-parse HEAD),vendor/lib" && tgit "$T/sq-module" commit -q -m "a file, and another commit of the submodule" >/dev/null 2>&1
+  # The branch of sq-updated is brought up to date by a merge before the remote merges it: the squash then holds the files of that merge commit.
+  merged sq-one && tgit "$T/sq-updated" fetch -q origin main >/dev/null 2>&1 && tgit "$T/sq-updated" merge -q --no-edit origin/main >/dev/null 2>&1 &&
+    tgit "$T/sq-updated" push -q origin sq-updated >/dev/null 2>&1 && merged sq-updated sq-late sq-mixed sq-turns &&
+    echo "let module = 1" >"$Q-elsewhere/module.swift" && tgit "$Q-elsewhere" add module.swift && tgit "$Q-elsewhere" commit -q -m "the file alone" >/dev/null 2>&1 &&
+    tgit "$Q-elsewhere" push -q origin main >/dev/null 2>&1 && tgit "$Q" fetch -q --prune origin >/dev/null 2>&1
+  for d in one mixed turns updated module; do tgit "$T/sq-$d" reset -q --hard origin/main; done
+  tgit "$T/sq-late" checkout -q --detach origin/main >/dev/null 2>&1
+  check "(the fixture: after the squash merges and the fetch with --prune, no remote-tracking branch is left of the branches, each checkout is at a pushed commit, and the commit that sq-one was at is on no remote-tracking branch)" test \
+    "$(tgit "$Q" for-each-ref 'refs/remotes/origin/sq-*' | wc -l | tr -d ' ')" = 0 -a \
+    "$(for d in one late mixed turns updated module; do tgit "$T/sq-$d" rev-list --count HEAD --not --remotes; done | tr -d '\n')" = 000000 -a \
+    "$(tgit "$Q" rev-list --count "$(cat "$Q/.git/worktrees/sq-one/ORIG_HEAD")" --not --remotes)" = 1
+  AUTO_CLEANUP_WORKTREE_REPOS=$Q "$S/auto-cleanup" >"$T/out" 2>&1
+  check "a round over that repository exits 0, with a line for each of its six checkouts" test "$?" = 0 -a "$(grep -c "^checkout .* (checkout of $Q: " "$T/out")" = 6
+  check "a checkout whose branch the remote squash-merged and deleted, and that moved on to a pushed commit: unpushed is no, and the answer says in which form the commit that it was at is on the remote" \
+    was_at sq-one "no (1 commit that it was at is on a remote-tracking branch as another commit, with the same files or the same change to the same files)"
+  check "  also when other commits came to the remote before the merge, so that the squash holds other files: it makes the same change to the same file" \
+    was_at sq-late "no (1 commit that it was at is on a remote-tracking branch as another commit, with the same files or the same change to the same files)"
+  check "  and for a branch that a merge brought up to date before that: the squash holds the files of the merge commit" \
+    was_at sq-updated "no (2 commits that it was at are on a remote-tracking branch as other commits, with the same files or the same change to the same files)"
+  check "a commit that was never pushed still counts, next to one that was merged: unpushed is yes" \
+    was_at sq-mixed "yes (2 commits that it was at, on no remote-tracking branch: its reflog, ORIG_HEAD, REBASE_HEAD or FETCH_HEAD names them)"
+  check "  and so do two commits that changed one file in turn: the squash holds its last content only, and no commit of the remote holds the first" \
+    was_at sq-turns "yes (2 commits that it was at, on no remote-tracking branch: its reflog, ORIG_HEAD, REBASE_HEAD or FETCH_HEAD names them)"
+  check "  and a commit that names another commit of a submodule, next to a file that a commit of the remote holds: no commit there names that one, though the repository tells git to leave the submodule out of its lists" \
+    was_at sq-module "yes (1 commit that it was at, on no remote-tracking branch: its reflog, ORIG_HEAD, REBASE_HEAD or FETCH_HEAD names them)"
+  for d in fails "prints a line that it could not read"; do
+    BROKEN=$d AUTO_CLEANUP_WORKTREE_REPOS=$Q ac_py 'real = ac.git
+def breaks(args, *a):
+    answer = (128, "", "fatal: a test breaks this call") if os.environ["BROKEN"] == "fails" else (0, "no commit\n", "")
+    return answer if "diff-tree" in args else real(args, *a)
+ac.git = breaks
+sys.exit(ac.main([]))' >"$T/out" 2>&1
+    check "when the git that compares the changes $d (exit 0): nothing says that the commit is there in another form, so it counts" test "$?" = 0 -a \
+      "$(grep -c "^checkout .* $T/sq-late (.*; unpushed: yes (1 commit that it was at, on no remote-tracking branch: .*))\$" "$T/out")" = 1
+  done
+  # The look for that other commit is bounded, so that it stays short in a repository that gets thousands of commits:
+  # it goes through the first commits that came to the remote-tracking branches since. Here the bound is three: the
+  # two commits that the repository began with, and the first squash.
+  AUTO_CLEANUP_WORKTREE_REPOS=$Q ac_py 'ac.satlib.NEAR = 3
+sys.exit(ac.main([]))' >"$T/out" 2>&1
+  check "with a bound of three commits (exit 0): the squash that came first to the remote is found, and the one that came after it is not, so its checkout keeps unpushed: yes" test "$?" = 0 -a \
+    "$(grep -c "^checkout .* $T/sq-one (.*; unpushed: no (1 commit that it was at is on a remote-tracking branch as another commit, .*))\$" "$T/out")" = 1 -a \
+    "$(grep -c "^checkout .* $T/sq-late (.*; unpushed: yes (1 commit that it was at, on no remote-tracking branch: .*))\$" "$T/out")" = 1
   chmod 644 "$A/wt-unread/logs/HEAD"
   unset HEALTH_LOW_FREE_GB
 }
@@ -6188,6 +6284,8 @@ test_setup_and_undo() {
   check "setup --dry-run made no LaunchAgents" [ ! -e "$HOME/Library/LaunchAgents" ]
   check "setup --dry-run made no cache folder" [ ! -e "$HOME/.cache/satellites" ]
   check "setup --dry-run touched no shell file" [ ! -e "$HOME/.zshenv" ]
+  check "setup --dry-run says what the shared build folder will get, though it is not there yet: its file, in a place where a cleanup may delete" has "$T/out" \
+    "^would  *its .satellites-root file (with it, satellites cleanup may suggest deletes in $HOME/.derived)\$"
   check "setup names the cleanup report as a person runs it (satellites cleanup), not by its script" hasnt "$T/out" "dev-cleanup"
   "$S/setup" --protect "$OTHER" >"$T/out" 2>&1
   check "--protect refuses a simulator that does not exist" is "$?" 64
@@ -7909,7 +8007,7 @@ test_workflows() {
   check "  it never opts in to Xcode's own caches" hasnt "$W/install.yml" "xcode-caches"
   check "  undo checks that it is gone, like the other LaunchAgents" has "$W/install.yml" \
     "^ *for agent in memguard load-logger auto-cleanup; do$"
-  # The time limit of the test step is the documented bound of the suite (timeout 1300 tests/run.sh), with headroom:
+  # The time limit of the test step is the documented bound of the suite (timeout 900 tests/run.sh), with headroom:
   # CI must not cut a suite that needs the time that the pages give it.
   local bound step job
   bound=$(sed -n 's/.*timeout \([0-9][0-9]*\) tests\/run\.sh.*/\1/p' "$REPO/AGENTS.md" | head -1)

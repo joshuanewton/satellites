@@ -3,13 +3,13 @@
 # Satellites
 
 [![CI](https://github.com/joshuanewton/satellites/actions/workflows/ci.yml/badge.svg)](https://github.com/joshuanewton/satellites/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-0.2.0%20alpha-orange)](https://github.com/joshuanewton/satellites/releases)
+[![Release](https://img.shields.io/badge/release-0.3.0%20alpha-orange)](https://github.com/joshuanewton/satellites/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 An open-source command-line toolkit that keeps a Mac responsive while many
 Xcode builds, test runs and iOS simulators run at the same time.
 
-> **Status:** alpha (0.2.0). See [Status](#status) and the
+> **Status:** alpha (0.3.0). See [Status](#status) and the
 > [known limits](docs/15-known-limits.md).
 
 **Example results** from one app on a 64 GB Mac: a test simulator used
@@ -36,7 +36,7 @@ can keep working in parallel.
 | | What you get | How it works |
 |---|---|---|
 | 🚦 | **No more freezes** | Your Mac stays responsive when many builds and test runs start at once. `satellites heavy-slot -- <command>` puts builds and test runs in a queue. The first one or two slots are always open; beyond them, a job starts only while the load and memory readings leave room. No job starts while the disk is nearly full: it waits until space is free. ([03](docs/03-heavy-job-queue.md)) |
-| 🧹 | **Free up disk space** | You see what is safe to delete, and how much space it frees. It never deletes your code or git data: only build output that the next build makes again, and test simulators that Satellites made ([safety](#safety)). `satellites cleanup` lists old build output, test results, Instruments recordings and leftover simulators, with sizes. It deletes nothing itself, and gives a delete command only for items that it can prove are safe, inside folders that you opted into: never for a folder that holds git data, such as a build folder with fetched Swift packages, which it only lists. The automatic cleanup is opt-in (`satellites setup --auto-cleanup`). Experimental: its tests use a fake home folder and stub commands, and it has had no long run on a real Mac yet ([what is tested](docs/15-known-limits.md#what-is-tested-and-what-is-not)). Every hour it deletes, for good, the build output in the build folders that Satellites itself made (seven folders by name, such as `Build/Products`; never the build folder itself, its packages or its logs), once nothing in such a folder changed for 72 hours (6 when the disk is nearly full), and simulators that its jobs left behind. A second opt-in (`--xcode-caches`) adds the same folders in Xcode's own DerivedData, and test clones, and `satellites setup --no-auto-cleanup` switches it off again. It deletes first, and starts no git before its last delete; it removes no checkout of yours. For the repositories that you list, `satellites auto-cleanup` lists the checkouts of your agents (linked git worktrees) with what each one holds: its size, its last activity, uncommitted files and unpushed commits (experimental, an inventory). ([07](docs/07-storage-cleanup.md)) |
+| 🧹 | **Free up disk space** | You see what is safe to delete, and how much space it frees. A cleanup is aimed at build output that the next build makes again, and at test simulators that Satellites made, never at your code or git data ([safety](#safety) says what protects them, and where that ends). `satellites cleanup` lists old build output, test results, Instruments recordings and leftover simulators, with sizes. It deletes nothing itself, and gives a delete command only for items that it can prove are safe, inside folders that you opted into: never for a folder that holds git data, such as a build folder with fetched Swift packages, which it only lists. The automatic cleanup is opt-in (`satellites setup --auto-cleanup`). Experimental: its tests use a fake home folder and stub commands, and it has had no long run on a real Mac yet ([what is tested](docs/15-known-limits.md#what-is-tested-and-what-is-not)). Every hour it deletes, for good, the build output in the build folders that Satellites itself made (seven folders by name, such as `Build/Products`; never the build folder itself, its packages or its logs), once nothing in such a folder changed for 72 hours (6 when the disk is nearly full), and simulators that its jobs left behind. A second opt-in (`--xcode-caches`) adds the same folders in Xcode's own DerivedData, and test clones, and `satellites setup --no-auto-cleanup` switches it off again. It deletes first, and starts no git before its last delete; it removes no checkout of yours. For the repositories that you list, `satellites auto-cleanup` lists the checkouts of your agents (linked git worktrees) with what each one holds: its size, its last activity, uncommitted files and unpushed commits (experimental, an inventory). ([07](docs/07-storage-cleanup.md)) |
 | 🛡️ | **Stop runaway tests** | A runaway test is stopped before it uses all your RAM. `memguard` (installed by `satellites setup`) watches memory and stops a runaway job that Satellites started. Until you switch it on, it only logs what it would stop. ([06](docs/06-memory-guard.md)) |
 | 🪶 | **44% less simulator RAM** | In one measured run, a test simulator used 5.9 GB instead of 10.6 GB ([example numbers](#example-numbers)). With `--slim`, `job-sim` uses the optional tool [simslim](https://github.com/MobAI-App/simslim) to turn off the simulator services that tests do not need. ([01](docs/01-slim-simulators.md)) |
 | 📱 | **A clean simulator per run** | Every test run starts on a simulator of its own. `satellites job-sim run <name> -- <command>` creates a new simulator for the job and deletes it afterwards, so test runs do not share state. ([02](docs/02-disposable-simulators.md)) |
@@ -185,14 +185,22 @@ of these scripts. All rows are from one app on a 64 GB Mac.
 Satellites stops or deletes only what it started, created or recorded, or
 what you listed or opted in for it. Everything else is reported.
 
-- **Your code and your git data are never deleted.** No cleanup deletes
-  source files, a git repository, a checkout or worktree, a branch, a commit
-  or a stash. What the automatic cleanup deletes is build output that the next
-  build makes again, and test simulators that Satellites itself made for a
-  job. A folder that the cleanup report offers goes to the Trash, so you can
-  put it back. The one exception: a file that you save by hand inside one of
-  the seven build-output folders goes with that folder, as it does with
-  Xcode's own Clean.
+- **A cleanup is aimed at build output and job simulators, never at your
+  code or your git data.** No cleanup runs a git command that deletes: none
+  removes a worktree, a branch, a commit or a stash that way. What the
+  automatic cleanup deletes is build output that the next build makes
+  again, and test simulators that Satellites itself made for a job. A
+  folder that the cleanup report offers goes to the Trash, so you can put
+  it back. Before a folder of build output goes, a look at names keeps it
+  when it holds a git repository: a `.git`, or `HEAD` next to `objects`.
+  Two places are not covered by that look. A file that you save by hand
+  inside one of the seven build-output folders goes with that folder, as
+  it does with Xcode's own Clean, and so does git data there under any
+  other name
+  ([limits of the tools](docs/15-known-limits.md#limits-of-the-tools)).
+  And a simulator that a cleanup deletes goes with all that is in it, also
+  a git repository: no cleanup looks for git data in a simulator
+  ([rare cases](docs/15-known-limits.md#rare-cases-and-what-to-do)).
 - **The cleanup report deletes nothing.** You choose each item and run its
   command, which checks the item again first. A folder goes to the Trash, and
   the command prints how to put it back. Only `job-sim` deletes simulators,
@@ -250,7 +258,7 @@ the [known limits](docs/15-known-limits.md).
 
 ## Status
 
-Version 0.2.0 is an alpha. Its tests use a fake home folder, stub commands
+Version 0.3.0 is an alpha. Its tests use a fake home folder, stub commands
 and harmless processes. The [known limits](docs/15-known-limits.md) say what
 has run on a real Mac, and what has not.
 

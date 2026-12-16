@@ -178,8 +178,12 @@ gets one line with what a round found:
     when it shows nothing at all;
   - unpushed: "yes" when its commit, or a commit that its private git folder names (its
     reflog, which lists the commits that it was at; ORIG_HEAD, REBASE_HEAD, FETCH_HEAD), is on
-    no remote-tracking branch of the repository (refs/remotes). A round makes no fetch: it
-    goes by what the repository knew at its last fetch or push;
+    no remote-tracking branch of the repository (refs/remotes). A commit that it was at does
+    not count when a commit on a remote-tracking branch holds exactly the same files, or
+    makes the same change to the same files, as after a squash merge on a remote that then
+    deleted the branch: the answer is then "no", and says so. Its own commit must be on a
+    remote-tracking branch itself. A round makes no fetch: it goes by what the repository
+    knew at its last fetch or push;
   - "unknown", with the reason, wherever a round has a doubt. For either answer: git fails
     when it is asked for it, or gives no answer in time. For both answers: git cannot read
     the settings of the checkout, or they name a command (git is not run there); the
@@ -268,8 +272,9 @@ Exit codes: 0 the round ran; 1 a part of it failed, or the log cannot be written
 options or settings, or --apply without a config file, or in a shell with another config file
 or state folder than the installed LaunchAgent's; 141 the reader of its lines went away
 (satellites auto-cleanup | head -1): the round ends there; 143 or 129 the round was told to
-end (SIGTERM or SIGHUP). The option --candidate of an earlier, unreleased version is gone
-(exit 64): no look of a round says that a checkout can go.
+end (SIGTERM or SIGHUP). The option --candidate is gone (exit 64). No release had it: it
+was an option of a development version before 0.3.0. No look of a round says that a
+checkout can go.
 """
 
 from __future__ import annotations
@@ -1397,7 +1402,7 @@ def main(argv):
     if satlib.wants_help(argv):  # before the config is read: help needs none
         print(__doc__)
         return 0
-    if "--candidate" in argv:  # an option of an earlier, unreleased version: its command ends here, before the `git worktree remove` that followed it
+    if "--candidate" in argv:  # an option of a development version before 0.3.0, which no release had: its command ends here, before the `git worktree remove` that followed it
         print(f"{ME}: --candidate is gone: a round lists the checkouts, and no look of it says that one can go (see: satellites auto-cleanup --help)",
               file=sys.stderr)
         return 64

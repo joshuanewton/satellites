@@ -68,7 +68,7 @@ build output keeps the whole folder, and it is then never cleaned.
 
   ```sh
   tests/lint.sh
-  tests/run.sh        # or: timeout 1300 tests/run.sh
+  tests/run.sh        # or: timeout 900 tests/run.sh
   ```
 
 - The tests use a fake home folder and stubs. Never test a script against real

@@ -299,6 +299,23 @@ cleaned automatically, and `satellites build-folder` says so.
   remote-tracking branch, counts as unpushed, though that branch stays in
   the repository when a checkout goes. A stash is not in the list at all:
   it is kept in the repository, not in a checkout.
+- **After a squash merge, `unpushed` can stay `yes`.** When the remote
+  squash-merges a branch and deletes it, the commits of that branch are on
+  no remote-tracking branch after the next `git fetch --prune`. A commit
+  that a checkout was at then counts as pushed only when a commit on a
+  remote-tracking branch holds exactly the same files, or changes every
+  file that it changed from the same content to the same content. That is
+  not so for commits of one branch that changed the same file in turn
+  (the squash holds only its last content), nor where another change to
+  that file came to the remote before the merge: such a checkout keeps
+  `unpushed: yes`, with the number of all the commits that it was at and
+  that are on no remote-tracking branch. A round looks for the other
+  commit among the commits of the remote-tracking branches that are dated
+  from one day before the oldest of those commits on, and only in the
+  first 5000 of them; where a checkout was at more than 5000 such commits,
+  it does not look at all. And the commit that a checkout is at now must be
+  on a remote-tracking branch itself: a checkout that still stands at the
+  last commit of a merged branch keeps `unpushed: yes`.
 - **The list does not tell build output from other files that git
   ignores.** `uncommitted` is `yes` for a checkout with any ignored file,
   and its line names the first three: a `build` folder, an `.env`, a file
@@ -764,6 +781,12 @@ changed by hand.
 - **The dry run of setup does not read the settings and the log of the
   automatic cleanup.** The run itself does, and can refuse the LaunchAgent
   where the dry run showed the step.
+- **The dry run of setup asks a shared build folder that is not there yet
+  by its place alone.** It says that the folder gets no `.satellites-root`
+  file where its place is inside a git checkout, or in Xcode's
+  DerivedData. That a symlink leads to the folder, or that it is a broad
+  folder, shows only once it is made: the run itself then writes no file,
+  and its line says why.
 - **`setup --agents auto-cleanup`, run again, prints no opt-in line and
   adopts no folder**: use `setup --auto-cleanup`.
 - **`--xcode-caches` with `--agents <list>`** needs `auto-cleanup` in the

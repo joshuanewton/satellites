@@ -1357,7 +1357,9 @@ def root_trouble(path, marked=True):
     of Satellites in it; and its path holds no "..": behind a symlink the disk resolves such a path
     to another folder than its text names. marked=False: without that file (asked before
     Satellites writes one: when setup adopts a folder, and when setup, build-folder or
-    test-change makes one; so no folder inside a git checkout gets that file). Every command asks
+    test-change makes one; so no folder inside a git checkout gets that file). Then a folder that
+    is not there yet is asked by its place alone: setup says in a dry run what its place lets
+    the folder be, before anything makes it. Every command asks
     this one question of the same path: the one that hands a build folder out (build-folder), the
     round that deletes (auto-cleanup, which asks it again right before each rename and each
     removal), setup and status."""
@@ -1366,13 +1368,14 @@ def root_trouble(path, marked=True):
     try:
         if inside(path, os.path.join(HOME, "Library", "Developer", "Xcode", "DerivedData")):
             return IN_XCODE
-        why = side_way(path)
-        if why:
-            return why
-        if identity(path) in never_ids():
-            return "it is your home folder, a folder above it, or a broad folder"
-        if os.path.lexists(os.path.join(path, ".git")):
-            return "it is a git checkout"
+        if marked or os.path.lexists(path):
+            why = side_way(path)
+            if why:
+                return why
+            if identity(path) in never_ids():
+                return "it is your home folder, a folder above it, or a broad folder"
+            if os.path.lexists(os.path.join(path, ".git")):
+                return "it is a git checkout"
         inside_of = checkout_above(path)
         if inside_of:
             return f"it is inside a git checkout ({inside_of} holds a .git)"
@@ -1617,6 +1620,11 @@ WT_REST = frozenset(("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "AUTO_
 WT_STAMPS = ("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "index", "config.worktree")
 # The files in that folder that name commits, besides HEAD and the reflogs (named).
 WT_NAMES = ("ORIG_HEAD", "REBASE_HEAD", "FETCH_HEAD")
+# A commit that these files or the reflog name, and that is on no remote-tracking branch, can be there as another
+# commit (_only_here). That one is made after the commit that it stands for, on another computer, and two clocks
+# differ: it is looked for among the commits there that are at most CLOCK_SLACK seconds older than the oldest such
+# commit, and among the first NEAR of those, so that the look stays short where thousands of commits came since.
+CLOCK_SLACK, NEAR = 86400, 5000
 # The entries of that folder which Satellites knows, and what each one says: the first of them that is there is named.
 WT_KNOWN = {name: f"{what} is in progress in it ({name} in its git folder)" for what, names in (
     ("a rebase", "rebase-merge rebase-apply"), ("a cherry-pick", "CHERRY_PICK_HEAD"), ("a revert", "REVERT_HEAD"),
@@ -1885,11 +1893,80 @@ def _uncommitted(asked, path):
     return "no", covered
 
 
+def changes(out):
+    """{commit: its changes} of what `git diff-tree --stdin -r --raw -z` printed for a list of commits (_only_here has
+    the other options): for each commit with one parent, or with none, that changed a file, the set of (the modes
+    and the content of a file before and after, as git names them, with the kind of change; its path). A merge has
+    no entry, and neither has a commit that changed no file. Raises Unsure for output of another form: git prints
+    a line that it cannot read as it got it."""
+    fields, found, commit, n = out.split("\0"), {}, None, 0
+    if fields[-1] == "":
+        fields.pop()
+    while n < len(fields):
+        field, n = fields[n], n + 1
+        if re.fullmatch(r"[0-9a-f]{40,64}", field):
+            commit = found.setdefault(field, set())
+        elif field.startswith(":") and commit is not None and n < len(fields):
+            commit.add((field, fields[n]))
+            n += 1
+        else:
+            raise Unsure("git diff-tree gave no list of changes")
+    return found
+
+
+def _only_here(asked, commits, n):
+    """How many of the commits that a checkout was at are on no remote-tracking branch, and are not there as another
+    commit either (commits: the ones that its private git folder names, of which n, with the commits before them,
+    are on no remote-tracking branch). A squash merge, a rebase or a cherry-pick on the remote makes a new commit
+    of a branch, and the remote then deletes the branch: after `git fetch --prune` only the checkout still names
+    the commits that were pushed. Such a commit is there as another commit when a commit on a remote-tracking
+    branch holds exactly the same files (the same tree), or makes the same change to every file that it changed,
+    from the same content to the same content (that commit may change other files too). Both are told by the names
+    that git gives to content: nothing is compared by its look, so a commit whose files and whose change differ
+    from every commit there, in one byte, counts. Each commit is asked for itself: one that was never pushed counts
+    next to one that was merged, and so does a commit of a branch before its last one, whose files are in no
+    commit there. The other commit is looked for among the first NEAR commits there that are not older than
+    CLOCK_SLACK before the oldest of these; more than NEAR commits are not looked for at all, and all count. Raises
+    Unsure where git gives no such answer."""
+    name = re.compile(r"[0-9a-f]{40,64}")
+
+    def listed(form, *args, given=""):
+        """[[commit, tree, ...]] of one git rev-list call that prints a line of this form for each commit."""
+        rows = [line.split(" ") for line in asked("rev-list", "--no-commit-header", f"--format={form}", *args, given=given).split("\n") if line]
+        if not all(len(row) == len(form.split()) and name.fullmatch(row[0]) and name.fullmatch(row[1]) and all(more.isdigit() for more in row[2:])
+                   for row in rows):
+            raise Unsure("git rev-list gave no list of commits")
+        return rows
+
+    if n > NEAR:
+        return n
+    was = listed("%H %T %ct", "--stdin", "--not", "--remotes", given="".join(c + "\n" for c in commits))
+    if len(was) != n:
+        raise Unsure("git rev-list gave another list of commits than it counted")
+    since = f"--since={max(min(int(date) for _, _, date in was) - CLOCK_SLACK, 0)}"
+    more = asked("rev-list", "--count", since, "--remotes").strip()
+    if not more.isdigit():
+        raise Unsure("git rev-list gave no number")
+    there = listed("%H %T", since, f"--skip={max(int(more) - NEAR, 0)}", "--remotes")  # the oldest of them: git lists the newest first
+    trees = {tree for _, tree in there}
+    left = [commit for commit, tree, _ in was if tree not in trees]
+    if left and there:
+        # Every change of a commit, by full names: also the commit of a submodule that the repository tells git to ignore
+        # (submodule.<name>.ignore, or a rule in .gitmodules), which git would leave out of the list without a word.
+        diffs = changes(asked("diff-tree", "--stdin", "-r", "--raw", "-z", "--no-abbrev", "--no-renames", "--root", "--ignore-submodules=none",
+                              given="".join(c + "\n" for c in left + [commit for commit, _ in there])))
+        theirs = [diffs[commit] for commit, _ in there if diffs.get(commit)]
+        left = [commit for commit in left if not diffs.get(commit) or not any(diffs[commit] <= other for other in theirs)]
+    return len(left)
+
+
 def _unpushed(asked, admin, head):
     """Whether a checkout holds unpushed commits: its commit (head, or "" before its first one), and every commit
     that its private git folder names (named: its reflog, ORIG_HEAD, REBASE_HEAD, FETCH_HEAD), must be on a
-    remote-tracking branch of the repository, as of its last fetch or push. Raises Unsure for a commit that git
-    cannot read, and where git gives no number; named raises for a reflog that cannot be read."""
+    remote-tracking branch of the repository, as of its last fetch or push. A commit that it was at may be there
+    as another commit instead, with the same files or the same change to the same files (_only_here): the answer
+    is then "no", and says so. Its own commit must be there itself. Raises Unsure for a commit that git cannot
+    read, and where git gives no number; named raises for a reflog that cannot be read."""
     groups = named(admin)
     every = sorted({c for _, commits in groups for c in commits}.union([head] if head else []))
     if not every:
@@ -1912,9 +1989,16 @@ def _unpushed(asked, admin, head):
     if n:
         return f"yes ({n} commit{'' if n == 1 else 's'} of it on no remote-tracking branch)"
     n = count(every)
-    if n:
+    if not n:
+        return "no"
+    try:
+        left = _only_here(asked, every, n)
+    except Unsure:
+        left = n  # git did not say whether one of them is there as another commit: each of them counts
+    if left:
         return f"yes ({n} commit{'' if n == 1 else 's'} that it was at, on no remote-tracking branch: its reflog, ORIG_HEAD, REBASE_HEAD or FETCH_HEAD names them)"
-    return "no"
+    return (f"no ({n} commit{' that it was at is' if n == 1 else 's that it was at are'} on a remote-tracking branch as "
+            f"{'another commit' if n == 1 else 'other commits'}, with the same files or the same change to the same files)")
 
 
 def checkout_look(run, gitdir, path, entry, tick=None):
