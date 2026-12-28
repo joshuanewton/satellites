@@ -12,7 +12,8 @@ macOS is tested.
 
 One check uses real tools. For every pull request and every push to `main`,
 the install check runs on a clean `macos-latest` runner: the read-only
-commands, one `job-sim run`, `setup` twice, one round of the automatic
+commands, the report of `satellites hidden-space` as text and as JSON, one
+`job-sim run`, `setup` twice, one round of the automatic
 cleanup that launchd starts (it must delete the build output of one aged
 build folder from `satellites build-folder`, keep that folder and a file at
 its top, leave the folder next to it alone, and end with exit 0)
@@ -20,6 +21,18 @@ and `undo --apply` with the real `launchctl`, and `xcodebuild -version`
 through the build lock. One run by
 hand on one Mac, with version 0.1.0, also covered a slim job simulator and the
 time and memory limits of `capped-run`.
+
+`satellites hidden-space` reads what five tools of macOS print (`df`,
+`symbolscache`, `lsof`, `ps` and `sysctl`), and Apple does not document what
+`symbolscache` prints. Its tests give it made-up text through stand-ins for
+those tools, and one test reads the real `lsof` and `ps` on three harmless
+processes. No test has a real process in exit: the tests give that state
+through the stand-in for `ps`, and one check by hand had such a process
+([what was measured](16-hidden-disk-space.md#what-was-measured-on-one-mac)).
+The real tools were read on one Mac, with macOS 27.2.1, where
+the disk and each reading had their numbers. On the `macos-latest` runner
+the install check asks for exit 0 and for JSON with the disk and the three
+readings, and for no number: it passes when a reading is unknown there.
 
 Four tools are **experimental**, because no test has run them for real, or
 not for long:
@@ -400,6 +413,67 @@ cleaned automatically, and `satellites build-folder` says so.
   output of every build folder of its own that was idle 6 hours, and gains
   little. And no cleanup helps when the work in progress is larger than
   the disk: `heavy-slot` then holds new jobs back.
+- **`satellites hidden-space` reads three places, as your user:** the
+  symbol cache of macOS, deleted files that processes of yours still have
+  open, and the swap files. It lists a deleted file only when a process of
+  yours has it open. One that only a process of another user or a service
+  of macOS holds is not in its total: `lsof` shows those to an
+  administrator only. So when the file of the symbol cache was removed, and
+  only the service of macOS still has it open, that file is not listed as a
+  deleted file. The report does not run as root: as root it would read for
+  root, and not for you. It names six places that it does not read
+  ([the list](16-hidden-disk-space.md#see-what-the-report-did-not-look-at)).
+- **Of the symbol cache it knows the size only.** The file of the cache is
+  in a folder that only root can read. The report has the size and the
+  number of entries that `symbolscache status` prints, as that tool rounds
+  them. It does not measure the file, it does not list the entries, and it
+  does not say which programs they are for.
+- **The size of a deleted file is its length.** `lsof` gives the length of
+  a file, not its space on the disk. A file with holes in it (a sparse
+  file), or a clone of another file, takes less space than its length. A
+  file with blocks that are reserved past its end takes more. So the total
+  can be more than the space that comes free, or less.
+- **A deleted file that only a process in exit holds is not seen.** `lsof`
+  lists no file of a process that `ps` shows in exit (`E` in its state;
+  seen on macOS 27.2.1), and such a process can still hold the space of a
+  deleted file
+  ([one test](16-hidden-disk-space.md#what-was-measured-on-one-mac)). The
+  report cannot count such a file. It says how many processes of yours `ps`
+  shows in exit, and that their files are not in the total. Whether one of
+  them holds a deleted file, it does not know.
+- **The deleted files are unknown where the report cannot show that it
+  sees the other processes.** `ps` is its witness: when `ps` does not
+  start, fails, or lists no `launchd`, the reading is `unknown`. A sandbox
+  in which `ps` lists `launchd` and which still hides processes of yours
+  is not told apart: the total is then too small. The other way round, in
+  one check on one Mac `ps` did not start inside a sandbox of
+  `sandbox-exec` whose profile allows everything (`ps` is a setuid
+  program). The deleted files are `unknown` there, though `lsof` listed
+  files in that sandbox.
+- **A share is one of the disk that holds your home folder,** in the size
+  that `df` prints for it. Where macOS keeps its caches on another volume
+  than your home folder, the symbol cache and the swap files get no share,
+  and the report says so. It goes by the volume, and does not look whether
+  that volume shares the disk: with a home folder on a volume of its own,
+  those two readings get no share, also when both volumes are on one disk.
+  A deleted file on another volume is not in the total: the report counts
+  such files apart.
+- **One command under "not looked at" was not seen to print a file.**
+  `pmset -g | grep hibernatefile` printed nothing on the one Mac where it
+  was run, a Mac without that setting. `man pmset` names the setting as
+  the place of the hibernation image.
+- **The readings follow what the tools print on one macOS.** The script
+  knows the text of `df`, `symbolscache`, `lsof`, `ps` and `sysctl
+  vm.swapusage` on macOS 27.2.1. Apple does not document what
+  `symbolscache` prints. Text that the script does not know makes a reading
+  `unknown`, with the reason, and never a number: on another macOS, expect
+  that before a wrong size.
+- **The report is one look.** It keeps no history, so it does not say how
+  fast a reading grows: run it again later. A process that it counts as in
+  exit was in exit at that one look: every process is in exit for a moment
+  when it ends. One that began to exit while the report looked can be named
+  twice: as the holder of a file that `lsof` still listed, and as a process
+  in exit.
 - **`setup --time-machine` does not look for your edits in Swift package
   checkouts.** It treats the checkouts that Xcode fetched as build output.
   Keep work that you want in the backup out of build folders.
@@ -642,6 +716,15 @@ changed by hand.
   cleanup` lists those.
 - **A tool that hangs and leaves its output open** (`simctl`, `lsof`,
   `job-sim`) can make a round wait longer than the time limit of that call.
+- **A tool of `satellites hidden-space` that does not end.** The report
+  ends a tool that has not ended within its time limit, or that prints more
+  than 32 MB. One that still does not end within a second is left behind:
+  its reading is `unknown`, and the report goes on without it. The report
+  ends the tool itself, and not a process that the tool started. `lsof`
+  starts one helper process of its own: in 15 checks on one Mac, that
+  helper had ended within 0.3 seconds after `lsof` was ended. Where such a
+  process keeps the output of the tool open, the reading is `unknown` at
+  the time limit.
 - **A log that would move to a pipe.** If `auto-cleanup.log.1` is a pipe, or
   a symlink to one, the round that wants to move its full log there hangs.
 - **A build folder for every checkout that ever built.** A round never

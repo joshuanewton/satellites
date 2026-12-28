@@ -1,0 +1,808 @@
+#!/usr/bin/env python3
+"""hidden-space: report disk space in three places outside your own folders.
+`satellites hidden-space` runs it. It only reads. It deletes nothing, empties
+no cache, stops no process of yours, needs no admin rights, and writes
+nothing but its report.
+
+  satellites hidden-space [--json]
+
+On a Mac that builds and tests all day, the disk can fill up while the sizes
+of your folders do not add up to the space that is gone. A part of that
+space can be in the three places that this report reads; it names six more
+that it does not read. Run the report as the user whose space is missing: it
+reads as that user, and a file that only processes of other users hold is
+not seen. It does not run as root (exit 64). It asks five tools of macOS
+(df, symbolscache, lsof, ps and sysctl), and prints:
+
+  disk              The disk that holds your home folder: its size, the space
+                    used and the space free, as df counts them (df -kP).
+  three readings    The largest first. Each has one line with its size and
+                    its share of that disk, and under it one line that says
+                    what it is, and what you can do by hand.
+    symbol cache    The cache of the macOS service coresymbolicationd: its
+                    size and its number of entries, as `symbolscache status`
+                    reports them. The cache is a file in a folder that only
+                    root can read, so no folder listing of yours shows it.
+                    Its size is known here, and not what is in it: the
+                    report runs no other subcommand of symbolscache.
+    deleted files still open
+                    Files that were deleted while a process of yours has them
+                    open (lsof +L1). Such a file keeps its space until no
+                    process has it open anymore. A size here is
+                    the length of the file, as lsof gives it. The space on
+                    the disk can be smaller (a file with holes in it, a
+                    clone of another file) or larger (blocks that are
+                    reserved past the end of the file). The total counts
+                    each file once, however many processes hold it, and only
+                    the files on the volume of your home folder: those on
+                    other volumes are counted apart. The text lists the five
+                    largest files of 1 MB and more, each with up to three of
+                    the processes that hold it, the oldest first: pid, name
+                    (lsof gives its first 31 characters), and when each
+                    started (ps). The other holders are counted.
+                    lsof lists no files of a process in exit (E in the state
+                    that ps gives), so a deleted file that only such a
+                    process holds is not in the total. When ps shows
+                    processes of yours in exit, one more line says so: how
+                    many there are, and the three oldest, each with its pid,
+                    its name and when it started (ps).
+                    When lsof lists no such file, the reading says "none
+                    seen". It is unknown when ps, in the same run, does not
+                    start, fails, or does not list launchd (process 1): the
+                    report then cannot show that it sees the other processes
+                    of the Mac (inside the sandbox of a coding agent it may
+                    not), and "none" would be false.
+    swap files      The swap files of macOS, and how much of them is in use
+                    (sysctl vm.swapusage). They are on a volume of their
+                    own, which shares the space of the disk of macOS.
+  not looked at     Six places where space can hide too, and which this
+                    report does not read: each with the command to look by
+                    hand, where there is one.
+  a last line       It names the largest reading, and says how many readings
+                    are unknown.
+
+  --json     one JSON object instead of the text, for agents (see below)
+
+There are no warning levels: the report gives each size and its share of the
+disk, and you judge. A share is a size in percent of the size of the disk
+that holds your home folder. When macOS keeps its caches on another volume
+than your home folder, the symbol cache and the swap files get no share, and
+the report says so: it does not look whether that volume shares the disk.
+
+A reading says "unknown", with the reason, when its tool is not on this Mac,
+does not start, fails, prints something that this script does not know
+(Apple does not document what symbolscache prints), prints more than 32 MB,
+or has not ended within its time limit. Any other error inside a reading
+makes that reading unknown too. The other readings are still shown.
+"unknown" is never a number.
+
+The time limit is a setting (the environment, or ~/.config/satellites/config):
+  HIDDEN_SPACE_TOOL_SECS     the time that each tool has to print its answer
+                             and to end, in seconds (default 10): a number
+                             above 0, and at most 1000000. A bad value stops
+                             the report: exit 64.
+The tools are asked at the same time. One that passes its time limit, or
+prints more than 32 MB, is ended. The report waits for such a tool for one
+second more at most, and then goes on without it. So the report waits for
+its tools for HIDDEN_SPACE_TOOL_SECS plus 2 seconds at most: 12 seconds with
+the default. A signal that ends the report (Ctrl-C, kill) first ends every
+tool that still runs, also one that is inside its time limit. A tool that
+this script started itself is the only kind of process that it ever stops.
+
+--json prints one object:
+  {"version": 1, "disk": {...}, "readings": {"symbol_cache": {...},
+   "deleted_open_files": {...}, "swap_files": {...}},
+   "largest_first": [...], "not_looked_at": [...]}
+A size or a length is in bytes (a GB is 1073741824 bytes here and in every
+other size that Satellites prints), a time in seconds, a share in percent. A
+number that is unknown is null, and so is a list; why_unknown, next to it,
+gives the reason. There is no verdict in it: the agent that reads it judges.
+  disk                status ("ok" or "unknown"), mount_point, size_bytes,
+                      used_bytes, free_bytes, holds_macos (false when macOS
+                      keeps its caches on another volume than your home
+                      folder), why_unknown, means
+  every reading       status ("ok" or "unknown"), why_unknown, and means and
+                      by_hand (the two halves of the line under the reading)
+  symbol_cache        size_bytes, percent_of_disk, entries
+  deleted_open_files  length_bytes (the lengths of the files, added up: the
+                      space on the disk can be smaller, or larger),
+                      length_percent_of_disk (that sum in percent of the
+                      disk), files (how many), other_volumes (files and
+                      length_bytes of the files on other volumes: not in the
+                      total), in_exit (processes: the processes of your user
+                      that ps shows in exit, the oldest first, each with
+                      pid, command and age_seconds; means: lsof lists no
+                      files of such a process, so a deleted file that only
+                      such a process holds is not in the total), and
+                      largest: the files of 1 MB and more, the largest
+                      first, each with path, length_bytes, symbol_cache_file
+                      (true for a file of the symbol cache: that reading may
+                      count the same space) and holders (pid, command,
+                      age_seconds: the time since the process started,
+                      why_unknown)
+  swap_files          size_bytes, percent_of_disk, used_bytes
+  largest_first       the names of the readings in the order of the text: by
+                      size (the deleted files by their length), the unknown
+                      ones last
+  not_looked_at       place, and by_hand (a command, or null), for each of
+                      the six places that the report names, and does not read
+
+Exit codes: 0 the report ran (also with unknown readings); 1 the report could
+not be written (to a file on a full disk, for one); 64 bad options or a bad
+setting, or a run as root; 141 nobody reads the report (its output is
+closed, or its reader went away); 128 plus the number of a signal that
+ended it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import select
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, "lib"))
+sys.dont_write_bytecode = True  # this script writes nothing but its report: no cache file of Python either
+import satlib  # noqa: E402
+
+ME = satlib.ME = "satellites hidden-space"  # the command that a person runs: its name starts every message
+GB = 1073741824
+MB = 1048576
+# The tools that the report asks, each with the options that only read. The tests name stand-ins here.
+TOOLS = {
+    "symbolscache": os.environ.get("SATELLITES_SYMBOLSCACHE") or "/usr/bin/symbolscache",
+    "lsof": os.environ.get("SATELLITES_LSOF") or "/usr/sbin/lsof",
+    "sysctl": os.environ.get("SATELLITES_SYSCTL") or "/usr/sbin/sysctl",
+    "ps": os.environ.get("SATELLITES_PS") or "/bin/ps",
+    "df": os.environ.get("SATELLITES_DF") or "/bin/df",
+}
+# +L1: open files without a name on the disk; -F: one field per line. +c 0 asks for whole command names: on macOS lsof still
+# gives the first 31 characters of one (seen on macOS 27.2.1, with the option and without it).
+LSOF = ("-nP", "-w", "+c", "0", "+L1", "-F", "pcuftDsikn")
+PS = ("-Aww", "-o", "pid=,uid=,state=,etime=,comm=")
+DF = ("-kP",)  # the POSIX form, in units of 1024 bytes
+CACHE_UNITS = {"B": 1, "KB": 1024, "MB": MB, "GB": GB, "TB": 1024 * GB}  # symbolscache counts in 1024s: 1.00 KB is 1024 bytes
+NUMBER = r"(\d{1,15}(?:\.\d{1,6})?)"  # a number as a tool prints one; a longer one is no size
+COUNT = r"\d{1,18}"  # a whole number as a tool prints one: a size in bytes, a count, a process id
+SHOWN_FILES, SHOWN_HOLDERS = 5, 3  # the text lists so many; --json has them all
+CAP = 32 * MB  # what is read of the answer of one tool at most
+END_SECS = 1.0  # how long the report waits for a tool that it ended
+TOOL_SECS = 10.0  # the default of HIDDEN_SPACE_TOOL_SECS
+CACHE_FOLDER = "/System/Library/Caches/com.apple.coresymbolicationd/"  # where macOS keeps the file of its symbol cache
+# Where macOS keeps its caches: the symbol cache is in this folder, and the swap files are on a volume that shares the disk of
+# its volume. The tests name a folder here.
+MACOS_FOLDER = os.environ.get("SATELLITES_MACOS_FOLDER") or "/System/Library/Caches"
+
+TITLES = {"symbol_cache": "symbol cache", "deleted_open_files": "deleted files still open", "swap_files": "swap files"}
+# The facts of each reading, as --json names them. Each one is null while the reading is unknown.
+FACTS = {"symbol_cache": ("size_bytes", "percent_of_disk", "entries"),
+         "deleted_open_files": ("length_bytes", "length_percent_of_disk", "files", "other_volumes", "in_exit", "largest"),
+         "swap_files": ("size_bytes", "percent_of_disk", "used_bytes")}
+MEANS = {
+    "disk": "df counts as used what the volume of your home folder holds, in a folder or not. Other volumes can share the disk "
+            "(macOS itself and the swap files, on the disk of macOS), so used and free need not add up to the size.",
+    "symbol_cache": "macOS keeps symbol data of programs in this cache, in a folder that only root can read. It can grow fast "
+                    "while tests run. Its size is known here, and not what is in it.",
+    "deleted_open_files": "A deleted file keeps its space until no process has it open anymore. Each size is the "
+                          "length of the file, as lsof gives it: the space on the disk can be smaller (a file with holes, a "
+                          "clone of another file) or larger (blocks that are reserved past the end of the file). Only processes "
+                          "of your user are seen.",
+    "swap_files": "macOS writes memory that does not fit in RAM to these files, and keeps them long after the pressure has "
+                  "passed. They are on a volume of their own, which shares the space of the disk of macOS.",
+}
+BY_HAND = {
+    "symbol_cache": "Apple's `symbolscache list` lists entries, and `symbolscache delete` deletes entries. In one reading on "
+                    "one Mac, `symbolscache list` showed a normal user only entries of that user. This report runs neither.",
+    "deleted_open_files": "end the app or the run that such a process belongs to.",
+    "swap_files": "quit what uses much memory. A restart of the Mac removes the swap files.",
+}
+# What the processes of the user that ps shows in exit mean for the deleted files: the text says it under their reading only
+# while there is such a process; --json has it next to their list.
+IN_EXIT = "lsof lists no files of a process in exit, so a deleted file that only such a process holds is not in the total."
+# The places where space can hide too, and which this report does not read: (the place, the command to look by hand or None).
+NOT_LOOKED_AT = (
+    ("local snapshots of the disk", "tmutil listlocalsnapshots /"),
+    ("the sleep image of a Mac that sleeps to its disk (the setting of pmset that names its file; nothing is printed on a Mac "
+     "without it)", "pmset -g | grep hibernatefile"),
+    ("other volumes that share the disk, and other disks", "df -h"),
+    ("deleted files that only processes of other users, or of macOS, hold open (an administrator sees them)", "sudo lsof +L1"),
+    ("folders that only root can read (an administrator sees into them)", "sudo du -sh FOLDER"),
+    ("space that macOS counts as purgeable", None),
+)
+
+
+class Unknown(Exception):
+    """A reading that cannot be given; the text says why. It is never a number."""
+
+
+# ---- the tools
+
+LOCK = threading.RLock()  # held for each start, each reaping and each ending of a tool, and by a signal that ends the report
+RUNNING = set()  # the tools that this report started and has not reaped
+STOPPED = []  # not empty while the report starts no tool: a signal ends it, or it has stopped waiting for a tool that is late
+
+
+def ask(name, *options, seconds):
+    """What a tool prints. Unknown when it is not on this Mac, does not start, fails, prints more than CAP bytes, or has not
+    printed its answer and ended within its time limit: `seconds`, counted from this call, so the limit holds for the reading
+    too. A tool that passes the limit or the cap is ended: it is a process that this script started itself, and the only kind
+    that it ever stops. One that does not end even then, within END_SECS, is left behind, and the report goes on without it."""
+    deadline = time.monotonic() + seconds
+    late = f"gave no answer within {seconds:g} {'second' if seconds == 1 else 'seconds'}"
+    with LOCK:
+        if STOPPED:
+            raise Unknown(f"{name} was not asked: the report was ending")
+        try:
+            tool = subprocess.Popen([TOOLS[name], *options], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, env=satlib.UTF8_ENV)
+        except FileNotFoundError:
+            raise Unknown(f"{name} is not on this Mac")
+        except OSError as e:
+            raise Unknown(f"{name} did not start ({e.strerror})")
+        RUNNING.add(tool)
+    try:
+        out, why = bytearray(), ""
+        while not why:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                why = late
+            elif select.select([tool.stdout], [], [], left)[0]:
+                piece = os.read(tool.stdout.fileno(), 65536)
+                if not piece:
+                    break  # the tool closed its output: its answer is whole
+                out += piece
+                if len(out) > CAP:
+                    why = f"printed more than {CAP // MB} MB"
+        if not why and not reaped(tool, deadline):
+            why = late
+        if why:
+            end(tool)
+            reaped(tool, time.monotonic() + END_SECS)
+            raise Unknown(f"{name} {why}")
+    finally:
+        with LOCK:
+            RUNNING.discard(tool)
+        tool.stdout.close()
+    if tool.returncode != 0:
+        raise Unknown(f"{name} failed (exit {tool.returncode})" if tool.returncode > 0 else f"{name} was ended by a signal")
+    return out.decode("utf-8", "replace")
+
+
+def reaped(tool, until):
+    """True when the tool has ended by `until`. It is then reaped: no signal goes to its process id anymore."""
+    pause = 0.002
+    while True:
+        with LOCK:
+            if tool.poll() is not None:
+                return True
+        if time.monotonic() >= until:
+            return False
+        time.sleep(pause)
+        pause = min(pause * 2, 0.05)
+
+
+def end(tool):
+    """Ends a tool that this report started and has not reaped. While it is not reaped, its process id belongs to no other
+    process, so the signal can reach nothing else. Every reaping holds the same lock."""
+    with LOCK:
+        if tool.poll() is None:
+            try:
+                os.kill(tool.pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
+def no_more_tools(signum=0):
+    """From here on the report starts no tool, and each one that still runs is ended."""
+    with LOCK:
+        STOPPED.append(signum)
+        for tool in list(RUNNING):
+            end(tool)
+
+
+def told_to_end(signum, _frame):
+    """SIGTERM, SIGINT (Ctrl-C) or SIGHUP: the report ends there, without a word more, and leaves no tool of its own running."""
+    no_more_tools(signum)
+    os._exit(128 + signum)
+
+
+def strange(name, text):
+    """The Unknown for what a tool printed, when no parser here reads it."""
+    return Unknown(f"{name} printed something that this script does not know" if text.strip() else f"{name} printed nothing")
+
+
+def whole(text):
+    """True for a whole number in ASCII digits, of a length that a tool prints: what int() reads."""
+    return text.isascii() and text.isdigit() and len(text) <= 18
+
+
+def failed(e):
+    """The Unknown for an error that nothing here foresaw: a number that no parser expected, for one."""
+    return Unknown(f"an error in this report ({type(e).__name__}: {' '.join(str(e).split())[:120]})")
+
+
+def answer(question):
+    """What one question gave, or the Unknown that says why it gave nothing. Whatever goes wrong inside a reading ends there:
+    the reading is unknown, and the report goes on with the other ones."""
+    try:
+        return question()
+    except Unknown as e:
+        return e
+    except Exception as e:
+        return failed(e)
+
+
+# ---- what the tools print
+
+
+def cache_status(text):
+    """(bytes, entries) from what `symbolscache status` prints: a line "bytes total: 1.30 GB" and a line
+    "used entries: 640". Both must be there, and the unit must be one that is known."""
+    size = re.search(rf"(?m)^\s*bytes total:\s+{NUMBER} (B|KB|MB|GB|TB)\s*$", text)
+    used = re.search(rf"(?m)^\s*used entries:\s+({COUNT})\s*$", text)
+    if not size or not used:
+        raise strange("symbolscache status", text)
+    return round(float(size.group(1)) * CACHE_UNITS[size.group(2)]), int(used.group(1))
+
+
+def deleted_files(text, uid):
+    """[(bytes, path, {pid: command}, device)], the largest first: the deleted files that processes of this user have open,
+    from the field output of lsof (one field per line: p starts a process, f a file of it). A file counts when it is a
+    regular file with no name left on the disk (link count 0). It counts once, by its device and its file number, however
+    many processes hold it, and however often. The bytes are the length of the file: lsof does not give its blocks."""
+    files, state = {}, {"pid": None, "command": "", "user": None, "file": None}
+
+    def keep():
+        f, state["file"] = state["file"], None
+        if not f or f.get("t") != "REG" or f.get("k") != "0":
+            return
+        if not whole(state["user"] or "") or not all(whole(f.get(k, "")) for k in "si") or not re.fullmatch(r"0x[0-9a-f]{1,16}", f.get("D", "")):
+            raise strange("lsof", text)
+        if int(state["user"]) == uid:
+            held = files.setdefault((f["D"], f["i"]), [int(f["s"]), f.get("n", ""), {}, int(f["D"], 16) & 0xFFFFFFFF])
+            held[2][state["pid"]] = state["command"]
+
+    for line in text.split("\n"):
+        key, value = line[:1], line[1:]
+        if key == "p":
+            keep()
+            if not whole(value):
+                raise strange("lsof", text)
+            state.update(pid=int(value), command="", user=None)
+        elif key == "f":
+            keep()
+            if state["pid"] is None:
+                raise strange("lsof", text)
+            state["file"] = {}
+        elif state["file"] is not None:
+            state["file"][key] = value
+        elif key == "c":
+            state["command"] = value
+        elif key == "u":
+            state["user"] = value
+        elif line.strip():
+            raise strange("lsof", text)
+    keep()
+    return sorted((tuple(f) for f in files.values()), key=lambda f: (-f[0], f[1]))
+
+
+def swap_usage(text):
+    """(bytes on the disk, bytes in use) from what `sysctl -n vm.swapusage` prints:
+    "total = 2048.00M  used = 512.25M  free = 1535.75M  (encrypted)"."""
+    m = re.match(rf"\s*total = {NUMBER}M\s+used = {NUMBER}M\s+free = {NUMBER}M(?:\s|$)", text)
+    if not m:
+        raise strange("sysctl vm.swapusage", text)
+    return round(float(m.group(1)) * MB), round(float(m.group(2)) * MB)
+
+
+def disk_usage(text):
+    """(where it is mounted, bytes in size, bytes used, bytes free) from what `df -kP FOLDER` prints: a head line, and one
+    line for the volume of the folder, with its name, its size, what is used and what is available in units of 1024 bytes,
+    its capacity in percent, and where it is mounted. A size of nothing is no disk."""
+    lines = [line for line in text.split("\n") if line.strip()]
+    head = len(lines) == 2 and re.match(r"Filesystem\s+1024-blocks\s+Used\s+Available\s+Capacity\s+Mounted on\s*$", lines[0])
+    row = re.match(rf"\S.*?\s+({COUNT})\s+({COUNT})\s+({COUNT})\s+\d{{1,4}}%\s+(/.*?)\s*$", lines[1]) if head else None
+    if not row or int(row.group(1)) == 0:
+        raise strange("df", text)
+    return (row.group(4),) + tuple(int(row.group(n)) * 1024 for n in (1, 2, 3))
+
+
+def seconds_of(etime):
+    """The etime column of ps, [[days-]hours:]minutes:seconds, in seconds."""
+    m = re.match(r"^(?:(?:(\d{1,6})-)?(\d{1,6}):)?(\d{1,6}):(\d{1,6})$", etime)
+    if not m:
+        raise ValueError(etime)
+    days, hours, minutes, seconds = (int(part or 0) for part in m.groups())
+    return ((days * 24 + hours) * 60 + minutes) * 60 + seconds
+
+
+def name_of(comm):
+    """The name of a process from the comm column of ps: the last part of the path of its program. Where ps cannot read the
+    program of a process (one in exit, for one), it gives the name in brackets: (xctest)."""
+    comm = comm.strip()
+    if len(comm) > 2 and comm.startswith("(") and comm.endswith(")"):
+        return comm[1:-1]
+    return comm.rsplit("/", 1)[-1]
+
+
+def process_table(text):
+    """{pid: (uid, state, seconds since its start, name)} from what ps prints for PS. Every line must be read: a table with a
+    line that this script does not know is unknown as a whole."""
+    table = {}
+    for line in text.split("\n"):
+        if not line.strip():
+            continue
+        parts = line.split(None, 4)
+        try:
+            if not (whole(parts[0]) and whole(parts[1])):
+                raise ValueError(line)
+            table[int(parts[0])] = (int(parts[1]), parts[2], seconds_of(parts[3]), name_of(parts[4]) if len(parts) > 4 else "")
+        except (IndexError, ValueError):
+            raise strange("ps", text)
+    if not table:
+        raise strange("ps", text)
+    return table
+
+
+def device(folder, what):
+    """The number of the volume that holds a folder, as lsof prints one for a file (its low 32 bits)."""
+    try:
+        return os.stat(folder).st_dev & 0xFFFFFFFF
+    except OSError as e:
+        raise Unknown(f"{what} cannot be read ({e.strerror})")
+
+
+# ---- the disk and the readings
+
+
+def the_disk(df, home, macos):
+    """The disk that holds the home folder, as --json prints it. df: what disk_usage gives, or Unknown. home, macos: the
+    volume of the home folder and the volume of the folder where macOS keeps its caches (device), or Unknown. Only when
+    both are one volume do the symbol cache and the swap files of macOS get a share of this disk: whether another volume
+    shares the disk is not looked at."""
+    if isinstance(df, Unknown):
+        return dict(status="unknown", mount_point=None, size_bytes=None, used_bytes=None, free_bytes=None, holds_macos=None,
+                    why_unknown=str(df), means=MEANS["disk"])
+    doubt = home if isinstance(home, Unknown) else macos if isinstance(macos, Unknown) else None
+    return dict(status="ok", mount_point=df[0], size_bytes=df[1], used_bytes=df[2], free_bytes=df[3],
+                holds_macos=None if doubt else home == macos, why_unknown=str(doubt) if doubt else None, means=MEANS["disk"])
+
+
+def share_of(size_bytes, disk, of_macos):
+    """(the share of the disk in percent, None), or (None, the Unknown that says why there is no share). of_macos: the
+    reading is something that macOS keeps, so it gets a share only when macOS keeps its caches on the volume of the home
+    folder."""
+    if disk["status"] != "ok":
+        return None, Unknown(f"its share of the disk is unknown, as the disk is: {disk['why_unknown']}")
+    if of_macos and disk["holds_macos"] is None:
+        return None, Unknown(f"its share of the disk is unknown: {disk['why_unknown']}")
+    if of_macos and not disk["holds_macos"]:
+        return None, Unknown("it gets no share of the disk that holds your home folder: macOS keeps it on another volume, which "
+                             "may be another disk")
+    return round(100 * size_bytes / disk["size_bytes"], 3), None
+
+
+def reading(name, whys, **facts):
+    """One reading, as --json prints it: with its facts, or unknown, and then with null for each of them. whys: each Unknown
+    among them is a reason for what is null, said once."""
+    said = dict.fromkeys(str(w) for w in whys if isinstance(w, Unknown))
+    return dict({"status": "ok" if facts else "unknown"}, **(facts or dict.fromkeys(FACTS[name])),
+                why_unknown="; ".join(said) or None, means=MEANS[name], by_hand=BY_HAND[name])
+
+
+def symbol_cache(status, disk):
+    """status: (bytes, entries), or Unknown."""
+    if isinstance(status, Unknown):
+        return reading("symbol_cache", (status,))
+    share, why = share_of(status[0], disk, True)
+    return reading("symbol_cache", (why,), size_bytes=status[0], percent_of_disk=share, entries=status[1])
+
+
+def swap_files(swap, disk):
+    """swap: (bytes on the disk, bytes in use), or Unknown. The size of the reading is what is on the disk."""
+    if isinstance(swap, Unknown):
+        return reading("swap_files", (swap,))
+    share, why = share_of(swap[0], disk, True)
+    return reading("swap_files", (why,), size_bytes=swap[0], percent_of_disk=share, used_bytes=swap[1])
+
+
+def sight(table):
+    """None when ps, in this run, listed launchd (process 1), as every look at all the processes of a Mac does. Else the
+    Unknown that says why this run cannot show that it sees the other processes: what lsof lists is then no total, and an
+    empty answer no "none"."""
+    if isinstance(table, Unknown):
+        return Unknown(f"{table}, so this run cannot show that it sees the other processes of this Mac")
+    if 1 not in table:
+        return Unknown("ps lists no launchd (process 1), so this run does not see the other processes of this Mac")
+    return None
+
+
+def deleted_open_files(files, table, home, disk, me):
+    """files: what deleted_files gives, or Unknown. table: the processes, or Unknown. home: the volume of the home folder
+    (device), or Unknown. Only the files on that volume are in the total; the ones on other volumes are counted apart.
+    me: the user. The processes of that user that ps shows in exit (an E in the state) are listed next to the total: lsof
+    lists no files of such a process, so what only such a process holds is in no number here."""
+    for doubt in (files, sight(table), home):
+        if isinstance(doubt, Unknown):
+            return reading("deleted_open_files", (doubt,))
+    here = [f for f in files if f[3] == home]
+    largest = []
+    for length, path, holders, _ in here:
+        if length >= MB:
+            held = []
+            for pid, command in holders.items():
+                seen = table.get(pid)
+                held.append({"pid": pid, "command": command, "age_seconds": seen[2] if seen else None,
+                             "why_unknown": None if seen else "ps does not list this process: it started or ended while the report looked"})
+            # The oldest first: a process that has run for days is the one to look at.
+            held.sort(key=lambda h: (h["age_seconds"] is None, -(h["age_seconds"] or 0), h["pid"]))
+            largest.append({"path": path, "length_bytes": length, "symbol_cache_file": path.startswith(CACHE_FOLDER), "holders": held})
+    # The processes of this user that ps shows in exit, the oldest first.
+    ending = sorted((pid for pid, seen in table.items() if seen[0] == me and "E" in seen[1]), key=lambda pid: (-table[pid][2], pid))
+    total = sum(f[0] for f in here)
+    share, why = share_of(total, disk, False)
+    return reading("deleted_open_files", (why,), length_bytes=total, length_percent_of_disk=share, files=len(here),
+                   other_volumes={"files": len(files) - len(here), "length_bytes": sum(f[0] for f in files) - total},
+                   in_exit={"processes": [{"pid": pid, "command": table[pid][3], "age_seconds": table[pid][2]} for pid in ending],
+                            "means": IN_EXIT},
+                   largest=largest)
+
+
+def amount(r):
+    """The size of a reading in bytes, by which the readings are put in order (for the deleted files: their length); None
+    for an unknown one."""
+    return r["length_bytes"] if "length_bytes" in r else r["size_bytes"]
+
+
+def settings():
+    """HIDDEN_SPACE_TOOL_SECS: a number above 0, and at most 1000000 (a larger one is no time limit anymore). A bad value
+    stops the script (exit 64)."""
+    limit = satlib.number("HIDDEN_SPACE_TOOL_SECS", TOOL_SECS)
+    if limit > 1000000:
+        satlib.bad_setting(f"HIDDEN_SPACE_TOOL_SECS must be at most 1000000, not '{os.environ.get('HIDDEN_SPACE_TOOL_SECS', '')}'")
+    return limit
+
+
+def look(limit):
+    """Everything that the report shows, as --json prints it. Each tool is asked in a thread of its own, so the report waits
+    for its slowest tool, not for all of them one after the other: for `limit` seconds, END_SECS more for a tool that it had
+    to end, and one second more for a thread that is slow to say so. What has no answer by then is unknown. A tool that
+    fails makes unknown what was asked of it, and nothing else."""
+    me = os.getuid()
+    asks = {"df": lambda: disk_usage(ask("df", *DF, satlib.HOME, seconds=limit)),
+            "status": lambda: cache_status(ask("symbolscache", "status", seconds=limit)),
+            "deleted": lambda: deleted_files(ask("lsof", *LSOF, seconds=limit), me),
+            "table": lambda: process_table(ask("ps", *PS, seconds=limit)),
+            "swap": lambda: swap_usage(ask("sysctl", "-n", "vm.swapusage", seconds=limit))}
+    got = {name: Unknown("this report did not get the answer in time") for name in asks}
+    threads = [threading.Thread(target=lambda name=name, question=question: got.update({name: answer(question)}), daemon=True)
+               for name, question in asks.items()]
+    until = time.monotonic() + limit + END_SECS + 1
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(max(0.0, until - time.monotonic()))
+    no_more_tools()  # a thread that is still at work starts no tool anymore, and a tool that still runs is ended
+    if not any(thread.is_alive() for thread in threads):
+        del STOPPED[:]  # every thread has ended: nothing is left to hold back, and ask() can be used again
+    got = dict(got)  # as it is now: a thread that is still at work changes nothing anymore
+    home = answer(lambda: device(satlib.HOME, "your home folder"))
+    disk = the_disk(got["df"], home, answer(lambda: device(MACOS_FOLDER, f"the folder where macOS keeps its caches ({MACOS_FOLDER})")))
+    made = {"symbol_cache": lambda: symbol_cache(got["status"], disk),
+            "deleted_open_files": lambda: deleted_open_files(got["deleted"], got["table"], home, disk, me),
+            "swap_files": lambda: swap_files(got["swap"], disk)}
+    readings = {}
+    for name, make in made.items():
+        r = answer(make)
+        readings[name] = reading(name, (r,)) if isinstance(r, Unknown) else r
+    # The largest first; the unknown ones last. Two of one size stay in the order above.
+    order = sorted(readings, key=lambda name: (readings[name]["status"] != "ok", -(amount(readings[name]) or 0)))
+    return {"version": 1, "disk": disk, "readings": readings, "largest_first": order,
+            "not_looked_at": [{"place": place, "by_hand": by_hand} for place, by_hand in NOT_LOOKED_AT]}
+
+
+# ---- the text
+
+
+def size(n):
+    """A number of bytes in words: 900.0 KB, 48.3 MB, 1.3 GB. What would be 1024.0 of one unit is 1.0 of the next one."""
+    for unit, one in (("GB", GB), ("MB", MB), ("KB", 1024)):
+        if n >= one or round(n * 1024 / one, 1) >= 1024:
+            return f"{n / one:.1f} {unit}"
+    return count(n, "byte", "bytes")
+
+
+def age(seconds):
+    """A time in words: 1 second, 40 seconds, 12 minutes, 3.5 hours, 9.5 days."""
+    if seconds >= 2 * 86400:
+        return f"{seconds / 86400:.1f} days"
+    if seconds >= 3600:
+        return f"{seconds / 3600:.1f} hours"
+    return f"{seconds // 60} minutes" if seconds >= 120 else count(seconds, "second", "seconds")
+
+
+def count(n, one, many):
+    return f"{n} {one if n == 1 else many}"
+
+
+def share(percent):
+    """A share of the disk in words, in brackets: " (0.5% of the disk)"; nothing when there is none."""
+    if percent is None:
+        return ""
+    if percent < 0.1:
+        return " (less than 0.1% of the disk)"
+    return f" ({percent:.1f}% of the disk)"
+
+
+def note(r):
+    return f"   {r['means']} By hand: {r['by_hand']}"
+
+
+def disk_lines(d):
+    if d["status"] == "unknown":
+        return [f"== disk: unknown: {d['why_unknown']}", f"   {d['means']}"]
+    lines = [f"== disk: {size(d['size_bytes'])} in size, {size(d['used_bytes'])} used, {size(d['free_bytes'])} free, as df "
+             f"counts them for the volume of your home folder ({d['mount_point']})", f"   {d['means']}"]
+    if d["holds_macos"] is False:
+        lines.append("   macOS keeps its caches on another volume than your home folder, which may be another disk: the symbol "
+                     "cache and the swap files get no share of this one.")
+    elif d["holds_macos"] is None:
+        lines.append(f"   Whether macOS keeps its caches on the volume of your home folder is unknown ({d['why_unknown']}): the "
+                     "symbol cache and the swap files get no share of this disk.")
+    return lines
+
+
+def cache_lines(r):
+    return [f"== symbol cache: {size(r['size_bytes'])}{share(r['percent_of_disk'])} in {count(r['entries'], 'entry', 'entries')}, "
+            "as symbolscache status reports them", note(r)]
+
+
+def swap_lines(r):
+    if not r["size_bytes"]:
+        return ["== swap files: none on the disk", note(r)]
+    return [f"== swap files: {size(r['size_bytes'])}{share(r['percent_of_disk'])}, {size(r['used_bytes'])} of it in use", note(r)]
+
+
+def process(p):
+    """One process in words: its pid, its name, and when it started; for a holder that ps does not list, why that is unknown."""
+    when = p.get("why_unknown") or f"started {age(p['age_seconds'])} ago"
+    return f"pid {p['pid']} {p['command']}".rstrip() + f" ({when})"
+
+
+def processes(listed):
+    """The first processes of a list in words (SHOWN_HOLDERS of them), and how many more there are."""
+    words = [process(p) for p in listed[:SHOWN_HOLDERS]]
+    more = len(listed) - len(words)
+    return ", ".join(words + ([count(more, "more process", "more processes")] if more > 0 else []))
+
+
+def deleted_lines(r):
+    """The total, the largest deleted files, each with the processes that hold it, one line for the rest, and the lines for
+    what is not in the total: the files on other volumes, and what only a process in exit holds. That last line is there
+    only while ps shows a process of the user in exit."""
+    other, ending = r["other_volumes"], r["in_exit"]["processes"]
+    apart = []
+    if other["files"]:
+        apart.append(f"   not in the total: {count(other['files'], 'file', 'files')} on other volumes, {size(other['length_bytes'])} together")
+    if ending:
+        apart.append(f"   {count(len(ending), 'process of yours is', 'processes of yours are')} in exit (E in the state that ps "
+                     f"gives): {processes(ending)}. {r['in_exit']['means']}")
+    if not r["files"]:
+        return ["== deleted files still open: none seen", note(r)] + apart
+    lines = [f"== deleted files still open: {size(r['length_bytes'])} by length{share(r['length_percent_of_disk'])}, in "
+             f"{count(r['files'], 'file', 'files')}", note(r)]
+    shown = r["largest"][:SHOWN_FILES]
+    for f in shown:
+        # macOS can go on using its cache in a file that was deleted: then both readings show the same space.
+        about = " (a file of the symbol cache of macOS: the reading of the symbol cache may count the same space)" if f["symbol_cache_file"] else ""
+        lines.append(f"   {size(f['length_bytes']):>10}  {f['path'] or '(lsof shows no name for it)'}{about}")
+        lines.append(f"   {'':>10}  held by {processes(f['holders'])}")
+    rest = r["files"] - len(shown)
+    if shown and rest > 0:
+        left = r["length_bytes"] - sum(f["length_bytes"] for f in shown)
+        lines.append(f"   and {count(rest, 'smaller file', 'smaller files')}: {size(left)} together")
+    return lines + apart
+
+
+LINES = {"symbol_cache": cache_lines, "deleted_open_files": deleted_lines, "swap_files": swap_lines}
+
+
+def reading_lines(name, r):
+    """The lines of one reading. One that cannot be put into words is unknown, like one that could not be read."""
+    if r["status"] == "ok":
+        try:
+            return LINES[name](r)
+        except Exception as e:
+            r = reading(name, (failed(e),))
+    return [f"== {TITLES[name]}: unknown: {r['why_unknown']}", note(r)]
+
+
+def last_line(readings, order):
+    """What the last line says: the largest reading among the ones that are known, and how many are unknown."""
+    known = [name for name in order if readings[name]["status"] == "ok"]
+    blind = len(order) - len(known)
+    if not known:
+        return f"All {len(order)} readings are unknown."
+    top = readings[known[0]]  # the order has the largest one first
+    words = f": {TITLES[known[0]]}, {size(amount(top))}{' by length' if 'length_bytes' in top else ''}." if amount(top) else ""
+    if not blind:
+        return f"The largest reading{words}" if words else "No reading shows any space."
+    which = "The one reading that is known" if len(known) == 1 else f"The largest of the {len(known)} readings that are known"
+    if not words:
+        which, words = which.replace("The largest of the", "The"), " shows no space." if len(known) == 1 else " show no space."
+    return f"{which}{words} {count(blind, 'reading is', 'readings are')} unknown."
+
+
+def report(data):
+    """The whole report, as lines."""
+    lines = [f"{ME}: report only; it reads, and changes nothing"]
+    try:
+        lines += disk_lines(data["disk"])
+    except Exception as e:
+        lines.append(f"== disk: unknown: {failed(e)}")
+    for name in data["largest_first"]:
+        lines += reading_lines(name, data["readings"][name])
+    lines.append("== not looked at: space can hide in these places too, and this report reads none of them")
+    for place in data["not_looked_at"]:
+        lines.append(f"   {place['place']}: {place['by_hand'] or 'this report knows no command for it'}")
+    try:
+        last = last_line(data["readings"], data["largest_first"])
+    except Exception as e:
+        last = f"What the largest reading is could not be said: {failed(e)}."
+    lines.append(f"{ME}: done; nothing was changed. {last}")
+    return lines
+
+
+def main(argv):
+    if satlib.wants_help(argv):  # before the config is read: help needs none
+        print(__doc__)
+        return 0
+    for a in argv:
+        if a != "--json":
+            print(f"{ME}: unknown option {a} (see --help)", file=sys.stderr)
+            return 64
+    satlib.refuse_root()  # root reads for root: the files that your processes hold would not be seen
+    satlib.load_config()
+    limit = settings()
+    if sys.stdout is None:  # the output is closed (>&-): nobody reads the report, so no tool is asked for it
+        return 141
+    # A path in letters that the locale of the terminal does not hold must not stop the report.
+    sys.stdout.reconfigure(errors="backslashreplace")
+    satlib.catch_stop_signals(told_to_end)
+    data = look(limit)
+    return written(json.dumps(data, indent=2) if "--json" in argv else "\n".join(report(data)))
+
+
+def written(text):
+    """Prints the report: 0. When it cannot be written, there is no traceback: 141, without a word, when its reader went
+    away (satellites hidden-space | head -1), as any tool ends then; 1, with the reason, for any other error (its output is
+    a file on a full disk, for one)."""
+    try:
+        print(text)
+        sys.stdout.flush()
+        return 0
+    except BrokenPipeError:
+        code = 141  # 128 + SIGPIPE: what a shell reports for a tool that the signal ended
+    except OSError as e:
+        code = 1
+        print(f"{ME}: the report could not be written ({e.strerror or e})", file=sys.stderr)
+    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())  # what Python still holds of the report goes nowhere at its exit
+    return code
+
+
+if __name__ == "__main__":
+    try:
+        code = main(sys.argv[1:])
+        if sys.stdout is not None:
+            sys.stdout.flush()
+    except BrokenPipeError:
+        # The reader of the help went away (satellites hidden-space --help | head -1). End without a word, as any tool does.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        code = 141
+    sys.exit(code)

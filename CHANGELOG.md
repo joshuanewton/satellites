@@ -8,6 +8,46 @@ All notable changes to this project are listed here. The format follows
 
 A safer way to end jobs is planned for a later version.
 
+## [0.4.0] - 2026-12-28
+
+This version adds one report, `satellites hidden-space`, which only reads,
+and one line in the report of `satellites health`. The other commands work
+as in 0.3.0.
+
+### Added
+
+- **A report of disk space in three places outside your own folders.**
+  On a Mac that builds and tests all day, the sizes of the folders can stay
+  far below the space that is gone. `satellites hidden-space` first shows
+  the disk that holds your home folder, as `df` counts it. Then it shows
+  three readings, the largest first, each with its size and its share of
+  that disk: the symbol cache of macOS (the file of `coresymbolicationd`,
+  in a folder that only root can read), deleted files that processes of
+  yours still have open, and the swap files. Under each reading, one line
+  says what you can do by hand. It names six places that it did not
+  look at, each with the command to look there by hand, where there is
+  one. There are no warning levels: the report gives the numbers. The size
+  of a deleted file is its length, as `lsof` gives it: the space on the
+  disk can be smaller, or larger. `lsof` lists no files of a process in
+  exit, so a deleted file that only such a process holds is not in the
+  total: when `ps` shows processes of yours in exit, the report says how
+  many there are. A reading whose tool fails, takes longer than
+  `HIDDEN_SPACE_TOOL_SECS` (10 seconds), prints more than 32 MB, or prints
+  something that the script does not know says `unknown`, with the reason,
+  and is never a number. So do the deleted files where the report cannot
+  show that it sees the other processes of the Mac, as it can be inside a
+  sandbox. `--json` prints the same for an agent. The report only reads, as
+  your user, and it does not run as root: it deletes nothing, empties no
+  cache, and stops no process but a tool of its own. It has read the real
+  tools on one Mac, with macOS 27.2.1
+  ([what it shows](https://github.com/joshuanewton/satellites/blob/main/docs/16-hidden-disk-space.md),
+  [known limits](https://github.com/joshuanewton/satellites/blob/main/docs/15-known-limits.md#limits-of-the-tools)).
+- **The health report points to it when the disk is low.** Where the full
+  report of `satellites health` says that the disk is low, it has one line
+  that names `satellites hidden-space`. It runs nothing of that report,
+  and `satellites health -q` prints what it printed before
+  ([the report](https://github.com/joshuanewton/satellites/blob/main/docs/09-health-check-and-logging.md#how-it-works)).
+
 ## [0.3.0] - 2026-12-16
 
 This version changes the storage cleanup only. `capped-run`, `job-sim`,
@@ -459,7 +499,8 @@ stub commands, harmless processes) and one smoke check on a real Mac.
 - A Homebrew formula, tests with a fake home folder and stubs, CI, a Code of
   Conduct, a security policy, and issue and PR templates.
 
-[Unreleased]: https://github.com/joshuanewton/satellites/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/joshuanewton/satellites/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/joshuanewton/satellites/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/joshuanewton/satellites/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/joshuanewton/satellites/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/joshuanewton/satellites/compare/v0.1.0...v0.1.1

@@ -21,6 +21,14 @@ verdict:
 | `UNKNOWN` | 3 | A reading could not be read: treat it like `STOP`. |
 | `LOW-DISK` | 4 | Less than 15% of the disk is free (a line of at most 50 GB): start, but free space soon, because waiting does not free it. Below this line the [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up), if you opted in, deletes the build output in its build folders after 6 idle hours instead of 72. |
 
+When the disk is low, the full report has one more line under its disk
+line. It points to `satellites hidden-space`, a report of disk space in
+three places that a listing of your own folders does not show
+([See three places where disk space hides](16-hidden-disk-space.md)). The
+disk is low when the verdict names it: below the `LOW-DISK` line, or below
+the `STOP` line. `satellites health` runs nothing of that report, and
+`satellites health -q` has no such line.
+
 ### See what slowed your Mac down
 
 [`load-logger`](../scripts/load-logger) runs every minute. When the load is

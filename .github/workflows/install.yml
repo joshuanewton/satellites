@@ -2,9 +2,10 @@ name: Install check
 
 # Installs Satellites the way the README says, on a clean GitHub Mac, and runs
 # the read-only commands and the disposable-simulator demo. From the clone it
-# then runs what the tests can only run against stubs: setup and undo with the
-# real launchctl, one round of the automatic cleanup as a LaunchAgent, and the
-# real xcodebuild through the build lock.
+# then runs what the tests can only run against stubs: the report of hidden
+# space with the real tools of macOS, setup and undo with the real launchctl,
+# one round of the automatic cleanup as a LaunchAgent, and the real xcodebuild
+# through the build lock.
 # The clone job runs for every pull request and every push to main: the pages
 # say that this check runs on every change.
 on:
@@ -67,6 +68,23 @@ jobs:
           if [ "$code" -gt 4 ]; then echo "satellites health failed: exit code $code is not a verdict" >&2; exit 1; fi
           echo "health verdict code: $code"
           satellites cleanup
+      # The report of hidden space asks the real tools of macOS here (df, symbolscache, lsof,
+      # ps and sysctl), where the tests ask stand-ins. It only reads. The step asks for exit
+      # 0, as text and as JSON, and for JSON that parses and holds the disk and the three
+      # readings, each with a status that the report knows. It asks for no number: a reading
+      # may be "unknown" on this runner (Apple does not document what symbolscache prints,
+      # and this image may print it another way), and the text of the report then says why.
+      - name: Hidden space report (the real tools of macOS; a reading may be unknown)
+        run: |
+          satellites hidden-space
+          satellites hidden-space --json >"$RUNNER_TEMP/hidden-space.json"
+          python3 -c 'import json, sys
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          for name, part in [("disk", report["disk"])] + [(name, report["readings"][name]) for name in ("symbol_cache", "deleted_open_files", "swap_files")]:
+              status = part["status"]
+              print(f"{name}: {status}")
+              if status not in ("ok", "unknown"):
+                  sys.exit(f"{name} has a status that the report does not know")' "$RUNNER_TEMP/hidden-space.json"
       - name: Disposable simulator demo
         run: satellites job-sim run demo -- printenv SIM_UDID
       # From here on the job changes this Mac for real: the LaunchAgents, the zsh
