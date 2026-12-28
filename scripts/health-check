@@ -28,6 +28,10 @@
 #   heavy-job queue (heavy-slot) opens no slot above its floor at a WAIT of
 #   this kind. Swap in use is shown, but does not count: macOS keeps it long
 #   after the pressure has passed.
+#   When the disk is low (the verdict then names the disk), the full report has
+#   one more line under its disk line: it points to `satellites hidden-space`,
+#   a report of disk space in three places outside your own folders. health
+#   runs nothing of that report, and `health -q` has no such line.
 PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH
 export LC_ALL=C
 
@@ -86,6 +90,11 @@ esac
 say "== load: $load (1 min) on $cores cores. WAIT above $wait_load, STOP above $stop_load"
 say "== memory: $(gb "$ram") GB RAM; compressed $(gb "$comp") GB (WAIT above $(gb $((ram / 4))), STOP above $(gb $((ram / 2)))); pressure $level (WAIT at warning, STOP at critical); swap in use $swap (not counted: macOS keeps swap long after the pressure has passed)"
 say "== disk: $free_gb GB free of $total_gb GB. LOW-DISK below $low_free, STOP below $stop_free"
+# The disk is low, by the two comparisons that put the disk into the verdict below. Point to the report of disk
+# space in three places outside your own folders. Nothing of that report runs here, and -q prints no such line.
+if [ "$free_gb" -lt "$stop_free" ] || [ "$free_gb" -lt "$low_free" ]; then
+  say "   The disk is low. If the sizes of your folders do not add up to the space that is gone: satellites hidden-space (a report; it only reads)"
+fi
 sims=$(ps -Ao comm= | grep -c '[l]aunchd_sim')
 say "== booted simulators: $sims"
 # Builds and test runs: every xcodebuild of this user, by the name of its program (its path may

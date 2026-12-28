@@ -161,6 +161,7 @@ limit and no memory limit. What the limits do not cover is in the
 | [memguard](../scripts/memguard) | stops runaway job work that a Satellites wrapper started | only with `--apply`; observes by default |
 | [capped-run](../scripts/capped-run) | time and memory limit for one command and the registered process groups of its job | its own job's process groups |
 | [health-check](../scripts/health-check) | read-only report with an OK / WAIT / STOP / UNKNOWN / LOW-DISK verdict | no |
+| [hidden-space](../scripts/hidden-space) | read-only report of disk space in three places that a listing of your own folders does not show: the disk as `df` counts it, then the symbol cache of macOS, deleted files that processes of yours still have open, and the swap files, the largest first, each with its share of the disk, and a list of six places that it did not look at; `--json` for agents ([See three places where disk space hides](16-hidden-disk-space.md)) | no: it deletes nothing and empties no cache; the one kind of process that it ever stops is a tool that it started itself: one that passed its time limit or printed more than 32 MB, and, when a signal ends the report, every one that still runs |
 | [load-logger](../scripts/load-logger) | logs what runs when the Mac is busy | no |
 | [active-work-gate](../scripts/active-work-gate) | says if builds or tests run right now | no |
 | [auto-cleanup](../scripts/auto-cleanup) | the automatic cleanup (experimental): one round deletes seven folders of build output, by their names, in the build folders that Satellites made and that were idle 72 hours (6 on a nearly full disk), and simulators that a job left behind; with `--xcode-caches` also those folders in the folders of Xcode's DerivedData, the cache folders at its top, and shut-down test clones; for the repositories of `AUTO_CLEANUP_WORKTREE_REPOS` it lists the linked worktrees with what each one holds (experimental, an inventory, without a verdict and without a command); a LaunchAgent only when you opt in | only with `--apply`, and then for good; never a build folder itself, and nothing in it but those seven folders; without `--xcode-caches` nothing in a folder without its own `.satellites-build` file; in no case in a folder that a build of Satellites holds locked, in which a process has a file open, or that lies inside a git checkout, and no part of a build folder whose build output holds git data, an Xcode archive or another build folder; never a linked worktree; it starts no git before its last delete (the list of the checkouts comes last); without `--apply` it prints what it would delete |
@@ -179,9 +180,9 @@ argument, and changes nothing; a usage error exits 64.
 Settings come from environment variables, or from
 `~/.config/satellites/config` (see [config.example](../scripts/config.example)).
 These commands read that file: `setup`, `status`, `health`, `cleanup`,
-`auto-cleanup`, `build-folder`, `heavy-slot`, `job-sim`, `simslim-guard`,
-`test-change`, `xcodebuild-lock`, `memguard`, `load-logger` and
-`active-work-gate`. `undo`,
+`auto-cleanup`, `hidden-space`, `build-folder`, `heavy-slot`, `job-sim`,
+`simslim-guard`, `test-change`, `xcodebuild-lock`, `memguard`, `load-logger`
+and `active-work-gate`. `undo`,
 `capped-run` and `fast-test-plan` do not: `capped-run` takes only options,
 and `fast-test-plan` reads `fast-test-plan.json` in your repo.
 

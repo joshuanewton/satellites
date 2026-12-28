@@ -10,7 +10,10 @@ nowhere else.
 
 On a Mac with Xcode, most of the "System Data" in System Settings, Storage, is
 usually Xcode output: DerivedData, simulators and their runtimes, and test
-clones. Look there first: `du -sh ~/Library/Developer/*`.
+clones. Look there first: `du -sh ~/Library/Developer/*`. When the sizes of
+your folders do not add up to the space that is gone, look in three places
+that a listing of your own folders does not show
+([See three places where disk space hides](16-hidden-disk-space.md)).
 
 ## How it works
 

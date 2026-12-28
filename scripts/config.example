@@ -149,3 +149,10 @@
 # output in its build folders after 6 idle hours instead of 72.
 # HEALTH_LOW_FREE_GB=
 # HEALTH_STOP_FREE_GB=
+
+# `satellites hidden-space` (a report: it only reads): the time that each tool
+# of macOS that it asks has to print its answer and to end, in seconds
+# (default 10). A tool that takes longer is ended, and its reading says
+# unknown. A number above 0, and at most 1000000. The report has no warning
+# levels: it gives each size and its share of the disk.
+# HIDDEN_SPACE_TOOL_SECS=10

@@ -3,13 +3,13 @@
 # Satellites
 
 [![CI](https://github.com/joshuanewton/satellites/actions/workflows/ci.yml/badge.svg)](https://github.com/joshuanewton/satellites/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-0.3.0%20alpha-orange)](https://github.com/joshuanewton/satellites/releases)
+[![Release](https://img.shields.io/badge/release-0.4.0%20alpha-orange)](https://github.com/joshuanewton/satellites/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 An open-source command-line toolkit that keeps a Mac responsive while many
 Xcode builds, test runs and iOS simulators run at the same time.
 
-> **Status:** alpha (0.3.0). See [Status](#status) and the
+> **Status:** alpha (0.4.0). See [Status](#status) and the
 > [known limits](docs/15-known-limits.md).
 
 **Example results** from one app on a 64 GB Mac: a test simulator used
@@ -45,6 +45,7 @@ can keep working in parallel.
 | ⚡ | **Faster test runs (5 min, not 36, in one test)** | In one test, with one app, each change got its test results in about 5 minutes instead of 36. Your numbers will differ ([example numbers](#example-numbers)). Experimental. `satellites test-change` builds once and runs a short test plan, which `satellites fast-test-plan` writes, plus the slower test classes that you name. The plan can wrongly leave a logic test out, so run your full suite before you merge. ([05](docs/05-fast-test-plan.md), [what is tested](docs/15-known-limits.md#what-is-tested-and-what-is-not)) |
 | 🩺 | **Know if your Mac has room** | You know whether your Mac can take more work. `satellites health` shows load, memory and disk, then one answer: `OK`, `WAIT`, `STOP`, `UNKNOWN` or `LOW-DISK`. ([09](docs/09-health-check-and-logging.md)) |
 | 📈 | **See what slowed your Mac** | You can see afterwards what slowed it down. `load-logger` (installed by `satellites setup`) records what was running when load or memory was high. ([09](docs/09-health-check-and-logging.md#see-what-slowed-your-mac-down)) |
+| 🔦 | **See three places where disk space hides** | You see disk space in three places that a listing of your own folders does not show, when the sizes of your folders do not add up to the space that is gone. `satellites hidden-space` shows the disk as `df` counts it, and three readings, the largest first, each with its share of the disk: the symbol cache of macOS, deleted files that processes of yours still have open, and the swap files. Then it lists six places that it did not look at. It only reads: it deletes nothing, and each reading says what you can do by hand. ([16](docs/16-hidden-disk-space.md)) |
 | ✅ | **Clean up safely** | You know that nothing is running before you clean up. `satellites active-work-gate` tells you whether a build or test is running right now. ([07](docs/07-storage-cleanup.md#check-nothing-is-running-before-you-clean-up)) |
 | 💾 | **Smaller backups** | Build output stays out of Time Machine. In one test, build output held 49 GB; yours depends on your projects ([example numbers](#example-numbers)). `satellites setup --time-machine` leaves build output out of Time Machine. ([08](docs/08-spotlight-and-time-machine.md#keep-backups-small)) |
 
@@ -156,11 +157,12 @@ satellites job-sim run tests -- \
 
 To queue several such runs, put `satellites heavy-slot --` in front
 ([more examples](docs/14-install-and-commands.md#queue-builds-and-limit-test-runs)).
-Two read-only checks are useful at any time:
+Three read-only checks are useful at any time:
 
 ```sh
-satellites health    # load, memory and disk, then a verdict
-satellites cleanup   # what you could delete to free disk space
+satellites health         # load, memory and disk, then a verdict
+satellites cleanup        # what you could delete to free disk space
+satellites hidden-space   # disk space in three places that a listing of your own folders does not show
 ```
 
 `satellites help` lists every command, and each command prints its options
@@ -257,9 +259,14 @@ Each row of [What you get](#what-you-get) links to its page. Two more pages
 are reference: [install and commands](docs/14-install-and-commands.md) and
 the [known limits](docs/15-known-limits.md).
 
+When the disk fills up and the sizes of your folders do not explain it, read
+[See three places where disk space hides](docs/16-hidden-disk-space.md). It
+says what `satellites hidden-space` reads, what was measured on one Mac, and
+what other people report of the symbol cache of macOS.
+
 ## Status
 
-Version 0.3.0 is an alpha. Its tests use a fake home folder, stub commands
+Version 0.4.0 is an alpha. Its tests use a fake home folder, stub commands
 and harmless processes. The [known limits](docs/15-known-limits.md) say what
 has run on a real Mac, and what has not.
 

@@ -103,4 +103,6 @@ These come from one Mac that ran many agents
   exist nowhere else. Push or save them before you exclude the folder.
 - **"System Data" is mostly Xcode on an Xcode Mac.** Before you suspect the
   system, measure `~/Library/Developer` (see
-  [Free up disk space](07-storage-cleanup.md)).
+  [Free up disk space](07-storage-cleanup.md)). When the folders do not add
+  up to the space that is gone, read
+  [See three places where disk space hides](16-hidden-disk-space.md).

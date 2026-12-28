@@ -4,9 +4,11 @@
 #
 # Every test gets a fake HOME and stub state under tests/.tmp. Stubs stand in
 # for xcrun/simctl, simslim, launchctl, tmutil and the real xcodebuild (and,
-# where a test gives the readings, for sysctl). The only real processes are
-# harmless ones that the tests start themselves (sleep, small Python programs)
-# and the read-only tools ps, lsof and sysctl.
+# where a test gives the readings, for sysctl), and for the other tools that
+# hidden-space reads: symbolscache, lsof, ps and df (one test of it reads
+# the real lsof and ps). The only real processes are harmless ones that the
+# tests start themselves (sleep, small Python programs) and the read-only
+# tools ps, lsof and sysctl.
 # The stopping and deleting paths run for real, but only on what the tests
 # made: processes that the tests started and registered in the fake HOME, and
 # folders and stub simulators under tests/.tmp. git commits only in fixture
@@ -61,11 +63,18 @@ new_env() { # name -> a fresh fake HOME and stub state; clears every setting; cd
     case $v in
       PROTECTED_SIMS | JOB_SIM_* | SATELLITES_* | HEAVY_* | BUILD_LOCK* | TEST_WORKERS_MAX | XCODEBUILD_REAL | \
         MEMGUARD_* | CLEANUP_* | AUTO_CLEANUP_* | DERIVED_DATA_ROOT | TEST_CHANGE_* | SIMSLIM_* | HEALTH_* | LOAD_LOG_* | STUB_* | \
-        ACTIVE_WORK_* | ZDOTDIR | XDG_CONFIG_HOME) unset "$v" ;;
+        HIDDEN_SPACE_* | ACTIVE_WORK_* | ZDOTDIR | XDG_CONFIG_HOME) unset "$v" ;;
     esac
   done
   export HOME=$T/home STUB_STATE=$T/state PATH="$STUBS:$BASE_PATH" SHELL=/bin/zsh
   export SATELLITES_LAUNCHCTL=$STUBS/launchctl SATELLITES_TMUTIL=$STUBS/tmutil
+  # hidden-space asks a stand-in for four of its tools (its fifth one, sysctl, is the real one until a test gives the
+  # readings). The stand-in prints nothing until a test gives it a text (hs_tool). The one test that reads the real
+  # lsof and ps unsets their two names. Only hidden-space reads these names: the in-use checks of the cleanups
+  # always ask the real lsof and ps. The folder that stands for the one where macOS keeps its caches is the fake
+  # home folder, so both are on one volume, wherever this repository is.
+  export SATELLITES_SYMBOLSCACHE=$STUBS/hidden-tool SATELLITES_LSOF=$STUBS/hidden-tool SATELLITES_PS=$STUBS/hidden-tool \
+    SATELLITES_DF=$STUBS/hidden-tool SATELLITES_MACOS_FOLDER=$T/home
   # The gate looks for these process names; none of them runs.
   export ACTIVE_WORK_PROCESSES="satellites-test-none-$$"
   # heavy-slot reads the real disk: a test runner low on disk space must not make every queued job wait.
@@ -170,6 +179,88 @@ mkpkg() { # folder -> a Swift package checkout as Xcode makes one: a clone, with
 readings() { # name=value... -> the scripts get these sysctl readings (tests/stubs/sysctl); every other one stays real
   export SATELLITES_SYSCTL=$STUBS/sysctl
   printf '%s\n' "$@" >"$STUB_STATE/sysctl"
+}
+
+# What hidden-space reads. Every text and number that these helpers and their tests give is made up.
+hs_tool() { # status | lsof | ps | df | swap [how] -> that tool prints the text on stdin, in the way that tests/stubs/hidden-tool names
+  mkdir -p "$STUB_STATE/hidden" && cat >"$STUB_STATE/hidden/$1" && echo "${2:-}" >"$STUB_STATE/hidden/$1.how"
+}
+hs_status() { # number unit [entries] -> what `symbolscache status` prints for a cache of that size
+  printf 'Target Status\n    version:           1\n    uptime:            120 secs\n    max entries:       4096\n' &&
+    printf '    used entries:      %s\n    bytes total:       %s %s\n' "${3:-640}" "$1" "$2"
+}
+hs_df() { # [size used free [mount-point]], in GB -> what `df -kP` prints for the disk of the home folder: 1000 GB, 700 used, 200 free
+  printf 'Filesystem   1024-blocks      Used Available Capacity  Mounted on\n/dev/disk3s5   %s %s %s    78%%    %s\n' \
+    "$((${1:-1000} * 1048576))" "$((${2:-700} * 1048576))" "$((${3:-200} * 1048576))" "${4:-/System/Volumes/Data}"
+}
+hs_ps() { # line... -> what ps prints: launchd (process 1), which every look at all processes holds, and these lines
+  printf '%s\n' "    1     0 Ss   20-00:00:00 /sbin/launchd" "$@"
+}
+hs_proc() { # pid command uid -> the start of a process in the field output of lsof
+  printf 'p%s\nc%s\nu%s\n' "$1" "$2" "$3"
+}
+hs_file() { # descriptor bytes file-number links path [type [volume]] -> one open file of that process, on the volume of the fake home folder
+  printf 'f%s\nt%s\nD%s\ns%s\ni%s\nk%s\nn%s\n' "$1" "${6:-REG}" "${7:-$HS_DEV}" "$2" "$3" "$4" "$5"
+}
+hs_usual() { # -> every tool gives a usual answer: a disk of 1000 GB, a symbol cache of 1.3 GB, no deleted file, a process table with launchd, 2 GB of swap files
+  HS_DEV=$(printf '0x%x' "$(stat -f %d "$HOME")") # the volume of the fake home folder, as lsof names one
+  rm -rf "$STUB_STATE/hidden"
+  hs_df | hs_tool df
+  hs_status 1.30 GB | hs_tool status
+  : | hs_tool lsof
+  hs_ps | hs_tool ps
+  readings "vm.swapusage=total = 2048.00M  used = 512.50M  free = 1535.50M  (encrypted)"
+}
+hs() { # options... -> runs hidden-space: its report in $T/out, its messages in $T/err
+  "$S/hidden-space" "$@" >"$T/out" 2>"$T/err"
+}
+hs_within() { # seconds options... -> runs hidden-space as hs does; when it has not ended by itself after so many seconds, it is ended: exit 142
+  local secs=$1 pid n=0
+  shift
+  "$S/hidden-space" "$@" >"$T/out" 2>"$T/err" &
+  pid=$!
+  while [ "$n" -lt $((secs * 10)) ] && kill -0 "$pid" 2>/dev/null; do
+    sleep 0.1
+    n=$((n + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -KILL "$pid"
+    wait "$pid" 2>/dev/null
+    return 142
+  fi
+  wait "$pid"
+}
+hs_json() { # print | len, key... -> one value of the --json report in $T/out: a reading is named without "readings" in front
+  python3 -c 'import json, sys
+value = json.load(open(sys.argv[1], encoding="utf-8"))
+keys = sys.argv[3:]
+if keys and keys[0] not in value:
+    value = value["readings"]
+for key in keys:
+    value = value[int(key) if isinstance(value, list) else key]
+print(len(value) if sys.argv[2] == "len" else json.dumps(value))' "$T/out" "$@"
+}
+hs_value() { hs_json print "$@"; } # key... -> that value as JSON: null, 3, "ok"
+hs_len() { hs_json len "$@"; }     # key... -> how many that list holds
+hs_named() { # name pid... -> waits up to 60 s until each of these processes runs under that name
+  local name=$1 n=0 pid
+  shift
+  for pid in "$@"; do
+    while [ "$n" -lt 600 ] && [ "$(ps -o comm= -p "$pid" 2>/dev/null | sed 's#.*/##')" != "$name" ]; do
+      sleep 0.1
+      n=$((n + 1))
+    done
+  done
+  [ "$n" -lt 600 ]
+}
+hs_ended() { # pid [seconds] -> waits up to 60 s until the process has ended: it is gone, or it only waits for its parent to take its exit code
+  local n=0
+  while [ "$n" -lt $((${2:-60} * 10)) ]; do
+    case $(ps -o state= -p "$1" 2>/dev/null) in '' | Z*) return 0 ;; esac
+    sleep 0.1
+    n=$((n + 1))
+  done
+  return 1
 }
 
 # ---------------------------------------------------------------- settings
@@ -471,14 +562,14 @@ print("".join(k + " " for k in sorted(satlib.KEYS)))' "$REPO")
   check "every setting that config.example names is a known setting" is "$missing" ""
   # Every setting that a script reads from the environment may also stand in the config file.
   missing=""
-  for k in $(grep -ohE '\b(PROTECTED_SIMS|JOB_SIM_[A-Z_]+|SIMSLIM_[A-Z_]+|BUILD_LOCK[A-Z_]*|TEST_WORKERS_MAX|XCODEBUILD_REAL|HEAVY_[A-Z_]+|DERIVED_DATA_ROOT|CLEANUP_[A-Z_]+|AUTO_CLEANUP_[A-Z_]+|MEMGUARD_[A-Z_]+|HEALTH_[A-Z_]+|LOAD_LOG_[A-Z_]+|ACTIVE_WORK_[A-Z_]+|TEST_CHANGE_[A-Z_]+)\b' \
+  for k in $(grep -ohE '\b(PROTECTED_SIMS|JOB_SIM_[A-Z_]+|SIMSLIM_[A-Z_]+|BUILD_LOCK[A-Z_]*|TEST_WORKERS_MAX|XCODEBUILD_REAL|HEAVY_[A-Z_]+|DERIVED_DATA_ROOT|CLEANUP_[A-Z_]+|AUTO_CLEANUP_[A-Z_]+|MEMGUARD_[A-Z_]+|HEALTH_[A-Z_]+|HIDDEN_SPACE_[A-Z_]+|LOAD_LOG_[A-Z_]+|ACTIVE_WORK_[A-Z_]+|TEST_CHANGE_[A-Z_]+)\b' \
     "$S"/[a-z]* "$S/lib/satlib.py" 2>/dev/null | sort -u); do
     case $k in BUILD_LOCK_HELD | HEAVY_SLOT_HELD | HEAVY_SLOT_FD | MEMGUARD_TEST_TABLE) continue ;; esac # no settings: the scripts set them, the tests do, or (HEAVY_SLOT_FD) it is a constant
     case " $b" in *" $k "*) ;; *) missing="$missing $k" ;; esac
   done
   check "every setting that a script reads is a known setting" is "$missing" ""
   # The pages name no list of all settings: each command's --help describes the ones that it reads.
-  for k in setup health cleanup auto-cleanup active-work-gate capped-run fast-test-plan heavy-slot job-sim load-logger memguard \
+  for k in setup health cleanup auto-cleanup active-work-gate capped-run fast-test-plan heavy-slot hidden-space job-sim load-logger memguard \
     simslim-guard test-change xcodebuild-lock; do
     "$REPO/bin/satellites" "$k" --help
   done >"$T/helps" 2>&1
@@ -523,6 +614,7 @@ test_config_example_lines() {
       HEAVY_*) cmd="heavy-slot --status" ;;
       MEMGUARD_*) cmd="memguard --check" ;;
       HEALTH_*) cmd="health-check -q" ;;
+      HIDDEN_SPACE_*) cmd="hidden-space --json" ;;
       JOB_SIM_*) cmd="job-sim list" ;;
       SIMSLIM_* | PROTECTED_SIMS) cmd="simslim-guard profiles" ;;
       AUTO_CLEANUP_*) cmd="auto-cleanup --check" ;;
@@ -531,10 +623,25 @@ test_config_example_lines() {
     check "config.example, with only the '# ' removed from '$line': the parsers and ${cmd%% *} load it" loads "$cmd"
   done < <(grep -E '^# [A-Z][A-Z0-9_]*=' "$S/config.example")
   check "config.example has example lines (the test read them)" [ "$n" -ge 10 ]
+  # hidden-space: a line for its one setting, with the default of the script as its value, so a person who takes it
+  # into use as it stands changes no time limit. The warning levels that it once had are no settings.
+  python3 -B - "$S/hidden-space" "$S/config.example" >"$T/hidden-lines" 2>&1 <<'EOF'
+import importlib.machinery, importlib.util, re, sys
+path, example = sys.argv[1:3]
+sys.argv = [path]
+loader = importlib.machinery.SourceFileLoader("hidden_space", path)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hidden_space", loader))
+loader.exec_module(mod)
+lines = re.findall(r"(?m)^# (HIDDEN_SPACE_[A-Z_]+)=(.*)$", open(example, encoding="utf-8").read())
+print([key for key, _ in lines], [float(value) == mod.TOOL_SECS for _, value in lines])
+EOF
+  check "config.example has a line for the one setting of hidden-space, and its value is the default of the script" is \
+    "$(cat "$T/hidden-lines")" "['HIDDEN_SPACE_TOOL_SECS'] [True]"
   sed -E 's/^# ([A-Z][A-Z0-9_]*=)/\1/' "$S/config.example" >"$C"
   check "config.example with every example line taken into use at once: every command loads it" loads \
     "xcodebuild-lock -version" "heavy-slot --status" "memguard --check" "health-check -q" "active-work-gate" \
-    "dev-cleanup --json --only worktrees" "auto-cleanup --check" "job-sim list" "simslim-guard profiles" "setup --dry-run --no-agents"
+    "dev-cleanup --json --only worktrees" "auto-cleanup --check" "job-sim list" "simslim-guard profiles" "setup --dry-run --no-agents" \
+    "hidden-space --json"
   check "  that file holds every example line as a setting" is "$(grep -cE '^[A-Z][A-Z0-9_]*=' "$C")" "$n"
   unset XCODEBUILD_REAL
 }
@@ -7674,16 +7781,21 @@ test_dispatcher() {
     check "  then comes the usage line" is "$(sed -n 3p "$T/out")" "Usage: satellites <command> [options]"
     check "  nothing is on stderr" [ ! -s "$T/err" ]
   done
-  for c in setup status undo health cleanup auto-cleanup build-folder heavy-slot job-sim capped-run xcodebuild-lock test-change fast-test-plan \
-    memguard simslim-guard load-logger active-work-gate; do
+  for c in setup status undo health cleanup auto-cleanup hidden-space build-folder heavy-slot job-sim capped-run xcodebuild-lock test-change \
+    fast-test-plan memguard simslim-guard load-logger active-work-gate; do
     check "help lists the command $c" has "$T/out" "^  $c "
   done
   check "help names every health verdict" has "$T/out" "OK, WAIT, STOP, UNKNOWN or LOW-DISK"
+  check "hidden-space stands under 'Look at the Mac', and the help says that it only reads" is \
+    "$(sed -n '/^Look at the Mac:$/,/^$/p' "$T/out" | grep -c '^  hidden-space .* it only reads$')" 1
   check "help says nothing about how the wrapper is built" hasnt "$T/out" "no logic of its own"
   "$REPO/bin/satellites" capped-run --time 5 -- sh -c 'command -v satellites' >"$T/out" 2>&1
   check "a command inside finds satellites in a clone that is not in PATH" is "$(cat "$T/out")" "$REPO/bin/satellites"
   BUILD_LOCK=0 XCODEBUILD_REAL=$STUBS/xcodebuild-real "$REPO/bin/satellites" xcodebuild-lock -version >"$T/out" 2>&1
   check "the dispatcher runs xcodebuild-lock" has "$STUB_STATE/calls" "xcodebuild-real -version"
+  "$REPO/bin/satellites" hidden-space >"$T/out" 2>&1
+  check "the dispatcher runs hidden-space (exit 0)" is "$?" 0
+  check "  which prints its report" has "$T/out" "^satellites hidden-space: done; nothing was changed"
   "$S/setup" --help >"$T/out" 2>&1
   check "setup --help prints the header, not code" hasnt "$T/out" "sat_here"
 }
@@ -7698,7 +7810,7 @@ test_help() {
   : >"$STUB_STATE/calls"
   before=$(find "$T" | LC_ALL=C sort)
   for c in setup status undo health cleanup auto-cleanup build-folder active-work-gate capped-run dev-cleanup fast-test-plan health-check \
-    heavy-slot job-sim load-logger memguard simslim-guard test-change xcodebuild-lock; do
+    heavy-slot hidden-space job-sim load-logger memguard simslim-guard test-change xcodebuild-lock; do
     for flag in --help -h; do
       "$REPO/bin/satellites" "$c" "$flag" >"$T/out" 2>"$T/err"
       check "satellites $c $flag exits 0" is "$?" 0
@@ -7719,7 +7831,7 @@ test_help() {
   check "no help call made a file, wrote a log or took a lock" is \
     "$(find "$T" | grep -Ev '/home/Library(/Caches(/com\.apple\.python(/.*)?)?)?$' | LC_ALL=C sort)" \
     "$(printf '%s\n' "$before" | grep -Ev '/home/Library(/Caches(/com\.apple\.python(/.*)?)?)?$')"
-  check "  none of them ran simctl, xcodebuild, launchctl or tmutil" [ ! -s "$STUB_STATE/calls" ]
+  check "  none of them ran simctl, xcodebuild, launchctl or tmutil, or a tool that hidden-space reads" [ ! -s "$STUB_STATE/calls" ]
 
   new_env help_options
   export XCODEBUILD_REAL=$STUBS/xcodebuild-real
@@ -7748,12 +7860,13 @@ test_help() {
     "job-sim bogus" "job-sim delete" "job-sim delete not-a-udid" "job-sim reap --apply" "job-sim run --slim -- true" \
     "test-change" "test-change --bogus" "test-change --scheme" "fast-test-plan --bogus" "memguard --bogus" "heavy-slot" \
     "heavy-slot --bogus" "simslim-guard" "simslim-guard erase $OTHER" "load-logger --bogus" "active-work-gate --bogus" \
-    "auto-cleanup --bogus" "auto-cleanup --apply --dry-run" "build-folder extra"; do
+    "auto-cleanup --bogus" "auto-cleanup --apply --dry-run" "build-folder extra" "hidden-space --bogus" "hidden-space extra" \
+    "hidden-space --json --health" "hidden-space --health" "hidden-space --apply"; do
     # shellcheck disable=SC2086 # the command and its arguments
     "$REPO/bin/satellites" $c >"$T/out" 2>&1
     check "usage error: 'satellites $c' exits 64" is "$?" 64
   done
-  check "none of them ran a tool" hasnt "$STUB_STATE/calls" "simctl create\|simctl delete\|launchctl\|tmutil"
+  check "none of them ran a tool" hasnt "$STUB_STATE/calls" "simctl create\|simctl delete\|launchctl\|tmutil\|symbolscache\|lsof\|^df \|^ps "
   "$REPO/bin/satellites" undo --bogus >"$T/out" 2>&1
   check "an error of undo names undo" has "$T/out" "^satellites undo: unknown option --bogus"
   "$REPO/bin/satellites" status --bogus >"$T/out" 2>&1
@@ -7762,6 +7875,8 @@ test_help() {
   check "an error of cleanup names cleanup" has "$T/out" "^satellites cleanup: the report has no --apply"
   "$REPO/bin/satellites" health --bogus >"$T/out" 2>&1
   check "an error of health names health" has "$T/out" "^satellites health: unknown option --bogus"
+  "$REPO/bin/satellites" hidden-space --bogus >"$T/out" 2>&1
+  check "an error of hidden-space names hidden-space" has "$T/out" "^satellites hidden-space: unknown option --bogus"
   PROTECTED_SIMS=not-a-udid "$REPO/bin/satellites" cleanup --only simulators >"$T/out" 2>&1
   check "a bad setting under cleanup names cleanup too" has "$T/out" "^satellites cleanup: PROTECTED_SIMS holds"
 }
@@ -7898,6 +8013,1104 @@ test_health_and_logger() {
   else
     skip "load-logger wrote nothing (the readings were not available)"
   fi
+}
+
+# ---------------------------------------------------------------- hidden-space
+
+# The frame of the report: first the disk that holds the home folder, as df counts it; then the three readings, the
+# largest first, each with its size and its share of that disk; then the places that the report did not look at; and
+# a last line that names the largest reading. There is no warning level: the numbers are what the report gives.
+test_hidden_space_frame() {
+  new_env hidden_space_frame
+  local me gb=1073741824 pair text
+  me=$(id -u)
+  hs_usual
+  hs_status 10.00 GB | hs_tool status
+  readings "vm.swapusage=total = 40960.00M  used = 1024.00M  free = 39936.00M  (encrypted)"
+  { hs_proc 4242 xctest "$me" && hs_file 12 $((20 * gb)) 9001 0 /private/var/tmp/MyApp-tests/big.data; } | hs_tool lsof
+  hs_ps " 4242 $me S    04-00:00:00 /usr/bin/xctest" | hs_tool ps
+  hs
+  check "the report exits 0" is "$?" 0
+  check "  nothing is on stderr" [ ! -s "$T/err" ]
+  check "its first line says that it only reads" is "$(sed -n 1p "$T/out")" "satellites hidden-space: report only; it reads, and changes nothing"
+  check "then comes the disk that holds the home folder: its size, the space used and the space free, as df counts them" is "$(sed -n 2p "$T/out")" \
+    "== disk: 1000.0 GB in size, 700.0 GB used, 200.0 GB free, as df counts them for the volume of your home folder (/System/Volumes/Data)"
+  check "  df was asked for the home folder, in units of 1024 bytes" has "$STUB_STATE/calls" "^df -kP $HOME$"
+  check "  the line under it says what df counts as used" has "$T/out" "^   df counts as used what the volume of your home folder holds, in a folder or not\. "
+  check "then the three readings, the largest first, and then what was not looked at" is "$(grep '^== ' "$T/out" | cut -d: -f1 | tr '\n' ';')" \
+    "== disk;== swap files;== deleted files still open;== symbol cache;== not looked at;"
+  check "  the swap files of 40 GB, 1 GB of them in use, with their share of the disk of 1000 GB" has "$T/out" \
+    "^== swap files: 40.0 GB (4.0% of the disk), 1.0 GB of it in use$"
+  check "  the deleted file of 20 GB, by its length, with the share of that length" has "$T/out" \
+    "^== deleted files still open: 20.0 GB by length (2.0% of the disk), in 1 file$"
+  check "  the symbol cache of 10 GB, with its share" has "$T/out" \
+    "^== symbol cache: 10.0 GB (1.0% of the disk) in 640 entries, as symbolscache status reports them$"
+  check "the last line names the largest reading, with its size" is "$(tail -1 "$T/out")" \
+    "satellites hidden-space: done; nothing was changed. The largest reading: swap files, 40.0 GB."
+  check "the report has no warning level, and the word WARNING is not in it" hasnt "$T/out" "WARNING\|warning"
+  hs --json
+  check "--json has the disk in bytes, and where it is mounted" is \
+    "$(hs_value disk status) $(hs_value disk size_bytes) $(hs_value disk used_bytes) $(hs_value disk free_bytes) $(hs_value disk mount_point)" \
+    "\"ok\" $((1000 * gb)) $((700 * gb)) $((200 * gb)) \"/System/Volumes/Data\""
+  check "  the share of each reading, in percent" is \
+    "$(hs_value swap_files percent_of_disk) $(hs_value deleted_open_files length_percent_of_disk) $(hs_value symbol_cache percent_of_disk)" "4.0 2.0 1.0"
+  check "  and the readings in the order of the text" is "$(hs_value largest_first | tr -d ' \n')" '["swap_files","deleted_open_files","symbol_cache"]'
+  check "  there is no status but ok" is "$(grep -c '"status": "ok"' "$T/out") $(grep -c '"status"' "$T/out")" "4 4"
+  hs_status 100.00 GB | hs_tool status
+  hs
+  check "a symbol cache of 100 GB is the largest reading now: it comes first" is "$(grep '^== ' "$T/out" | cut -d: -f1 | tr '\n' ';')" \
+    "== disk;== symbol cache;== swap files;== deleted files still open;== not looked at;"
+  check "  and the last line names it" is "$(tail -1 "$T/out")" \
+    "satellites hidden-space: done; nothing was changed. The largest reading: symbol cache, 100.0 GB."
+  { hs_proc 4242 xctest "$me" && hs_file 12 $((200 * gb)) 9001 0 /private/var/tmp/MyApp-tests/big.data; } | hs_tool lsof
+  hs
+  check "deleted files of 200 GB are the largest reading: the last line says by length, as their line does" is "$(tail -1 "$T/out")" \
+    "satellites hidden-space: done; nothing was changed. The largest reading: deleted files still open, 200.0 GB by length."
+  check "  no line of the report calls a length a bound: the words at most are not in it" hasnt "$T/out" "at most"
+  hs_status 512.00 MB | hs_tool status
+  hs
+  check "a share below a tenth of a percent is said so, and is not 0.0%" has "$T/out" \
+    "^== symbol cache: 512.0 MB (less than 0.1% of the disk) in 640 entries, as symbolscache status reports them$"
+  # What the report did not look at.
+  check "the report ends with the places that it did not look at: six of them" is \
+    "$(sed -n '/^== not looked at: space can hide in these places too, and this report reads none of them$/,/^satellites/p' "$T/out" | grep -c '^   ')" 6
+  for pair in "local snapshots=tmutil listlocalsnapshots /" "the sleep image=pmset -g | grep hibernatefile" "other volumes=df -h" \
+    "processes of other users=sudo lsof +L1" "folders that only root can read=sudo du -sh FOLDER"; do
+    check "  ${pair%%=*}: with the command to look by hand" has "$T/out" "^   .*${pair%%=*}.*: ${pair#*=}$"
+  done
+  check "  space that macOS counts as purgeable: with no command, and the line says so" has "$T/out" \
+    "^   space that macOS counts as purgeable: this report knows no command for it$"
+  check "  the sleep image: the line says what its command prints, and does not promise that it names a file on every Mac" has "$T/out" \
+    "^   the sleep image of a Mac that sleeps to its disk (the setting of pmset that names its file; nothing is printed on a Mac without it): pmset -g | grep hibernatefile$"
+  hs --json
+  check "  --json has the six places, each with its command, or null where there is none" is \
+    "$(hs_len not_looked_at) $(hs_value not_looked_at 0 by_hand) $(hs_value not_looked_at 5 place) $(hs_value not_looked_at 5 by_hand)" \
+    '6 "tmutil listlocalsnapshots /" "space that macOS counts as purgeable" null'
+  # No reading holds space.
+  hs_status 0.00 B 0 | hs_tool status
+  : | hs_tool lsof
+  readings "vm.swapusage=total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)"
+  hs
+  check "no reading holds space: the last line says so, and names no largest one" is "$(tail -1 "$T/out")" \
+    "satellites hidden-space: done; nothing was changed. No reading shows any space."
+  # A disk that df cannot give: the readings keep their sizes, and have no share.
+  hs_usual
+  hs_df | hs_tool df fail
+  hs
+  check "df fails after it printed its line: the report still exits 0" is "$?" 0
+  check "  the disk is unknown, with the reason" has "$T/out" "^== disk: unknown: df failed (exit 1)$"
+  check "  the swap files still have their size, and no share" has "$T/out" "^== swap files: 2.0 GB, 512.5 MB of it in use$"
+  check "  and so has the symbol cache" has "$T/out" "^== symbol cache: 1.3 GB in 640 entries, as symbolscache status reports them$"
+  check "  no line has a share of a disk that is unknown" hasnt "$T/out" "% of the disk"
+  hs --json
+  check "  --json: the numbers of the disk are null" is \
+    "$(hs_value disk status) $(hs_value disk size_bytes) $(hs_value disk used_bytes) $(hs_value disk free_bytes) $(hs_value disk mount_point) $(hs_value disk why_unknown)" \
+    '"unknown" null null null null "df failed (exit 1)"'
+  check "  the share of a reading is null, the reading is still known, and it says why the share is not" is \
+    "$(hs_value swap_files status) $(hs_value swap_files size_bytes) $(hs_value swap_files percent_of_disk) $(hs_value swap_files why_unknown)" \
+    '"ok" 2147483648 null "its share of the disk is unknown, as the disk is: df failed (exit 1)"'
+  for text in "a head that this script does not know" "a disk without a size" "two disks" "a size that is no number" "a size of 400 digits"; do
+    case $text in
+      "a head that this script does not know") hs_df | sed '1s/1024-blocks/512-blocks/' ;;
+      "a disk without a size") hs_df 0 0 0 ;;
+      "two disks") hs_df && hs_df | tail -1 ;;
+      "a size that is no number") hs_df | sed '2s/ [0-9][0-9]* / - /' ;;
+      "a size of 400 digits") hs_df | sed "2s/ [0-9][0-9]* / $(printf '%0400d' 0 | tr 0 9) /" ;;
+    esac | hs_tool df
+    hs
+    check "df prints $text: the disk is unknown, and no number of it is used" has "$T/out" \
+      "^== disk: unknown: df printed something that this script does not know$"
+  done
+  : | hs_tool df
+  hs
+  check "df prints nothing: unknown" has "$T/out" "^== disk: unknown: df printed nothing$"
+  # A home folder that is not on the disk of macOS: the symbol cache and the swap files are not on its disk.
+  hs_df 4000 100 3900 /Volumes/Work | hs_tool df
+  { hs_proc 4242 xctest "$me" && hs_file 12 $((20 * gb)) 9001 0 /private/var/tmp/MyApp-tests/big.data; } | hs_tool lsof
+  SATELLITES_MACOS_FOLDER=/dev hs
+  check "macOS keeps its caches on another volume than the one of the home folder: the report says so under the disk, and does not call that volume another disk" has "$T/out" \
+    "^   macOS keeps its caches on another volume than your home folder, which may be another disk: the symbol cache and the swap files get no share of this one\.$"
+  check "  the symbol cache and the swap files have their sizes, and no share of that disk" is \
+    "$(grep '^== \(symbol cache\|swap files\): ' "$T/out" | LC_ALL=C sort | tr '\n' ';')" \
+    "== swap files: 2.0 GB, 512.5 MB of it in use;== symbol cache: 1.3 GB in 640 entries, as symbolscache status reports them;"
+  check "  the deleted file, which is on the volume of the home folder, has its share" has "$T/out" \
+    "^== deleted files still open: 20.0 GB by length (0.5% of the disk), in 1 file$"
+  SATELLITES_MACOS_FOLDER=/dev hs --json
+  check "  --json says it, and why those shares are null" is "$(hs_value disk holds_macos) $(hs_value symbol_cache percent_of_disk) $(hs_value symbol_cache why_unknown)" \
+    'false null "it gets no share of the disk that holds your home folder: macOS keeps it on another volume, which may be another disk"'
+  hs --json
+  check "  with both on one volume, --json says that too" is "$(hs_value disk holds_macos) $(hs_value symbol_cache why_unknown)" "true null"
+  SATELLITES_MACOS_FOLDER=$T/no-such-folder hs
+  check "the folder of macOS cannot be read: the report says that it does not know, and gives those two readings no share" has "$T/out" \
+    "^   Whether macOS keeps its caches on the volume of your home folder is unknown (the folder where macOS keeps its caches ($T/no-such-folder) cannot be read (No such file or directory)): the symbol cache and the swap files get no share of this disk\.$"
+  check "  no share for the symbol cache" has "$T/out" "^== symbol cache: 1.3 GB in 640 entries, as symbolscache status reports them$"
+}
+
+# The symbol cache of macOS: its size and its number of entries from `symbolscache status`, in every unit that the
+# tool prints. The report asks for the status, and for nothing else.
+test_hidden_space_reads_symbol_cache() {
+  new_env hidden_space_reads_symbol_cache
+  local pair text before
+  hs_usual
+  hs_df 4000 2000 1000 | hs_tool df
+  before=$(find "$T/home" | LC_ALL=C sort)
+  for pair in "512.00 B=512=512 bytes" "24.00 KB=24576=24.0 KB" "48.30 MB=50646221=48.3 MB" "1.30 GB=1395864371=1.3 GB" \
+    "1.50 TB=1649267441664=1536.0 GB"; do
+    text=${pair%%=*}
+    # shellcheck disable=SC2086 # the number and its unit
+    hs_status $text | hs_tool status
+    hs --json
+    check "a symbol cache of $text: the report exits 0" is "$?" 0
+    check "  --json has its size in bytes" is "$(hs_value symbol_cache size_bytes)" "$(printf '%s' "$pair" | cut -d= -f2)"
+    check "  and its number of entries" is "$(hs_value symbol_cache entries)" 640
+    hs
+    check "  the text says both in words" has "$T/out" "^== symbol cache: ${pair##*=} (.*% of the disk) in 640 entries, as symbolscache status reports them$"
+  done
+  check "  1536 GB are 38.4% of a disk of 4000 GB" has "$T/out" "^== symbol cache: 1536.0 GB (38.4% of the disk) in "
+  hs_status 1.30 GB 1 | hs_tool status
+  hs
+  check "a cache with one entry: the line says entry" has "$T/out" "^== symbol cache: 1.3 GB (less than 0.1% of the disk) in 1 entry, as symbolscache status reports them$"
+  check "the line under it says what the cache is, and that only its size is known" has "$T/out" \
+    "^   macOS keeps symbol data of programs in this cache, in a folder that only root can read\. .* Its size is known here, and not what is in it\. By hand: "
+  check "  by hand: it names symbolscache list and symbolscache delete, and says that the report runs neither" has "$T/out" \
+    'By hand: Apple.s `symbolscache list` lists entries, and `symbolscache delete` deletes entries\..* This report runs neither\.$'
+  check "  it says whose entries a normal user saw in that list, as a fact of one reading on one Mac, and gives no number of that Mac" has "$T/out" \
+    'entries\. In one reading on one Mac, `symbolscache list` showed a normal user only entries of that user\. This report'
+  hs --json
+  check "  --json has the same words, as by_hand" has "$T/out" \
+    '^ *"by_hand": "Apple.s `symbolscache list` lists entries, and `symbolscache delete` deletes entries\. In one reading on one Mac, `symbolscache list` showed a normal user only entries of that user\. This report runs neither\."$'
+  hs
+  # The report only reads: status is its only call of symbolscache, and it makes no file.
+  check "the report asked symbolscache for its status, and for nothing else: not for its list" is \
+    "$(grep '^symbolscache ' "$STUB_STATE/calls" | LC_ALL=C sort -u | tr '\n' ';')" "symbolscache status;"
+  check "  it made no call that the stand-in does not know as one that only reads" hasnt "$STUB_STATE/calls" "no call that reads"
+  check "  and it made no file in the home folder" is \
+    "$(find "$T/home" | grep -Ev '/home/Library(/Caches(/com\.apple\.python(/.*)?)?)?$' | LC_ALL=C sort)" "$before"
+  "$S/hidden-space" --help >"$T/help" 2>&1
+  check "neither the report nor its --help names the compact subcommand of symbolscache" hasnt "$T/out" "compact"
+  check "  (the help)" hasnt "$T/help" "compact"
+}
+
+# A reading whose tool is missing, does not start, fails, or prints something that the parser does not know is
+# "unknown", with the reason, and never a number. So is a reading in which anything else goes wrong. The other
+# readings are still shown, after it, and the last line counts the unknown ones.
+test_hidden_space_unknown_is_no_number() {
+  new_env hidden_space_unknown_is_no_number
+  local key text nines me
+  me=$(id -u)
+  nines=$(printf '%0400d' 0 | tr 0 9)
+  hs_usual
+  SATELLITES_SYMBOLSCACHE=$T/no-such-tool hs
+  check "symbolscache is missing: the report still exits 0" is "$?" 0
+  check "  the symbol cache is unknown, with the reason" has "$T/out" "^== symbol cache: unknown: symbolscache is not on this Mac$"
+  check "  the report goes on: the swap files have their numbers" has "$T/out" "^== swap files: 2.0 GB (0.2% of the disk), 512.5 MB of it in use$"
+  check "  the unknown reading comes after the ones that are known" is "$(grep '^== ' "$T/out" | cut -d: -f1 | tr '\n' ';')" \
+    "== disk;== swap files;== deleted files still open;== symbol cache;== not looked at;"
+  check "  the line under it still says what the reading is, and what a person can do" is \
+    "$(grep -A1 '^== symbol cache: ' "$T/out" | tail -1 | cut -c1-44)" "   macOS keeps symbol data of programs in th"
+  check "  the last line names the largest of the readings that are known, and says that one is unknown" is "$(tail -1 "$T/out")" \
+    "satellites hidden-space: done; nothing was changed. The largest of the 2 readings that are known: swap files, 2.0 GB. 1 reading is unknown."
+  SATELLITES_SYMBOLSCACHE=$T/no-such-tool hs --json
+  check "  --json: the status is unknown" is "$(hs_value symbol_cache status)" '"unknown"'
+  check "  and every number of the reading is null" is \
+    "$(hs_value symbol_cache size_bytes) $(hs_value symbol_cache percent_of_disk) $(hs_value symbol_cache entries)" "null null null"
+  check "  it is the last one in the order" is "$(hs_value largest_first 2)" '"symbol_cache"'
+  : >"$T/not-a-tool"
+  SATELLITES_SYMBOLSCACHE=$T/not-a-tool hs
+  check "symbolscache cannot be started: unknown, with the reason" has "$T/out" "^== symbol cache: unknown: symbolscache did not start (Permission denied)$"
+  # shellcheck disable=SC2016 # the text of the stand-in, which expands this itself
+  printf '%s\n' '#!/bin/sh' 'echo "    used entries:      12"' 'echo "    bytes total:       1.30 GB"' 'kill -KILL $$' >"$T/dies"
+  chmod +x "$T/dies"
+  SATELLITES_SYMBOLSCACHE=$T/dies hs
+  check "symbolscache is ended by a signal after it printed a size: unknown, and the size is not used" has "$T/out" \
+    "^== symbol cache: unknown: symbolscache was ended by a signal$"
+  hs_status 1.30 GB | hs_tool status fail
+  hs
+  check "symbolscache fails after it printed a size: unknown, and the size is not used" has "$T/out" \
+    "^== symbol cache: unknown: symbolscache failed (exit 1)$"
+  for text in "no line with the size" "a unit that is not known" "a comma in the number" "no line with the entries" "a size of 400 digits" \
+    "a number of entries of 5000 digits"; do
+    case $text in
+      "no line with the size") printf 'Target Status\n    used entries:      12\n' ;;
+      "a unit that is not known") hs_status 1.30 XB ;;
+      "a comma in the number") hs_status 1,30 GB ;;
+      "no line with the entries") hs_status 1.30 GB | grep -v 'used entries' ;;
+      "a size of 400 digits") hs_status "$nines.00" GB ;;
+      "a number of entries of 5000 digits") hs_status 1.30 GB "$(printf '%05000d' 0 | tr 0 9)" ;;
+    esac | hs_tool status
+    hs
+    check "the status that symbolscache prints has $text: the report exits 0" is "$?" 0
+    check "  unknown, and not a traceback" is "$(grep '^== symbol cache: ' "$T/out") $(wc -c <"$T/err" | tr -d ' ')" \
+      "== symbol cache: unknown: symbolscache status printed something that this script does not know 0"
+  done
+  : | hs_tool status
+  hs
+  check "symbolscache prints nothing for its status: unknown" has "$T/out" "^== symbol cache: unknown: symbolscache status printed nothing$"
+  # A number that no tool prints, in the answer of each other tool: unknown, and the other readings are there.
+  hs_usual
+  readings "vm.swapusage=total = $nines.00M  used = 0.00M  free = 0.00M  (encrypted)"
+  { hs_proc 4242 xctest "$me" && hs_file 12 "$nines" 9001 0 /private/var/tmp/MyApp-tests/big.data; } | hs_tool lsof
+  hs
+  check "a size of 400 digits from sysctl and from lsof: the report exits 0, without a traceback" is "$? $(wc -c <"$T/err" | tr -d ' ')" "0 0"
+  check "  the swap files are unknown" has "$T/out" "^== swap files: unknown: sysctl vm.swapusage printed something that this script does not know$"
+  check "  the deleted files are unknown" has "$T/out" "^== deleted files still open: unknown: lsof printed something that this script does not know$"
+  check "  the symbol cache has its number" has "$T/out" "^== symbol cache: 1.3 GB (0.1% of the disk) in 640 entries"
+  check "  the last line counts the two" is "$(tail -1 "$T/out")" \
+    "satellites hidden-space: done; nothing was changed. The one reading that is known: symbol cache, 1.3 GB. 2 readings are unknown."
+  hs_usual
+  hs_ps " $nines $me S    00:10:00 /usr/bin/xctest" | hs_tool ps
+  hs
+  check "a process id of 400 digits from ps: the table is unknown, and with it the deleted files" has "$T/out" \
+    "^== deleted files still open: unknown: ps printed something that this script does not know, so this run cannot show that it sees the other processes of this Mac$"
+  # Anything else that goes wrong inside one reading: that reading is unknown, and the other ones are shown.
+  hs_usual
+  hs_broken() { # statement -> runs the report with this change to its code; its output in $T/out and $T/err
+    python3 -B - "$S/hidden-space" "$1" >"$T/out" 2>"$T/err" <<'EOT'
+import importlib.machinery, importlib.util, sys
+path, change = sys.argv[1:3]
+sys.argv = [path]
+loader = importlib.machinery.SourceFileLoader("hidden_space", path)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hidden_space", loader))
+loader.exec_module(mod)
+exec(change, {"mod": mod})
+sys.exit(mod.main([]))
+EOT
+  }
+  hs_broken 'mod.cache_status = lambda text: int("x")'
+  check "an error in the code that reads the symbol cache: the report still exits 0" is "$?" 0
+  check "  that reading is unknown, and names the error" has "$T/out" \
+    "^== symbol cache: unknown: an error in this report (ValueError: invalid literal for int() with base 10: 'x')$"
+  check "  the other readings are shown" is "$(grep -c '^== swap files: 2.0 GB\|^== deleted files still open: none seen$' "$T/out")" 2
+  check "  there is no traceback" [ ! -s "$T/err" ]
+  hs_broken 'mod.deleted_open_files = lambda *a: {}["none"]'
+  check "an error where the reading of the deleted files is put together: that reading is unknown" has "$T/out" \
+    "^== deleted files still open: unknown: an error in this report (KeyError: 'none')$"
+  check "  and the report is whole" is "$? $(grep -c '^== ' "$T/out") $(wc -c <"$T/err" | tr -d ' ')" "0 5 0"
+  hs_broken 'mod.LINES["swap_files"] = lambda r: [][1]'
+  check "an error where the swap files are put into words: that reading is unknown" has "$T/out" \
+    "^== swap files: unknown: an error in this report (IndexError: list index out of range)$"
+  check "  and the report is whole" is "$? $(grep -c '^== ' "$T/out") $(wc -c <"$T/err" | tr -d ' ')" "0 5 0"
+  # Every tool at once is missing. The report is whole, and --json is valid JSON without a number.
+  hs_all() { SATELLITES_SYMBOLSCACHE=$1 SATELLITES_LSOF=$1 SATELLITES_PS=$1 SATELLITES_SYSCTL=$1 SATELLITES_DF=$1 hs "${@:2}"; }
+  hs_all "$T/no-such-tool"
+  check "every tool is missing: the report exits 0" is "$?" 0
+  check "  the disk and every reading are unknown" is "$(count "$T/out" "^== [a-z ]*: unknown: ")" 4
+  check "  the last line says that all are unknown, and names no largest reading" is "$(tail -1 "$T/out")" \
+    "satellites hidden-space: done; nothing was changed. All 3 readings are unknown."
+  check "  no reading shows a number" hasnt "$T/out" "^== \(disk\|symbol cache\|deleted files still open\|swap files\): .*[0-9]"
+  check "  what was not looked at is still listed" is "$(grep -A6 '^== not looked at: ' "$T/out" | grep -c '^   ')" 6
+  hs_all "$T/no-such-tool" --json
+  check "every tool is missing: --json exits 0" is "$?" 0
+  check "  it is valid JSON, with the three readings" is "$(python3 -c 'import json, sys
+print(" ".join(json.load(open(sys.argv[1], encoding="utf-8"))["readings"]))' "$T/out" 2>&1)" "symbol_cache deleted_open_files swap_files"
+  check "  every status is unknown" is "$(grep -c '"status": "unknown"' "$T/out") $(grep -c '"status"' "$T/out")" "4 4"
+  for key in "disk size_bytes" "disk used_bytes" "disk free_bytes" "disk holds_macos" "symbol_cache size_bytes" "symbol_cache percent_of_disk" \
+    "symbol_cache entries" "deleted_open_files length_bytes" "deleted_open_files length_percent_of_disk" "deleted_open_files files" \
+    "deleted_open_files other_volumes" "deleted_open_files in_exit" "deleted_open_files largest" "swap_files size_bytes" "swap_files percent_of_disk" \
+    "swap_files used_bytes"; do
+    # shellcheck disable=SC2086 # the reading and its key
+    check "  $key is null" is "$(hs_value $key)" null
+  done
+  check "  each says why" is \
+    "$(hs_value disk why_unknown) $(hs_value symbol_cache why_unknown) $(hs_value deleted_open_files why_unknown) $(hs_value swap_files why_unknown)" \
+    '"df is not on this Mac" "symbolscache is not on this Mac" "lsof is not on this Mac" "sysctl is not on this Mac"'
+}
+
+# Every wait of the report has an end. A tool has its time limit to print its answer and to end, and the limit holds
+# while the report reads; a tool that prints too much is ended before its time limit. The tools are asked at the
+# same time. A tool that the report ended, and a signal that ends the report, leave no tool running.
+test_hidden_space_bounds_its_tools() {
+  new_env hidden_space_bounds_its_tools
+  local pid tool rc name
+  hs_usual
+  export SATELLITES_SYSCTL=$STUBS/hidden-tool
+  echo "total = 2048.00M  used = 512.50M  free = 1535.50M  (encrypted)" | hs_tool swap
+  # The time limit is the one of the setting: a tool that answers after 9 seconds is too late for a limit of 3,
+  # and one that answers after 2 seconds is in time for a limit of 30. No check here reads a clock.
+  hs_status 1.30 GB | hs_tool status "slow 9"
+  HIDDEN_SPACE_TOOL_SECS=3 hs_within 150
+  check "symbolscache answers after 9 seconds, and its time limit is 3: the report exits 0" is "$?" 0
+  check "  the symbol cache is unknown, with the reason: the answer came too late" has "$T/out" \
+    "^== symbol cache: unknown: symbolscache gave no answer within 3 seconds$"
+  check "  the swap files still have their numbers" has "$T/out" "^== swap files: 2.0 GB (0.2% of the disk), 512.5 MB of it in use$"
+  hs_status 1.30 GB | hs_tool status "slow 2"
+  HIDDEN_SPACE_TOOL_SECS=30 hs_within 150
+  check "symbolscache answers after 2 seconds, and its time limit is 30: its answer is used" has "$T/out" "^== symbol cache: 1.3 GB (0.1% of the disk) in 640 entries"
+  # A tool that never answers is ended at its time limit.
+  : | hs_tool status hang
+  HIDDEN_SPACE_TOOL_SECS=1 hs_within 150
+  check "symbolscache hangs: the report still exits 0" is "$?" 0
+  check "  the symbol cache is unknown, with the reason" has "$T/out" "^== symbol cache: unknown: symbolscache gave no answer within 1 second$"
+  tool=$(cat "$STUB_STATE/hidden/status.pid" 2>/dev/null)
+  check "  the tool that hung was started" [ -n "$tool" ]
+  # A tool that the report ended is gone, or is on its way out: the stand-in would stay for 60 seconds by itself.
+  check "  and the report did not leave it running" hs_ended "${tool:-$$}" 20
+  # The time limit holds while the report reads: a tool that goes on printing, a little at a time, does not keep it.
+  hs_status 1.30 GB | hs_tool status drip
+  HIDDEN_SPACE_TOOL_SECS=2 hs_within 150
+  check "symbolscache prints its answer again and again, a fifth of a second apart, for 60 seconds: the report ends before that (exit 0)" is "$?" 0
+  check "  the symbol cache is unknown at the time limit, and what the tool printed until then is not used" has "$T/out" \
+    "^== symbol cache: unknown: symbolscache gave no answer within 2 seconds$"
+  check "  the tool is ended" hs_ended "$(cat "$STUB_STATE/hidden/status.pid" 2>/dev/null || echo $$)" 20
+  # What is read of one answer has a cap: a tool that prints without a pause is ended long before its time limit.
+  hs_status 1.30 GB | hs_tool status flood
+  HIDDEN_SPACE_TOOL_SECS=45 hs_within 150
+  check "symbolscache prints 64 MB without a pause, and then hangs: the report exits 0" is "$?" 0
+  check "  the symbol cache is unknown: more than 32 MB is no answer, and the report did not wait for the time limit of 45 seconds" has "$T/out" \
+    "^== symbol cache: unknown: symbolscache printed more than 32 MB$"
+  check "  the tool is ended" hs_ended "$(cat "$STUB_STATE/hidden/status.pid" 2>/dev/null || echo $$)" 20
+  # A tool that has printed its answer must also end.
+  hs_status 1.30 GB | hs_tool status closed
+  HIDDEN_SPACE_TOOL_SECS=2 hs_within 150
+  check "symbolscache prints its answer, closes its output and does not end: unknown at the time limit" has "$T/out" \
+    "^== symbol cache: unknown: symbolscache gave no answer within 2 seconds$"
+  check "  the tool is ended" hs_ended "$(cat "$STUB_STATE/hidden/status.pid" 2>/dev/null || echo $$)" 20
+  hs_status 1.30 GB | hs_tool status child
+  HIDDEN_SPACE_TOOL_SECS=2 hs_within 150
+  check "symbolscache ends, and leaves a child that holds its output open for 60 seconds: the report does not wait for the child (exit 0)" is "$?" 0
+  check "  the answer has no end within the time limit: unknown" has "$T/out" "^== symbol cache: unknown: symbolscache gave no answer within 2 seconds$"
+  tool=$(cat "$STUB_STATE/hidden/status.child" 2>/dev/null)
+  [ -z "$tool" ] || kill "$tool" 2>/dev/null # the child that the stand-in left: the report ends a tool, not what a tool started
+  # A tool gets no input: not the one of the report either. A tool that reads its input to the end is not kept by it.
+  hs_status 1.30 GB | hs_tool status input
+  mkfifo "$T/input"
+  exec 9<>"$T/input" # an input that never ends: it is open for writing too, and nothing is written to it
+  HIDDEN_SPACE_TOOL_SECS=3 hs <&9
+  check "the report has an input that never ends, and symbolscache reads its input to the end: the report exits 0" is "$?" 0
+  check "  the tool got an empty input of its own, not the one of the report: it answered, and the symbol cache has its numbers" has "$T/out" \
+    "^== symbol cache: 1.3 GB (0.1% of the disk) in 640 entries"
+  exec 9>&-
+  # What has no answer when the report stops waiting is unknown, and stays so: an answer that comes later is not used.
+  # The stand-in for the code that asks symbolscache answers only once the report has stopped waiting for its tools.
+  HIDDEN_SPACE_TOOL_SECS=0.5 python3 -B - "$S/hidden-space" >"$T/out" 2>"$T/err" <<'EOT'
+import importlib.machinery, importlib.util, sys, threading
+path = sys.argv[1]
+sys.argv = [path]
+loader = importlib.machinery.SourceFileLoader("hidden_space", path)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hidden_space", loader))
+loader.exec_module(mod)
+waited, ask, the_disk = threading.Event(), mod.ask, mod.the_disk
+def late(name, *options, seconds):
+    if name != "symbolscache":
+        return ask(name, *options, seconds=seconds)
+    waited.wait(60)
+    return "    used entries:      640\n    bytes total:       1.30 GB\n"
+def after_the_wait(*args):  # the first thing that the report does once it has stopped waiting
+    waited.set()
+    for thread in threading.enumerate():
+        if thread is not threading.current_thread():
+            thread.join(60)  # the late answer is there now
+    return the_disk(*args)
+mod.ask, mod.the_disk = late, after_the_wait
+sys.exit(mod.main([]))
+EOT
+  check "an answer that comes after the report stopped waiting for its tools: the report exits 0" is "$?" 0
+  check "  the answer is not used: the symbol cache is unknown, with the reason" has "$T/out" \
+    "^== symbol cache: unknown: this report did not get the answer in time$"
+  # The tools are asked at the same time: five tools that each wait for the four others all get to answer.
+  hs_status 1.30 GB | hs_tool status "meet 5"
+  : | hs_tool lsof "meet 5"
+  hs_ps | hs_tool ps "meet 5"
+  hs_df | hs_tool df "meet 5"
+  echo "total = 2048.00M  used = 512.50M  free = 1535.50M  (encrypted)" | hs_tool swap "meet 5"
+  HIDDEN_SPACE_TOOL_SECS=20 hs_within 150
+  check "five tools that each answer only once all five run: the report exits 0" is "$?" 0
+  check "  every one answered, so the report asked them at the same time: nothing is unknown" hasnt "$T/out" "unknown"
+  check "  and the report has their numbers" is "$(grep -c '^== disk: 1000.0 GB in size\|^== symbol cache: 1.3 GB\|^== swap files: 2.0 GB\|^== deleted files still open: none seen$' "$T/out")" 4
+  check "  the five tools are the five that only read: df, lsof, ps, symbolscache status and sysctl vm.swapusage" is \
+    "$(LC_ALL=C sort -u "$STUB_STATE/calls" | cut -d' ' -f1-2 | tr '\n' ';')" "df -kP;lsof -nP;ps -Aww;symbolscache status;sysctl -n;"
+  # Once every tool of a report has answered, the code that asks a tool can be used again: by another command, for one.
+  # And once a report is ending (a signal came, or it gave up on a tool that is late), that code starts no tool.
+  hs_usual
+  : >"$STUB_STATE/calls"
+  python3 -B - "$S/hidden-space" >"$T/out" 2>"$T/err" <<'EOT'
+import importlib.machinery, importlib.util, sys
+path = sys.argv[1]
+sys.argv = [path]
+loader = importlib.machinery.SourceFileLoader("hidden_space", path)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hidden_space", loader))
+loader.exec_module(mod)
+code = mod.main([])
+print("after the report:", code, mod.cache_status(mod.ask("symbolscache", "status", seconds=60)), file=sys.stderr)
+mod.no_more_tools(15)
+try:
+    print("while it ends:", mod.ask("symbolscache", "status", seconds=60), file=sys.stderr)
+except mod.Unknown as e:
+    print("while it ends:", e, file=sys.stderr)
+EOT
+  check "after a report, symbolscache can be asked for its status once more, by the same code: its size and its entries" is \
+    "$(sed -n 1p "$T/err")" "after the report: 0 (1395864371, 640)"
+  check "while a report ends, the same code starts no tool, and says so" is "$(sed -n 2p "$T/err")" \
+    "while it ends: symbolscache was not asked: the report was ending"
+  check "  symbolscache was asked twice in all: by the report, and after it" is "$(count "$STUB_STATE/calls" "^symbolscache status$")" 2
+  # A signal that ends the report ends its tools first.
+  for name in TERM INT; do
+    hs_usual
+    : | hs_tool status hang
+    rm -f "$STUB_STATE/hidden/status.pid"
+    HIDDEN_SPACE_TOOL_SECS=300 "$S/hidden-space" >"$T/out" 2>"$T/err" &
+    pid=$!
+    waitfor "$STUB_STATE/hidden/status.pid"
+    tool=$(cat "$STUB_STATE/hidden/status.pid" 2>/dev/null)
+    check "SIG$name while symbolscache hangs: the tool was started" [ -n "$tool" ]
+    kill "-$name" "$pid"
+    hs_ended "$pid" || kill -KILL "$pid" 2>/dev/null
+    wait "$pid"
+    rc=$?
+    check "  the report ends with 128 + the number of the signal" is "$rc" "$([ "$name" = TERM ] && echo 143 || echo 130)"
+    # The tool would end by itself 60 seconds after its start: it must be gone long before that.
+    check "  it ended the tool that still ran" hs_ended "${tool:-$$}" 20
+    [ -z "$tool" ] || kill "$tool" 2>/dev/null # only where the report left it
+    check "  and it printed nothing more" test ! -s "$T/out" -a ! -s "$T/err"
+  done
+}
+
+# Deleted files that processes of the user still have open: the real lsof and ps, on three harmless processes that the
+# test starts. They hold one deleted file of 4 MB, which is listed once; one deleted file with a hole of 64 MB in it,
+# which takes no space on the disk; and one deleted file of 1 MB with 8 MB of blocks reserved past its end, which takes
+# more space than its length. Each is listed by its length. A file that is not deleted is not listed.
+test_hidden_space_counts_deleted_file_once() {
+  new_env hidden_space_counts_deleted_file_once
+  local a b c n me gb=1073741824 name=hidden-space-deleted-$$.bin kept=hidden-space-kept-$$.txt holes=hidden-space-holes-$$.bin other
+  local reserved=hidden-space-reserved-$$.bin length disk
+  me=$(id -u)
+  hs_usual
+  unset SATELLITES_LSOF SATELLITES_PS # the real lsof and ps
+  dd if=/dev/zero of="$T/$name" bs=1048576 count=4 2>/dev/null
+  python3 -c 'import sys; open(sys.argv[1], "wb").truncate(64 * 1048576)' "$T/$holes" # 64 MB long, and no byte of it is written
+  echo "not deleted" >"$T/$kept"
+  (exec 3<"$T/$name" 4<"$T/$kept" 5<"$T/$holes"; exec sleep 300) &
+  a=$!
+  (exec 3<"$T/$name" 4<"$T/$kept"; exec sleep 300) &
+  b=$!
+  check "the two processes that hold the files run, each as sleep" hs_named sleep "$a" "$b"
+  rm "$T/$name" "$T/$holes"
+  # The third process makes a file of 1 MB, has the filesystem reserve 8 MB of blocks past its end (F_PREALLOCATE),
+  # deletes it, and writes down what fstat gives for it then: its length, and its bytes on the disk. The blocks stay
+  # reserved while the process has the file open.
+  python3 - "$T/$reserved" "$T/reserved-facts" <<'EOT' &
+import fcntl, os, struct, sys, time
+path, facts = sys.argv[1:3]
+fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+os.write(fd, bytes(1048576))
+try:  # struct fstore: flags F_ALLOCATEALL (4), from the end of the file (F_PEOFPOSMODE, 3), offset 0, 8 MB
+    fcntl.fcntl(fd, 42, struct.pack("Iiqqq", 4, 3, 0, 8 * 1048576, 0))
+except OSError:
+    pass  # a filesystem that reserves nothing: the test says so
+os.unlink(path)
+st = os.fstat(fd)
+with open(facts + ".new", "w", encoding="utf-8") as f:
+    f.write(f"{st.st_size} {st.st_blocks * 512}\n")
+os.rename(facts + ".new", facts)
+time.sleep(300)
+EOT
+  c=$!
+  check "the third process holds its deleted file, and wrote down what fstat gives for it" waitfor "$T/reserved-facts"
+  read -r length disk <"$T/reserved-facts"
+  hs --json
+  check "three processes hold deleted files: the report exits 0" is "$?" 0
+  python3 - "$T/out" "$name" "$kept" "$holes" "$reserved" "$a" "$b" "$c" >"$T/found" 2>&1 <<'EOT'
+import json, sys
+r = json.load(open(sys.argv[1], encoding="utf-8"))["readings"]["deleted_open_files"]
+name, kept, holes, reserved = sys.argv[2:6]
+pids, third = sorted(int(p) for p in sys.argv[6:8]), int(sys.argv[8])
+mine = [f for f in r["largest"] if f["path"].endswith("/" + name)]
+print("status", r["status"], r["why_unknown"])
+print("listed", len(mine))
+print("kept", sum(1 for f in r["largest"] if f["path"].endswith("/" + kept)))
+for f in mine:
+    print("length", f["length_bytes"])
+    print("holders", sorted(h["pid"] for h in f["holders"]) == pids)
+    print("commands", sorted({h["command"] for h in f["holders"]}))
+    print("ages", all(isinstance(h["age_seconds"], int) and 0 <= h["age_seconds"] < 3600 for h in f["holders"]))
+    print("keys", sorted({key for h in f["holders"] for key in h}), [h["why_unknown"] for h in f["holders"]])
+for f in r["largest"]:
+    if f["path"].endswith("/" + holes):
+        print("holes", f["length_bytes"], [h["pid"] for h in f["holders"]] == pids[:1] or [h["pid"] for h in f["holders"]] == pids[1:])
+    if f["path"].endswith("/" + reserved):
+        print("reserved", f["length_bytes"], [h["pid"] for h in f["holders"]] == [third])
+print("total", r["length_bytes"] >= 4194304 + 67108864 + 1048576 and r["files"] >= 3
+      and r["length_bytes"] >= sum(f["length_bytes"] for f in r["largest"]))
+print("in exit", isinstance(r["in_exit"]["processes"], list), not {p["pid"] for p in r["in_exit"]["processes"]} & set(pids + [third]))
+EOT
+  check "  the reading is known: ps listed launchd, so this run sees the processes of the Mac" has "$T/found" "^status ok None$"
+  check "  the deleted file is listed once, though two processes hold it" has "$T/found" "^listed 1$"
+  check "  with its length" has "$T/found" "^length 4194304$"
+  check "  with both processes that hold it" has "$T/found" "^holders True$"
+  check "  by their name" has "$T/found" "^commands \['sleep'\]$"
+  check "  with how long ago each started, from ps" has "$T/found" "^ages True$"
+  check "  a holder has its pid, its name and its age, and no mark that it is in exit" has "$T/found" \
+    "^keys \['age_seconds', 'command', 'pid', 'why_unknown'\] \[None, None\]$"
+  check "  the deleted file with a hole of 64 MB is listed by its length, 64 MB, with the one process that holds it" has "$T/found" \
+    "^holes 67108864 True$"
+  if [ "${disk:-0}" -gt "${length:-0}" ]; then
+    check "  the deleted file with blocks reserved past its end is 1 MB long, as fstat gives it" is "$length" 1048576
+    check "    and takes 9 MB or more on the disk" [ "$disk" -ge $((9 * 1048576)) ]
+    check "    it is listed by its length, 1 MB, with the process that holds it: a length is no upper bound of the space" has "$T/found" \
+      "^reserved 1048576 True$"
+  else
+    skip "this filesystem reserved no blocks past the end of a file (F_PREALLOCATE): a deleted file that takes more space than its length was not tested"
+  fi
+  check "  the total holds all three, on the volume of the fake home folder, as lsof names that volume" has "$T/found" "^total True$"
+  check "  the processes that ps shows in exit are a list, and no process of this test is in it" has "$T/found" "^in exit True True$"
+  check "  the file that is not deleted is not listed, though the same processes hold it" has "$T/found" "^kept 0$"
+  hs
+  check "  the text gives the total by length" has "$T/out" "^== deleted files still open: [0-9.]* [MG]B by length (.* of the disk), in [0-9]* files$"
+  check "  and the file with the hole by its length" has "$T/out" "^ *64.0 MB  .*/$holes$"
+  check "  the line under the total says what a size is, and that the space on the disk can be smaller or larger" has "$T/out" \
+    '^   A deleted file keeps its space until no process has it open anymore\. Each size is the length of the file, as lsof gives it: the space on the disk can be smaller (a file with holes, a clone of another file) or larger (blocks that are reserved past the end of the file)\. '
+  check "  no line calls a length a bound" hasnt "$T/out" "at most"
+  kill "$c" 2>/dev/null
+  wait "$c" 2>/dev/null
+  kill "$a" 2>/dev/null
+  wait "$a" 2>/dev/null
+  hs --json
+  check "one of the two processes has ended: the file is still listed, with the other one" is \
+    "$(python3 -c 'import json, sys
+for f in json.load(open(sys.argv[1], encoding="utf-8"))["readings"]["deleted_open_files"]["largest"]:
+    if f["path"].endswith("/" + sys.argv[2]):
+        print([h["pid"] for h in f["holders"]])' "$T/out" "$name" 2>&1)" "[$b]"
+  kill "$b" 2>/dev/null
+  wait "$b" 2>/dev/null
+  hs --json
+  check "the last process that held it has ended: the file is not listed anymore" is \
+    "$(python3 -c 'import json, sys
+print(sum(1 for f in json.load(open(sys.argv[1], encoding="utf-8"))["readings"]["deleted_open_files"]["largest"]
+          if f["path"].endswith("/" + sys.argv[2])))' "$T/out" "$name" 2>&1)" 0
+
+  # The text, from a listing that the test gives: the total, the largest files, and who holds them.
+  export SATELLITES_LSOF=$STUBS/hidden-tool SATELLITES_PS=$STUBS/hidden-tool
+  other=$(printf '0x%x' $((HS_DEV + 1)))
+  {
+    hs_proc 4250 MyApp "$me"
+    hs_file 5 103616086016 9001 0 /private/var/tmp/MyApp-tests/symbols.data
+    hs_file 6 3145728 9004 0 /private/var/tmp/MyApp-tests/small.tmp
+    hs_file 7 2048 9005 0 /private/var/tmp/MyApp-tests/tiny.tmp
+    hs_file 8 2147483648 9007 0 /Volumes/Work/MyApp-tests/elsewhere.tmp REG "$other"
+    hs_proc 4242 xctest "$me"
+    hs_file 12 103616086016 9001 0 /private/var/tmp/MyApp-tests/symbols.data
+    hs_file txt 103616086016 9001 0 /private/var/tmp/MyApp-tests/symbols.data
+    hs_file 13 2097152 9002 1 /private/var/tmp/MyApp-tests/kept.log
+    hs_file 14 64 9003 0 /private/var/tmp/MyApp-tests/gone-folder DIR
+    hs_proc 4260 MyAppHelper "$me"
+    hs_file 3 103616086016 9001 0 /private/var/tmp/MyApp-tests/symbols.data
+    hs_proc 77 Other "$((me + 1))"
+    hs_file 3 999999999999 9006 0 /private/var/tmp/other-user.bin
+  } | hs_tool lsof
+  hs_ps " 4250 $me S       02:00:00 /private/var/tmp/MyApp-tests/MyApp" \
+    " 4242 $me S    04-00:00:00 /usr/bin/xctest" | hs_tool ps
+  hs
+  check "a deleted file of 96.5 GB that three processes hold, one of them through two descriptors: counted once, by its length" has "$T/out" \
+    "^== deleted files still open: 96.5 GB by length (9.7% of the disk), in 3 files$"
+  check "  the line under it says when the space returns, and what a person can do: nothing more" has "$T/out" \
+    "^   A deleted file keeps its space until no process has it open anymore\. .* Only processes of your user are seen\. By hand: end the app or the run that such a process belongs to\.$"
+  check "  the largest file is listed with its length and its path" has "$T/out" "^ *96.5 GB  /private/var/tmp/MyApp-tests/symbols.data$"
+  check "  and with the processes that hold it, the oldest first: pid, name, when it started; the one that ps does not list says so" has "$T/out" \
+    "^ *held by pid 4242 xctest (started 4.0 days ago), pid 4250 MyApp (started 2.0 hours ago), pid 4260 MyAppHelper (ps does not list this process: it started or ended while the report looked)$"
+  check "  a file below 1 MB is counted, and not listed" hasnt "$T/out" "tiny.tmp"
+  check "  a file with a name on the disk (link count 1), a folder, and a file of another user are not listed" hasnt "$T/out" \
+    "kept.log\|gone-folder\|other-user"
+  check "  a file on another volume than the home folder is not in the total: it is counted apart, in a line of its own" has "$T/out" \
+    "^   not in the total: 1 file on other volumes, 2.0 GB together$"
+  check "    and it is not listed" hasnt "$T/out" "elsewhere.tmp"
+  check "  the rest of the files is in one line" has "$T/out" "^   and 1 smaller file: 2.0 KB together$"
+  check "  ps shows no process in exit: the reading has no line for that, and ends with the files on other volumes, after 8 lines" is \
+    "$(grep -c 'in exit' "$T/out") $(sed -n '/^== deleted files still open: /,/^== /p' "$T/out" | sed '$d' | wc -l | tr -d ' ') $(sed -n '/^== deleted files still open: /,/^== /p' "$T/out" | sed '$d' | tail -1 | sed 's/^ *//')" \
+    "0 8 not in the total: 1 file on other volumes, 2.0 GB together"
+  hs --json
+  check "  --json has the total in bytes, named for what it is, a length: each file once, without the one on the other volume" is \
+    "$(hs_value deleted_open_files length_bytes)" "$((103616086016 + 3145728 + 2048))"
+  check "  the number of files" is "$(hs_value deleted_open_files files)" 3
+  check "  the share of the disk that this length is" is "$(hs_value deleted_open_files length_percent_of_disk)" 9.65
+  check "  the file on the other volume, apart" is "$(hs_value deleted_open_files other_volumes | tr -d ' \n')" '{"files":1,"length_bytes":2147483648}'
+  check "  and the files of 1 MB and more, the largest first" is \
+    "$(hs_value deleted_open_files largest 0 length_bytes) $(hs_value deleted_open_files largest 1 path) $(hs_len deleted_open_files largest)" \
+    '103616086016 "/private/var/tmp/MyApp-tests/small.tmp" 2'
+  check "  each holder once, the oldest first, each with its age, or with the reason why that is not known" is \
+    "$(hs_value deleted_open_files largest 0 holders | tr -d '\n' | sed 's/  */ /g')" \
+    '[{"pid": 4242, "command": "xctest", "age_seconds": 345600, "why_unknown": null}, {"pid": 4250, "command": "MyApp", "age_seconds": 7200, "why_unknown": null}, {"pid": 4260, "command": "MyAppHelper", "age_seconds": null, "why_unknown": "ps does not list this process: it started or ended while the report looked"}]'
+  check "  no key of the reading claims a bound: none is named at most" hasnt "$T/out" "at_most"
+  # More files than the text lists, and more holders: the rest is one line.
+  {
+    hs_proc 500 MyApp "$me"
+    for n in 1 2 3 4 5 6 7; do hs_file "$n" "$((n * 2097152))" "$((9100 + n))" 0 "/private/var/tmp/MyApp-tests/file-$n.tmp"; done
+    for n in 501 502 503 504; do
+      hs_proc "$n" MyAppHelper "$me"
+      hs_file 3 14680064 9107 0 /private/var/tmp/MyApp-tests/file-7.tmp
+    done
+  } | hs_tool lsof
+  hs_ps " 500 $me S          00:01 /private/var/tmp/MyApp-tests/MyApp" " 501 $me S          01:00 /private/var/tmp/MyApp-tests/MyAppHelper" \
+    " 502 $me S          00:40 /private/var/tmp/MyApp-tests/MyAppHelper" " 503 $me S          00:50 /private/var/tmp/MyApp-tests/MyAppHelper" \
+    " 504 $me S          00:59 /private/var/tmp/MyApp-tests/MyAppHelper" | hs_tool ps
+  hs
+  check "seven deleted files: the text lists the five largest" is "$(count "$T/out" "^ *[0-9.]* MB  /private/var/tmp/MyApp-tests/file-")" 5
+  check "  and the rest in one line" has "$T/out" "^   and 2 smaller files: 6.0 MB together$"
+  check "  five processes hold the largest: the three that started first are named, the others counted" has "$T/out" \
+    "^ *held by pid 501 MyAppHelper (started 60 seconds ago), pid 504 MyAppHelper (started 59 seconds ago), pid 503 MyAppHelper (started 50 seconds ago), 2 more processes$"
+  check "  a time of one second is 1 second" has "$T/out" "^ *held by pid 500 MyApp (started 1 second ago)$"
+  check "  the total, with its share of the disk of 1000 GB: less than a tenth of a percent" has "$T/out" \
+    "^== deleted files still open: 56.0 MB by length (less than 0.1% of the disk), in 7 files$"
+  check "  no file is on another volume: there is no line for such files" hasnt "$T/out" "not in the total"
+  { hs_proc 500 xctest "$me" && hs_file txt 2147483648 9001 0 /System/Library/Caches/com.apple.coresymbolicationd/data; } | hs_tool lsof
+  hs
+  check "the deleted file that a process holds is the one of the symbol cache of macOS: its line says so" has "$T/out" \
+    "^ *2.0 GB  /System/Library/Caches/com.apple.coresymbolicationd/data (a file of the symbol cache of macOS: the reading of the symbol cache may count the same space)$"
+  hs --json
+  check "  and --json marks it, so that nobody who adds up the readings counts it twice" is "$(hs_value deleted_open_files largest 0 symbol_cache_file)" true
+  { hs_proc 500 MyApp "$me" && hs_file 3 1073741823 9001 0 /private/var/tmp/MyApp-tests/nearly.tmp && hs_file 4 1 9002 0 /private/var/tmp/MyApp-tests/one.tmp; } | hs_tool lsof
+  hs
+  check "a file one byte short of 1 GB is 1.0 GB, not 1024.0 MB" has "$T/out" "^ *1.0 GB  /private/var/tmp/MyApp-tests/nearly.tmp$"
+  check "  and a rest of one byte is 1 byte" has "$T/out" "^   and 1 smaller file: 1 byte together$"
+  hs --json
+  check "  --json marks a file that is not of the symbol cache as such" is "$(hs_value deleted_open_files largest 0 symbol_cache_file)" false
+  { hs_proc 500 MyApp "$me" && printf 'f3\ntREG\nD%s\ni9001\nk0\nn/private/var/tmp/MyApp-tests/no-size.tmp\n' "$HS_DEV"; } | hs_tool lsof
+  hs
+  check "a deleted file without a size in the listing: unknown, not a smaller total" has "$T/out" \
+    "^== deleted files still open: unknown: lsof printed something that this script does not know$"
+  { hs_proc 500 MyApp "$me" && hs_file 3 4096 9001 0 /private/var/tmp/MyApp-tests/no-volume.tmp REG disk3; } | hs_tool lsof
+  hs
+  check "a deleted file whose volume is no number: unknown" has "$T/out" "^== deleted files still open: unknown: lsof printed something"
+  hs_file 3 4096 9001 0 /private/var/tmp/MyApp-tests/no-process.tmp | hs_tool lsof
+  hs
+  check "a file that belongs to no process in the listing: unknown" has "$T/out" "^== deleted files still open: unknown: lsof printed something"
+  { hs_proc 500 MyApp "$me" && hs_file 3 4194304 9001 0 /private/var/tmp/MyApp-tests/a.tmp; } | hs_tool lsof fail
+  hs
+  check "lsof fails after it listed a file: unknown, and the file is not used" has "$T/out" "^== deleted files still open: unknown: lsof failed (exit 1)$"
+}
+
+# lsof lists no files of a process in exit, so a deleted file that only such a process holds is not in the total. The
+# report cannot see such a file. It says what it can see: how many processes of the user ps shows in exit (an E in the
+# state), and which, and what that means for the total. While ps shows none, the reading has no line more than before.
+test_hidden_space_counts_processes_in_exit() {
+  new_env hidden_space_counts_processes_in_exit
+  local me n means line
+  me=$(id -u)
+  means="lsof lists no files of a process in exit, so a deleted file that only such a process holds is not in the total."
+  hs_block() { sed -n '/^== deleted files still open: /,/^== /p' "$T/out" | sed '$d'; } # -> the lines of the reading of the deleted files
+  hs_usual
+  { hs_proc 4250 MyApp "$me" && hs_file 5 4194304 9001 0 /private/var/tmp/MyApp-tests/a.tmp; } | hs_tool lsof
+  # ps shows no process of the user in exit: one that runs, one that has ended and waits for its parent (Z), and one of
+  # another user that is in exit.
+  hs_ps " 4250 $me S       02:00:00 /private/var/tmp/MyApp-tests/MyApp" " 4251 $me Z          00:10 (MyAppHelper)" \
+    " 77 $((me + 1)) ?E   09-00:00:00 (xctest)" | hs_tool ps
+  hs
+  check "ps shows no process of the user in exit: the report exits 0" is "$?" 0
+  check "  the reading of the deleted files is as short as it was: four lines, from its total to the holder of its one file" is \
+    "$(hs_block | wc -l | tr -d ' ') $(hs_block | sed -n '1p;$p' | sed 's/^ *//' | tr '\n' ';')" \
+    "4 == deleted files still open: 4.0 MB by length (less than 0.1% of the disk), in 1 file;held by pid 4250 MyApp (started 2.0 hours ago);"
+  check "  no line of the report names a process in exit: not one that has ended (Z), and not one of another user" hasnt "$T/out" "in exit"
+  hs --json
+  check "  --json has an empty list of the processes in exit, and what such a process would mean for the total" is \
+    "$(hs_value deleted_open_files in_exit | tr -d '\n' | sed 's/  */ /g')" "{\"processes\": [], \"means\": \"$means\"}"
+  # Two processes of the user in exit, which lsof does not list.
+  hs_ps " 4250 $me S       02:00:00 /private/var/tmp/MyApp-tests/MyApp" " 4302 $me ?E   08-00:00:00 (xctest)" \
+    " 4301 $me ?E   09-12:00:00 (xctest)" " 77 $((me + 1)) ?E   09-00:00:00 (xctest)" | hs_tool ps
+  hs
+  line="   2 processes of yours are in exit (E in the state that ps gives): pid 4301 xctest (started 9.5 days ago), pid 4302 xctest (started 8.0 days ago). $means"
+  check "ps shows two processes of the user in exit: the reading says how many, names them, the oldest first, and says that their deleted files are not in the total" is \
+    "$(grep 'in exit' "$T/out")" "$line"
+  check "  that line is the last one of the reading" is "$(hs_block | tail -1)" "$line"
+  check "  the total is what lsof lists: nothing is added for what the report cannot see" has "$T/out" \
+    "^== deleted files still open: 4.0 MB by length (less than 0.1% of the disk), in 1 file$"
+  check "  the reading is still known, and the last line of the report counts none as unknown" is "$(tail -1 "$T/out")" \
+    "satellites hidden-space: done; nothing was changed. The largest reading: swap files, 2.0 GB."
+  hs --json
+  check "  --json has the same fact: the two processes, the oldest first, each with its pid, its name and its age, and what they mean for the total" is \
+    "$(hs_value deleted_open_files in_exit | tr -d '\n' | sed 's/  */ /g')" \
+    "{\"processes\": [{\"pid\": 4301, \"command\": \"xctest\", \"age_seconds\": 820800}, {\"pid\": 4302, \"command\": \"xctest\", \"age_seconds\": 691200}], \"means\": \"$means\"}"
+  check "  the status is ok, and the total is the one of the text" is "$(hs_value deleted_open_files status) $(hs_value deleted_open_files length_bytes)" '"ok" 4194304'
+  # One process, and lsof lists no deleted file at all.
+  : | hs_tool lsof
+  hs_ps " 4301 $me ?NE  09-12:00:00 (xctest)" | hs_tool ps
+  hs
+  check "one process of the user in exit, and lsof lists no deleted file: none seen, and under it the line for that process" is \
+    "$(hs_block | sed -n '1p;$p' | tr '\n' ';')" \
+    "== deleted files still open: none seen;   1 process of yours is in exit (E in the state that ps gives): pid 4301 xctest (started 9.5 days ago). $means;"
+  # Five processes: the text names the three oldest, and counts the rest; --json has them all.
+  hs_ps " 501 $me ?E         01:00 (MyAppHelper)" " 502 $me ?E      03:00:00 (MyAppHelper)" " 503 $me ?E   02-00:00:00 (MyApp)" \
+    " 504 $me ?E         00:01 (MyAppHelper)" " 505 $me ?E      05:00:00 /private/var/tmp/MyApp-tests/MyApp Helper" | hs_tool ps
+  hs
+  check "five processes of the user in exit: the three that started first are named, the others counted" has "$T/out" \
+    "^   5 processes of yours are in exit (E in the state that ps gives): pid 503 MyApp (started 2.0 days ago), pid 505 MyApp Helper (started 5.0 hours ago), pid 502 MyAppHelper (started 3.0 hours ago), 2 more processes\. lsof lists no files "
+  hs --json
+  check "  --json has all five" is "$(hs_len deleted_open_files in_exit processes)" 5
+  check "  a name is the one that ps gives: without its brackets, and without the folders of a path" is \
+    "$(hs_value deleted_open_files in_exit processes 0 command) $(hs_value deleted_open_files in_exit processes 1 command)" '"MyApp" "MyApp Helper"'
+  # A process that began to exit while the report looked: lsof still listed its file, and ps shows it in exit.
+  { hs_proc 4242 xctest "$me" && hs_file 12 4194304 9001 0 /private/var/tmp/MyApp-tests/a.tmp; } | hs_tool lsof
+  hs_ps " 4242 $me ?E   04-00:00:00 (xctest)" | hs_tool ps
+  hs
+  check "a process whose file lsof listed, and that ps shows in exit: it is named as the holder of that file, like any other" has "$T/out" \
+    "^ *held by pid 4242 xctest (started 4.0 days ago)$"
+  check "  and it is counted as a process in exit" has "$T/out" \
+    "^   1 process of yours is in exit (E in the state that ps gives): pid 4242 xctest (started 4.0 days ago)\. lsof lists no files "
+  # Without the table of ps, the report does not know which processes are in exit: the reading is unknown as a whole.
+  hs_ps " 4301 $me ?E   09-12:00:00 (xctest)" | hs_tool ps fail
+  hs --json
+  check "ps fails: the reading is unknown, and so are the processes in exit (null, not an empty list)" is \
+    "$(hs_value deleted_open_files status) $(hs_value deleted_open_files in_exit)" '"unknown" null'
+}
+
+# An empty answer of lsof is "none seen", and only when ps, in the same run, shows that the report sees the other
+# processes of the Mac. Where it does not (inside a sandbox, ps does not start, or lists no launchd), the reading is
+# unknown: lsof then lists nothing too, and "none" would be false.
+test_hidden_space_none_seen() {
+  new_env hidden_space_none_seen
+  local me
+  me=$(id -u)
+  hs_usual
+  hs
+  check "lsof lists no deleted file, and ps lists launchd: the reading says none seen, and not none" has "$T/out" "^== deleted files still open: none seen$"
+  check "  the last line counts nothing as unknown" is "$(tail -1 "$T/out")" \
+    "satellites hidden-space: done; nothing was changed. The largest reading: swap files, 2.0 GB."
+  hs --json
+  check "  --json: known, with no file" is \
+    "$(hs_value deleted_open_files status) $(hs_value deleted_open_files files) $(hs_value deleted_open_files length_bytes) $(hs_value deleted_open_files largest)" \
+    '"ok" 0 0 []'
+  SATELLITES_PS=$T/no-such-tool hs
+  check "lsof lists no deleted file, and ps is missing: unknown, with the reason, and not none" has "$T/out" \
+    "^== deleted files still open: unknown: ps is not on this Mac, so this run cannot show that it sees the other processes of this Mac$"
+  check "  the last line says that a reading is unknown" has "$T/out" "^satellites hidden-space: done; .* 1 reading is unknown\.$"
+  : >"$T/not-a-tool"
+  SATELLITES_PS=$T/not-a-tool hs
+  check "ps does not start, as inside a sandbox: unknown, with the reason" has "$T/out" \
+    "^== deleted files still open: unknown: ps did not start (Permission denied), so this run cannot show that it sees the other processes of this Mac$"
+  printf '%s\n' " 4242 $me S          00:01 /usr/bin/python3" " 4243 $me R          00:00 /bin/ps" | hs_tool ps
+  hs
+  check "ps lists the processes of the report, and no launchd: unknown, with the reason" has "$T/out" \
+    "^== deleted files still open: unknown: ps lists no launchd (process 1), so this run does not see the other processes of this Mac$"
+  hs --json
+  check "  --json: unknown, and no number" is \
+    "$(hs_value deleted_open_files status) $(hs_value deleted_open_files files) $(hs_value deleted_open_files length_bytes) $(hs_value deleted_open_files largest)" \
+    '"unknown" null null null'
+  hs_ps | hs_tool ps fail
+  hs
+  check "ps fails after it printed its table: unknown, and the table is not used" has "$T/out" \
+    "^== deleted files still open: unknown: ps failed (exit 1), so this run cannot show that it sees the other processes of this Mac$"
+  : | hs_tool ps
+  hs
+  check "ps prints nothing: unknown" has "$T/out" "^== deleted files still open: unknown: ps printed nothing, so this run cannot show"
+  hs_ps " 4248 $me ?E   soon (xctest)" | hs_tool ps
+  hs
+  check "a line of ps that the parser does not know: the whole table is unknown, and with it the reading" has "$T/out" \
+    "^== deleted files still open: unknown: ps printed something that this script does not know, so this run cannot show"
+  # What lsof lists is no total either, while the run cannot show that it sees every process.
+  { hs_proc 4242 xctest "$me" && hs_file 12 4194304 9001 0 /private/var/tmp/MyApp-tests/a.tmp; } | hs_tool lsof
+  printf '%s\n' " 4242 $me S          00:01 /usr/bin/xctest" | hs_tool ps
+  hs
+  check "lsof lists a deleted file, and ps lists no launchd: unknown, and the file is no total" has "$T/out" \
+    "^== deleted files still open: unknown: ps lists no launchd (process 1), so this run does not see the other processes of this Mac$"
+  check "  the file is not listed" hasnt "$T/out" "a.tmp"
+  hs_ps " 4242 $me S          00:01 /usr/bin/xctest" | hs_tool ps
+  hs
+  check "  with launchd in the table of ps, the same listing is a reading" has "$T/out" \
+    "^== deleted files still open: 4.0 MB by length (less than 0.1% of the disk), in 1 file$"
+}
+
+# The swap files on the disk, from `sysctl vm.swapusage`: how large they are, and how much of them is in use.
+test_hidden_space_swap_files() {
+  new_env hidden_space_swap_files
+  hs_usual
+  readings "vm.swapusage=total = 40960.00M  used = 30720.00M  free = 10240.00M  (encrypted)"
+  hs
+  check "40 GB of swap files, 30 GB of them in use: the size, its share of the disk of 1000 GB, and what is in use" has "$T/out" \
+    "^== swap files: 40.0 GB (4.0% of the disk), 30.0 GB of it in use$"
+  check "  the line under it says what they are, where they are, and what a person can do" has "$T/out" \
+    "^   macOS writes memory that does not fit in RAM to these files, .* They are on a volume of their own, which shares the space of the disk of macOS\. By hand: quit what uses much memory\. A restart of the Mac removes the swap files\.$"
+  hs --json
+  check "  --json has both in bytes" is "$(hs_value swap_files size_bytes) $(hs_value swap_files used_bytes)" "42949672960 32212254720"
+  check "  the share is the one of the size on the disk, not of what is in use" is "$(hs_value swap_files percent_of_disk)" 4.0
+  check "  and the status" is "$(hs_value swap_files status)" '"ok"'
+  readings "vm.swapusage=total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)"
+  hs
+  check "no swap file: the reading says none" has "$T/out" "^== swap files: none on the disk$"
+  readings vm.swapusage=
+  hs
+  check "sysctl cannot read the swap: unknown" has "$T/out" "^== swap files: unknown: sysctl failed (exit 1)$"
+  readings "vm.swapusage=total = 2.00G  used = 0.50G  free = 1.50G"
+  hs
+  check "a unit that sysctl is not known to print: unknown, not a guess" has "$T/out" \
+    "^== swap files: unknown: sysctl vm.swapusage printed something that this script does not know$"
+  readings "vm.swapusage=total = 5120,00M  used = 0,00M  free = 5120,00M  (encrypted)"
+  hs
+  check "a comma in the numbers, as sysctl prints them in some locales: unknown" has "$T/out" \
+    "^== swap files: unknown: sysctl vm.swapusage printed something that this script does not know$"
+}
+
+# --json: the same report in one object, in the shape that --help gives.
+test_hidden_space_json() {
+  new_env hidden_space_json
+  local me key
+  me=$(id -u)
+  hs_usual
+  { hs_proc 4242 xctest "$me" && hs_file 12 4194304 9001 0 /private/var/tmp/MyApp-tests/symbols.data; } | hs_tool lsof
+  hs_ps " 4242 $me ?E   07-03:00:00 (xctest)" | hs_tool ps
+  hs --json
+  check "--json exits 0" is "$?" 0
+  check "  nothing is on stderr" [ ! -s "$T/err" ]
+  python3 - "$T/out" >"$T/shape" 2>&1 <<'EOT'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+print("top:", " ".join(d), d["version"])
+print("disk:", " ".join(d["disk"]))
+for name, r in d["readings"].items():
+    print(f"{name}:", " ".join(r))
+r = d["readings"]
+print("other:", " ".join(r["deleted_open_files"]["other_volumes"]))
+print("largest:", " ".join(r["deleted_open_files"]["largest"][0]), "/", " ".join(r["deleted_open_files"]["largest"][0]["holders"][0]))
+print("in exit:", " ".join(r["deleted_open_files"]["in_exit"]), "/", " ".join(r["deleted_open_files"]["in_exit"]["processes"][0]))
+print("place:", " ".join(d["not_looked_at"][0]))
+print("texts:", all(isinstance(x[k], str) and x[k] for x in r.values() for k in ("means", "by_hand")) and bool(d["disk"]["means"]))
+print("statuses:", d["disk"]["status"], " ".join(x["status"] for x in r.values()))
+print("numbers:", r["symbol_cache"]["size_bytes"], r["symbol_cache"]["percent_of_disk"], r["symbol_cache"]["entries"],
+      r["deleted_open_files"]["length_bytes"], r["deleted_open_files"]["length_percent_of_disk"], r["deleted_open_files"]["files"],
+      r["swap_files"]["size_bytes"], r["swap_files"]["percent_of_disk"], r["swap_files"]["used_bytes"])
+print("order:", " ".join(d["largest_first"]))
+print("whys:", d["disk"]["why_unknown"], [x["why_unknown"] for x in r.values()])
+EOT
+  check "one object with a version, the disk, the readings, their order and what was not looked at" has "$T/shape" \
+    "^top: version disk readings largest_first not_looked_at 1$"
+  check "  the disk has its keys" has "$T/shape" "^disk: status mount_point size_bytes used_bytes free_bytes holds_macos why_unknown means$"
+  check "  symbol_cache has its keys" has "$T/shape" "^symbol_cache: status size_bytes percent_of_disk entries why_unknown means by_hand$"
+  check "  deleted_open_files: its numbers are named for what they are, lengths, and no key claims a bound" has "$T/shape" \
+    "^deleted_open_files: status length_bytes length_percent_of_disk files other_volumes in_exit largest why_unknown means by_hand$"
+  check "    the files on other volumes" has "$T/shape" "^other: files length_bytes$"
+  check "    a file in largest, and a process that holds it" has "$T/shape" \
+    "^largest: path length_bytes symbol_cache_file holders / pid command age_seconds why_unknown$"
+  check "    the processes in exit, with what they mean for the total, and one of them" has "$T/shape" \
+    "^in exit: processes means / pid command age_seconds$"
+  check "  swap_files" has "$T/shape" "^swap_files: status size_bytes percent_of_disk used_bytes why_unknown means by_hand$"
+  check "  a place that was not looked at" has "$T/shape" "^place: place by_hand$"
+  check "  every reading has the two halves of its line, in words, and the disk has its line" has "$T/shape" "^texts: True$"
+  check "  the statuses: all ok, and none is a warning" has "$T/shape" "^statuses: ok ok ok ok$"
+  check "  the numbers are those of the text: bytes, and percent of the disk" has "$T/shape" \
+    "^numbers: 1395864371 0.13 640 4194304 0.0 1 2147483648 0.2 537395200$"
+  check "  the order: the largest first" has "$T/shape" "^order: swap_files symbol_cache deleted_open_files$"
+  check "  nothing is unknown" has "$T/shape" "^whys: None \[None, None, None\]$"
+  "$S/hidden-space" --help >"$T/help" 2>&1
+  for key in version disk readings largest_first not_looked_at symbol_cache deleted_open_files swap_files status mount_point size_bytes used_bytes \
+    free_bytes holds_macos why_unknown means by_hand percent_of_disk entries length_bytes length_percent_of_disk files other_volumes in_exit \
+    processes largest path symbol_cache_file holders pid command age_seconds place; do
+    check "  --help names the key $key" grep -qw -- "$key" "$T/help"
+  done
+  check "  --help names no key that claims a bound, and calls no size at most" hasnt "$T/help" 'at_most\|"at most"'
+  check "  --help names no warning level, and no reading that the report does not have anymore" hasnt "$T/help" "WARNING\|warn_\|fseventsd\|stuck_in_exit\|own_entries\|--health"
+}
+
+# How the report ends, and what it leaves: it does not run as root; with a closed output, or a reader that went away,
+# it ends without a word and without a traceback; it asks its tools in a locale that it knows; it writes no file.
+test_hidden_space_output() {
+  new_env hidden_space_output
+  local me
+  me=$(id -u)
+  hs_usual
+  export SATELLITES_SYSCTL=$STUBS/hidden-tool
+  echo "total = 2048.00M  used = 512.50M  free = 1535.50M  (encrypted)" | hs_tool swap
+  # As root, the report would read for root: it refuses, as the other reports do.
+  : >"$STUB_STATE/calls"
+  python3 -B - "$S/hidden-space" >"$T/out" 2>"$T/err" <<'EOT'
+import importlib.machinery, importlib.util, os, sys
+path = sys.argv[1]
+sys.argv = [path]
+loader = importlib.machinery.SourceFileLoader("hidden_space", path)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hidden_space", loader))
+loader.exec_module(mod)
+os.geteuid = lambda: 0
+sys.exit(mod.main([]))
+EOT
+  check "run as root, the report refuses: exit 64, as the cleanup report does" is "$?" 64
+  check "  with the words of the other reports" is "$(cat "$T/err")" "satellites hidden-space: never run this as root"
+  check "  it printed no report" [ ! -s "$T/out" ]
+  check "  and asked no tool" [ ! -s "$STUB_STATE/calls" ]
+  "$S/hidden-space" --help >"$T/help" 2>&1
+  check "--help says who should run it, and what is then not seen" is \
+    "$(tr '\n' ' ' <"$T/help" | grep -c 'Run the report as the user whose space is missing: it reads as that user, and a file that only processes of other users hold is not seen\. It does not run as root (exit 64)\.')" 1
+  # A closed output.
+  "$S/hidden-space" >&- 2>"$T/err"
+  check "the output is closed (>&-): the report ends with exit 141" is "$?" 141
+  check "  without a word, and without a traceback" [ ! -s "$T/err" ]
+  check "  and it asked no tool for a report that nobody reads" [ ! -s "$STUB_STATE/calls" ]
+  "$S/hidden-space" --json >&- 2>"$T/err"
+  check "  --json too" is "$? $(wc -c <"$T/err" | tr -d ' ')" "141 0"
+  # A reader that went away before the report was written: the read end of the pipe is closed before the report starts.
+  hs_pipe() { # options... -> runs the report with a pipe as its output that nobody reads; its messages in $T/err
+    python3 -c 'import os, subprocess, sys
+r, w = os.pipe()
+os.close(r)
+sys.exit(subprocess.run(sys.argv[2:], stdout=w, stderr=open(sys.argv[1], "w")).returncode)' "$T/err" "$S/hidden-space" "$@"
+  }
+  hs_pipe
+  check "the reader of the report went away: exit 141, as a tool that the signal ended" is "$?" 141
+  check "  without a word, and without a traceback" [ ! -s "$T/err" ]
+  hs_pipe --json
+  check "  --json too" is "$? $(wc -c <"$T/err" | tr -d ' ')" "141 0"
+  hs_pipe --help
+  check "  and the help" is "$? $(wc -c <"$T/err" | tr -d ' ')" "141 0"
+  : >"$T/read-only"
+  "$S/hidden-space" 1<"$T/read-only" 2>"$T/err"
+  check "the output cannot be written: exit 1" is "$?" 1
+  check "  with one line that says so, and no traceback" is "$(cat "$T/err")" "satellites hidden-space: the report could not be written (Bad file descriptor)"
+  # The tools answer in the locale that the script knows, whatever the one of the caller is.
+  rm -f "$STUB_STATE/hidden-locale"
+  LC_ALL=de_DE.UTF-8 LANG=de_DE.UTF-8 hs
+  check "called in a German locale, the report asks each of its five tools in en_US.UTF-8" is \
+    "$(LC_ALL=C sort "$STUB_STATE/hidden-locale" | tr '\n' ';')" \
+    "df LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8;lsof LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8;ps LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8;symbolscache LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8;sysctl LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8;"
+  check "  and reads their answers" has "$T/out" "^== swap files: 2.0 GB (0.2% of the disk), 512.5 MB of it in use$"
+  # A path that the locale of the caller cannot print does not stop the report.
+  { hs_proc 4242 xctest "$me" && hs_file 12 4194304 9001 0 "/private/var/tmp/MyApp-tests/caf$(printf '\303\251').data"; } | hs_tool lsof
+  PYTHONIOENCODING=ascii hs
+  check "a path with a letter that the output of the caller does not hold: the report exits 0, without a traceback" is \
+    "$? $(wc -c <"$T/err" | tr -d ' ')" "0 0"
+  check "  and lists the file, with that letter as its number" has "$T/out" '^ *4.0 MB  /private/var/tmp/MyApp-tests/caf\\xe9.data$'
+  # The report writes nothing but its report: no bytecode of Python either.
+  PYTHONDONTWRITEBYTECODE='' PYTHONPYCACHEPREFIX=$T/pycache hs
+  check "the report writes no bytecode for its own code: none of it is in the folder that Python is given for bytecode" is \
+    "$(find "$T/pycache" -name 'satlib*' 2>/dev/null | wc -l | tr -d ' ')" 0
+  check "  and Python did write bytecode in that run, for its own modules: the look is at the right folder" [ -n "$(find "$T/pycache" -name '*.pyc' 2>/dev/null | head -1)" ]
+  # Its one setting.
+  : >"$STUB_STATE/calls"
+  config "HIDDEN_SPACE_TOOL_SECS=lots\n"
+  hs
+  check "a bad value of HIDDEN_SPACE_TOOL_SECS in the config file stops the report (exit 64)" is "$?" 64
+  check "  the message names the setting" has "$T/err" "^satellites hidden-space: HIDDEN_SPACE_TOOL_SECS must be a number, not 'lots'\. Nothing was done\.$"
+  check "  and there is no report" [ ! -s "$T/out" ]
+  rm "$HOME/.config/satellites/config"
+  HIDDEN_SPACE_TOOL_SECS=0 hs --json
+  check "HIDDEN_SPACE_TOOL_SECS=0: exit 64 too (a time limit of nothing would read nothing)" is "$?" 64
+  HIDDEN_SPACE_TOOL_SECS=-1 hs
+  check "HIDDEN_SPACE_TOOL_SECS=-1: exit 64" is "$?" 64
+  HIDDEN_SPACE_TOOL_SECS=1e30 hs
+  check "HIDDEN_SPACE_TOOL_SECS=1e30: exit 64 (it is no time limit anymore)" is "$?" 64
+  check "  the message says how much it may be" has "$T/err" \
+    "^satellites hidden-space: HIDDEN_SPACE_TOOL_SECS must be at most 1000000, not '1e30'\. Nothing was done\.$"
+  check "with a bad setting no tool was asked" [ ! -s "$STUB_STATE/calls" ]
+  config "HIDDEN_SPACE_TOOL_SECS=20 # more time\n"
+  : | hs_tool status hang
+  HIDDEN_SPACE_TOOL_SECS=1 hs_within 150
+  check "the environment wins over the config file: the time limit is the 1 second of the environment" has "$T/out" \
+    "^== symbol cache: unknown: symbolscache gave no answer within 1 second$"
+  config "HIDDEN_SPACE_TOOL_SECS=1.5 # less time\n"
+  hs_within 150
+  check "HIDDEN_SPACE_TOOL_SECS=1.5 in the config file: the time limit is 1.5 seconds" has "$T/out" \
+    "^== symbol cache: unknown: symbolscache gave no answer within 1.5 seconds$"
+}
+
+# The pages say what the report does, and no more. The run that docs/16 shows has the lines of the report word for word;
+# every headline for the report promises the three places that it reads; and the pages name the numbers of the deleted
+# files as the report does: lengths, with no word and no key that claims a bound.
+test_hidden_space_pages_say_what_the_report_does() {
+  new_env hidden_space_pages_say_what_the_report_does
+  local page=$REPO/docs/16-hidden-disk-space.md line missing=0 me means key f
+  me=$(id -u)
+  hs_usual
+  hs_ps " 4301 $me ?E   09-12:00:00 (xctest)" | hs_tool ps
+  hs
+  # The lines of the report that no reading changes: its first line, the line under the disk and under each reading,
+  # and the places that it did not look at.
+  { sed -n 1p "$T/out"; grep -e '^   df counts as used ' -e ' By hand: ' "$T/out"; sed -n '/^== not looked at: /,$p' "$T/out" | sed '$d'; } >"$T/fixed"
+  check "the report has 12 lines that no reading changes" is "$(wc -l <"$T/fixed" | tr -d ' ')" 12
+  while IFS= read -r line; do
+    grep -qxF -- "$line" "$page" || { missing=$((missing + 1)); echo "   not in docs/16: $line" >&2; }
+  done <"$T/fixed"
+  check "the run of the report that docs/16 shows has each of these lines, word for word" is "$missing" 0
+  means=$(sed -n 's/^   1 process of yours is in exit .* ago)\. //p' "$T/out")
+  check "  and what the report says of a process in exit" test -n "$means" -a "$(grep -cF -- "$means" "$page")" = 1
+  # The headlines: three places, and no promise to show where the disk space went.
+  check "the title of docs/16 promises the three places that the report reads" is "$(head -1 "$page" | grep -c '^# .*three places')" 1
+  check "  so does the row of the README" is "$(grep -c '^| .* | \*\*[^*]*three places[^*]*\*\* | .*`satellites hidden-space`' "$REPO/README.md")" 1
+  check "  the entry of the CHANGELOG" is "$(grep -c '^- \*\*A report of [^*]*three places[^*]*\*\*' "$REPO/CHANGELOG.md")" 1
+  check "  the line of satellites help" is "$("$REPO/bin/satellites" help | grep -c '^  hidden-space  *a report of .*three places')" 1
+  check "  the row of the command list in docs/14" is "$(grep -c '^| \[hidden-space\](\.\./scripts/hidden-space) | [^|]*three places' "$REPO/docs/14-install-and-commands.md")" 1
+  check "  and the first line of the help of the report" is "$("$S/hidden-space" --help | head -1 | grep -c 'three places')" 1
+  check "no page, and no help text, promises to show where the disk space went" is \
+    "$(cd "$REPO" && grep -l 'See where the disk space went' README.md CHANGELOG.md SETUP.md AGENTS.md CONTRIBUTING.md docs/*.md bin/satellites scripts/* 2>/dev/null | tr '\n' ' ')" ""
+  check "  the question of the person is still the title of the section in AGENTS.md" has "$REPO/AGENTS.md" "^## The person asked you where the disk space went$"
+  # The numbers of the deleted files are lengths in the pages too.
+  hs --json
+  for key in length_bytes length_percent_of_disk in_exit; do
+    check "the key $key of the deleted files is in --json, and docs/16 names it" test "$(hs_value deleted_open_files "$key" 2>/dev/null | grep -c .)" -ge 1 -a \
+      "$(grep -c "\`$key\`" "$page")" -ge 1
+  done
+  check "  AGENTS.md names in_exit too" has "$REPO/AGENTS.md" '`in_exit`'
+  for f in README.md AGENTS.md SETUP.md docs/09-health-check-and-logging.md docs/14-install-and-commands.md docs/15-known-limits.md \
+    docs/16-hidden-disk-space.md scripts/hidden-space; do
+    check "$f names no key that claims a bound, and calls no size of a deleted file \"at most\"" is \
+      "$(tr '\n' ' ' <"$REPO/$f" | grep -c 'at_most\|"at  *most"')" 0
+    check "  and it does not say that a holder in exit is marked" is "$(tr '\n' ' ' <"$REPO/$f" | grep -c 'in exit is marked\|marked "in exit"\|marks as "in exit"')" 0
+  done
+  check "the release notes of this version do not call the size of a deleted file \"at most\" either" is \
+    "$(awk -v v="$(cat "$REPO/VERSION")" '$0 ~ "^## \\[" v "\\]" { on = 1; next } on && /^## \[/ { exit } on' "$REPO/CHANGELOG.md" | tr '\n' ' ' | grep -c 'at_most\|"at  *most"')" 0
+}
+
+# The health check runs nothing of hidden-space. `health -q` prints the same bytes and ends with the same exit code as
+# before there was such a report. Where the full report says that the disk is low, it has one line that points to
+# `satellites hidden-space`; it has no such line otherwise, and its verdict line and exit code are as they were.
+test_health_points_to_hidden_space() {
+  new_env health_points_to_hidden_space
+  local gb=1073741824 v line pointer
+  pointer="   The disk is low. If the sizes of your folders do not add up to the space that is gone: satellites hidden-space (a report; it only reads)"
+  hs_health() { # load compressed-GB pressure-level low-free-GB stop-free-GB [-q] -> health-check on a Mac with 8 cores and 16 GB of RAM
+    readings hw.ncpu=8 "hw.memsize=$((16 * gb))" "vm.loadavg={ $1 1.00 1.00 }" "vm.compressor_bytes_used=$(($2 * gb))" \
+      "kern.memorystatus_vm_pressure_level=$3" "vm.swapusage=total = 1024.00M  used = 0.00M  free = 1024.00M  (encrypted)"
+    HEALTH_LOW_FREE_GB=$4 HEALTH_STOP_FREE_GB=$5 "$S/health-check" ${6:+"$6"} </dev/null >"$T/out" 2>"$T/err"
+  }
+  # The verdicts, each with its exit code, the readings that give it, and its line as it was before hidden-space.
+  hs_verdicts() {
+    printf '%s\n' "0 1.00 1 1 0 0 verdict: OK" "1 9.00 1 1 0 0 verdict: WAIT (load 9.00)" "2 25.00 1 1 0 0 verdict: STOP (load 25.00)" \
+      "2 1.00 9 1 0 0 verdict: STOP (memory: compressed 9.0 GB, pressure normal)" "3 1.00 1 7 0 0 verdict: UNKNOWN (could not read: pressure-level)"
+  }
+  : >"$STUB_STATE/calls"
+  while read -r v; do
+    # shellcheck disable=SC2086 # the exit code, the five readings, then the words of the line
+    set -- $v
+    line=${v#"$1 $2 $3 $4 $5 $6 "}
+    printf '%s\n' "$line" >"$T/want"
+    hs_health "$2" "$3" "$4" "$5" "$6" -q
+    check "health -q exits $1, as before" is "$?" "$1"
+    check "  and prints '$line' and nothing else, byte for byte" cmp -s "$T/out" "$T/want"
+    check "  nothing is on stderr" [ ! -s "$T/err" ]
+    hs_health "$2" "$3" "$4" "$5" "$6"
+    check "the full report exits $1, as before" is "$?" "$1"
+    check "  and ends with the verdict line '$line'" is "$(tail -1 "$T/out")" "$line"
+    check "  the disk is not low: no line points to hidden-space" hasnt "$T/out" "hidden-space"
+  done < <(hs_verdicts)
+  hs_health 1.00 1 1 99999999 0 -q
+  check "health -q on a disk that is low exits 4, as before" is "$?" 4
+  check "  with the line of before" has "$T/out" "^verdict: LOW-DISK (disk: [0-9]* GB free; waiting does not free it: satellites cleanup)$"
+  check "  and nothing else: no line that points to hidden-space" is "$(wc -l <"$T/out" | tr -d ' ')" 1
+  hs_health 1.00 1 1 99999999 99999999 -q
+  check "health -q on a disk that is below the STOP line exits 2, as before" is "$?" 2
+  check "  with the line of before, and nothing else" is "$(wc -l <"$T/out" | tr -d ' ') $(grep -c '^verdict: STOP (disk: [0-9]* GB free)$' "$T/out")" "1 1"
+  HEALTH_STOP_LOAD=high "$S/health-check" -q >"$T/out" 2>"$T/err"
+  check "a bad HEALTH_* setting stops health -q with exit 64, as before" is "$?" 64
+  check "  with no verdict" [ ! -s "$T/out" ]
+  check "  and the message of before" is "$(cat "$T/err")" "satellites health: HEALTH_WAIT_LOAD and HEALTH_STOP_LOAD must be numbers. Nothing was done."
+  # The full report on a disk that is low: one line under the disk line.
+  hs_health 1.00 1 1 99999999 0
+  check "the full report on a disk that is low exits 4, as before" is "$?" 4
+  check "  it ends with the verdict line of before" has "$T/out" "^verdict: LOW-DISK (disk: [0-9]* GB free; waiting does not free it: satellites cleanup)$"
+  check "  and that line is its last one" is "$(tail -1 "$T/out" | cut -c1-18)" "verdict: LOW-DISK "
+  check "  one line points to satellites hidden-space" is "$(grep -c 'hidden-space' "$T/out") $(grep -cxF -- "$pointer" "$T/out")" "1 1"
+  check "  right under the line for the disk" is "$(grep -A1 '^== disk: ' "$T/out" | tail -1)" "$pointer"
+  hs_health 1.00 1 1 99999999 99999999
+  check "the full report on a disk below the STOP line exits 2, with that line too" is "$? $(grep -cxF -- "$pointer" "$T/out")" "2 1"
+  check "  and the verdict line of before" is "$(tail -1 "$T/out" | sed 's/[0-9][0-9]* GB/N GB/')" "verdict: STOP (disk: N GB free)"
+  hs_health 9.00 1 1 99999999 0
+  check "a busy Mac whose disk is low too: WAIT (exit 1), and the report, which names the disk in its verdict, has the line" is \
+    "$? $(grep -cxF -- "$pointer" "$T/out")" "1 1"
+  hs_health 1.00 1 1 0 99999999
+  check "a STOP line above the LOW-DISK line: the disk is low by it, and the line is there" is "$? $(grep -cxF -- "$pointer" "$T/out")" "2 1"
+  HEALTH_STOP_LOAD=high "$S/health-check" >"$T/out" 2>"$T/err"
+  check "a bad HEALTH_* setting stops the full report with exit 64 too, before any line" test "$?" = 64 -a ! -s "$T/out"
+  check "health asked no tool of hidden-space in all these runs: it runs nothing of that report" [ ! -s "$STUB_STATE/calls" ]
+  check "  and the script of health does not name the script of hidden-space as a command to run" is \
+    "$(grep -v '^#' "$S/health-check" | grep -c 'hidden-space"\|/hidden-space')" 0
+  # A setting of hidden-space in the config file is a setting for the shell scripts too: it stops none of them.
+  config "HIDDEN_SPACE_TOOL_SECS=5\n"
+  hs_health 1.00 1 1 0 0 -q
+  check "HIDDEN_SPACE_TOOL_SECS in the config file: health -q still exits 0" is "$?" 0
+  check "  with its verdict" is "$(cat "$T/out")" "verdict: OK"
 }
 
 test_doc_links() {
@@ -8061,6 +9274,52 @@ test_workflows() {
   check "  with a round in which one part failed (exit 1), the step fails" [ "$?" -ne 0 ]
   check "    though the round deleted the folder: the step looks at the exit code and at the lines that start with failed" \
     test "$(grep -c " done: deleted 1 item, .* 1 failed \| failed  *simulators that jobs left behind " "$(aclog)")" = 2
+
+  # The step of the hidden-space report runs here as the workflow gives it. On the runner it asks the real tools of
+  # macOS; here it asks what the test names. It must pass on a Mac where no tool gives an answer that the script
+  # knows, so that the disk and every reading are unknown, and it must fail when the report fails, or prints
+  # something that is not JSON with the disk and the three readings.
+  hidden_step() { # [folder] -> runs the step, with that folder first in PATH; its output is in $T/out
+    mkdir -p "$T/runner"
+    awk '/^      - name: Hidden space report / { on = 1; next } on && /^      - name: / { exit } on && /^        run: \|$/ { body = 1; next } body' "$W/install.yml" |
+      sed -e 's/^          //' >"$T/step.sh"
+    [ -s "$T/step.sh" ] || return 70
+    RUNNER_TEMP=$T/runner PATH="${1:+$1:}$REPO/bin:$PATH" bash -eo pipefail "$T/step.sh" >"$T/out" 2>&1
+  }
+  new_env workflows_hidden_space
+  local good
+  check "install.yml runs the report of hidden space in one step" is "$(grep -c '^      - name: Hidden space report ' "$W/install.yml")" 1
+  check "  from the clone, and not after the Homebrew install: a released version may not have the command" is \
+    "$(awk '/^  homebrew:$/ { on = 1; next } on && /^  [a-z]/ { exit } on' "$W/install.yml" | grep -c 'hidden-space')" 0
+  SATELLITES_SYMBOLSCACHE=$T/no-such-tool SATELLITES_LSOF=$T/no-such-tool SATELLITES_PS=$T/no-such-tool SATELLITES_DF=$T/no-such-tool \
+    SATELLITES_SYSCTL=$T/no-such-tool hidden_step
+  check "the step of the hidden-space report in install.yml, on a Mac where every tool is missing: it passes" is "$?" 0
+  check "  the report ran as text, and says that every reading is unknown" has "$T/out" \
+    "^satellites hidden-space: done; nothing was changed\. All 3 readings are unknown\.$"
+  check "  and as JSON: the step read the status of the disk and of each of the three readings, unknown" is "$(count "$T/out" "^[a-z_]*: unknown$")" 4
+  hs_usual
+  hidden_step
+  check "  with tools that answer, the step passes too" is "$?" 0
+  check "    and names each status" is "$(grep '^[a-z_]*: ok$' "$T/out" | tr '\n' ';')" "disk: ok;symbol_cache: ok;deleted_open_files: ok;swap_files: ok;"
+  mkdir -p "$T/bin"
+  # shellcheck disable=SC2016 # the text of the stand-in, which expands these itself
+  printf '%s\n' '#!/bin/sh' 'case "$*" in *--json*) printf "%s\n" "$STUB_HIDDEN_JSON" ;; *) echo "a report" ;; esac' \
+    'exit "${STUB_HIDDEN_CODE:-0}"' >"$T/bin/satellites"
+  chmod +x "$T/bin/satellites"
+  good='{"version": 1, "disk": {"status": "unknown"}, "readings": {"symbol_cache": {"status": "unknown"}, "deleted_open_files": {"status": "ok"},'
+  good="$good \"swap_files\": {\"status\": \"ok\"}}}"
+  STUB_HIDDEN_JSON=$good hidden_step "$T/bin"
+  check "the step with a stand-in for satellites that prints the disk and the three readings (ok, unknown): it passes" is "$?" 0
+  STUB_HIDDEN_JSON=$good STUB_HIDDEN_CODE=64 hidden_step "$T/bin"
+  check "  a report that fails (exit 64, a bad setting) fails the step" [ "$?" -ne 0 ]
+  STUB_HIDDEN_JSON="== symbol cache: unknown" hidden_step "$T/bin"
+  check "  so does a --json that prints something that is no JSON" [ "$?" -ne 0 ]
+  STUB_HIDDEN_JSON='{"version": 1, "disk": {"status": "ok"}, "readings": {"symbol_cache": {"status": "unknown"}}}' hidden_step "$T/bin"
+  check "  JSON without one of the three readings" [ "$?" -ne 0 ]
+  STUB_HIDDEN_JSON=${good/\"disk\": \{\"status\": \"unknown\"\}, /} hidden_step "$T/bin"
+  check "  JSON without the disk" [ "$?" -ne 0 ]
+  STUB_HIDDEN_JSON=${good/\"ok\"/\"warning\"} hidden_step "$T/bin"
+  check "  and a reading whose status is neither ok nor unknown" [ "$?" -ne 0 ]
 
   # The install check runs `satellites health`, whose exit code is its verdict: 0 to 4. Each
   # step that runs it must pass for those five, and fail for every other code (a bad setting, a
@@ -8468,7 +9727,11 @@ all="protected_config_variants config_parsing config_paths config_keys config_ex
   build_folder_marker auto_cleanup_folders auto_cleanup_in_use auto_cleanup_sims auto_cleanup_xcode auto_cleanup_parts auto_cleanup_chain auto_cleanup_command
   auto_cleanup_invariant auto_cleanup_checkouts
   setup_and_undo setup_folders setup_safety setup_undo_checks setup_options setup_protect_existing setup_protect_unavailable
-  setup_modes setup_auto_cleanup setup_shells log_rotation version_agrees dispatcher health_verdicts free_space_number health_and_logger help doc_links
+  setup_modes setup_auto_cleanup setup_shells log_rotation version_agrees dispatcher health_verdicts free_space_number health_and_logger
+  health_points_to_hidden_space hidden_space_frame hidden_space_reads_symbol_cache hidden_space_unknown_is_no_number
+  hidden_space_bounds_its_tools hidden_space_counts_deleted_file_once hidden_space_counts_processes_in_exit hidden_space_none_seen
+  hidden_space_swap_files hidden_space_json
+  hidden_space_output hidden_space_pages_say_what_the_report_does help doc_links
   formula workflows
   setup_md privacy_scan privacy_words privacy_history runner"
 case ${1:-} in

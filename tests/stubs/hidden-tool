@@ -1,0 +1,71 @@
+#!/bin/bash
+# Test stub for the five tools that `satellites hidden-space` reads: symbolscache, lsof, ps, df
+# and sysctl. tests/run.sh names it for the first four (SATELLITES_SYMBOLSCACHE, SATELLITES_LSOF,
+# SATELLITES_PS, SATELLITES_DF), and a test can name it for sysctl (SATELLITES_SYSCTL). It never
+# runs the real tool. It tells the tool by the options of the call, and it knows only the calls
+# that read: any other call (symbolscache list or delete, for one) is logged, and fails with
+# exit 64.
+# It prints the file that the test wrote for the call (the helper `hs_tool` in tests/run.sh):
+# $STUB_STATE/hidden/status (symbolscache), lsof, ps, df and swap (sysctl). Without that file it
+# prints nothing. <file>.how says how it answers:
+#   fail      it prints the file, and then exits 1
+#   hang      it prints nothing, and stays for 60 seconds, unless something ends it before
+#   slow N    it prints the file after N seconds
+#   flood     it prints the file again and again, 64 MB of it, and then stays for 60 seconds
+#   drip      it prints the file once a fifth of a second, for 60 seconds, unless something ends it before
+#   input     it reads its input to the end, and then prints the file
+#   closed    it prints the file, closes its output, and stays for 60 seconds
+#   child     it prints the file and ends, and leaves a child that holds its output open for
+#             60 seconds (the process id of the child is in <file>.child)
+#   meet N    it waits until N tools wait like it, at the same time, and then prints the file
+# In each of these ways but fail, its process id is in <file>.pid. It writes down the locale
+# that each call got ($STUB_STATE/hidden-locale).
+case "$*" in
+  status) tool=symbolscache what=status ;;
+  "-nP -w +c 0 +L1 -F pcuftDsikn") tool=lsof what=lsof ;;
+  "-Aww -o pid=,uid=,state=,etime=,comm=") tool=ps what=ps ;;
+  "-kP $HOME") tool=df what=df ;;
+  "-n vm.swapusage") tool=sysctl what=swap ;;
+  *)
+    echo "hidden-tool (no call that reads) $*" >>"$STUB_STATE/calls"
+    echo "hidden-tool stub: hidden-space must not make this call: $*" >&2
+    exit 64 ;;
+esac
+echo "$tool $*" >>"$STUB_STATE/calls"
+echo "$tool LC_ALL=${LC_ALL:-} LANG=${LANG:-}" >>"$STUB_STATE/hidden-locale"
+file=$STUB_STATE/hidden/$what
+how=$(cat "$file.how" 2>/dev/null)
+text() { [ ! -f "$file" ] || cat "$file"; }
+[ -z "$how" ] || [ "$how" = fail ] || echo $$ >"$file.pid"
+case $how in
+  hang) exec sleep 60 ;;
+  slow\ *) sleep "${how#slow }" ;;
+  flood)
+    yes "$(text)" | head -c 67108864
+    exec sleep 60 ;;
+  drip)
+    n=0
+    while [ "$n" -lt 300 ]; do
+      text
+      sleep 0.2
+      n=$((n + 1))
+    done
+    exit 0 ;;
+  input) cat >/dev/null ;;
+  closed) text; exec >&-; exec sleep 60 ;;
+  child)
+    text
+    sleep 60 &
+    echo $! >"$file.child"
+    exit 0 ;;
+  meet\ *)
+    mkdir -p "$STUB_STATE/hidden/met" && : >"$STUB_STATE/hidden/met/$what"
+    n=0
+    while [ "$(find "$STUB_STATE/hidden/met" -type f | wc -l)" -lt "${how#meet }" ] && [ "$n" -lt 600 ]; do
+      sleep 0.1
+      n=$((n + 1))
+    done ;;
+esac
+text
+[ "$how" != fail ] || exit 1
+exit 0

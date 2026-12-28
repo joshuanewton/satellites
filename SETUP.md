@@ -310,6 +310,10 @@ report is what they need next. Any other exit code is a failed command: the
 second line then says so, skips the cleanup report and fails, so stop there
 (rule 7).
 
+When the disk is low, the report of `satellites health` has a line that
+points to `satellites hidden-space`. It changes no verdict. Show that line
+to the person, and say that the command is a report, and only reads.
+
 `satellites cleanup` only reports; it never deletes. Show its "would-delete"
 lines and the "by hand" command under each. Do not run any of those commands
 unless the person asks for that one item after reading its line.
@@ -356,6 +360,12 @@ Leave out the rows for steps that did not happen. Then give the next steps:
   folder goes to the Trash, and the space comes free when
   the person empties it (`docs/07-storage-cleanup.md` says how on a Mac
   without a screen).
+- When the sizes of the folders do not add up to the space that is gone, run
+  `satellites hidden-space`. It only reads, and shows disk space in three
+  places that a listing of your own folders does not show: the symbol cache
+  of macOS, deleted files that processes still have open, and the swap
+  files (`docs/16-hidden-disk-space.md`). What to do about a reading is the
+  person's choice.
 - Queue and limit heavy agent jobs: see "Queue builds and limit test runs" in
   `docs/14-install-and-commands.md`, and the agent brief in
   `docs/11-background-agents.md`.
