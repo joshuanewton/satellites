@@ -114,7 +114,9 @@ email address as a commit's author are fine.
   are in `tests/stubs`; add a case to `tests/run.sh`. A test ages a file with
   `touch`, which cannot make its ctime old: in the Python processes of the
   tests the ctime of a file reads as its mtime
-  (`tests/fixtures/ctime/sitecustomize.py`, through `PYTHONPATH`).
+  (`tests/fixtures/ctime/sitecustomize.py`, through `PYTHONPATH`). The
+  install check runs on a real disk, without it: its round keeps what
+  `touch` aged.
 
 ## Rules for pages
 

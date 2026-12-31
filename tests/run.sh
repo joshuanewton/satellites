@@ -81,7 +81,8 @@ new_env() { # name -> a fresh fake HOME and stub state; clears every setting; cd
   # test_heavy_slot_disk sets its own line.
   export HEAVY_MIN_FREE_GB=0
   # The tests age files with touch, which cannot make the ctime of a file old: in their Python processes the ctime of a
-  # file reads as its mtime (tests/fixtures/ctime/sitecustomize.py). test_auto_cleanup_ctime runs a round without it.
+  # file reads as its mtime (tests/fixtures/ctime/sitecustomize.py). test_auto_cleanup_ctime runs a round without it, and
+  # so does test_workflows, with the step of the install check.
   export PYTHONPATH=$REPO/tests/fixtures/ctime
   cd "$T" || exit 1 # a relative path that a script wrongly uses lands here, inside tests/.tmp
 }
@@ -10159,8 +10160,11 @@ test_workflows() {
   check "install.yml installs the automatic cleanup from the clone" has "$W/install.yml" "^ *satellites setup --auto-cleanup$"
   check "  it checks that the LaunchAgent is loaded" has "$W/install.yml" "agent auto-cleanup: installed, loaded, deletes the build output in the build folders that Satellites made, and leftover job simulators"
   check "  it starts one round with launchctl kickstart" has "$W/install.yml" "launchctl kickstart .*local.satellites.auto-cleanup"
-  check "  and waits for the last line of that round in the log" grep -qF "grep -q ' done: deleted ' \"\$log\"" "$W/install.yml"
-  check "  it makes a build folder of Satellites that is old enough to go" grep -qF 'old=$(cd "$RUNNER_TEMP/MyApp" && satellites build-folder)' "$W/install.yml"
+  check "  and waits until launchd shows that the round ended" grep -qF "grep -Eq 'last (exit code = [0-9]|terminating signal = )' \"\$RUNNER_TEMP/job.txt\"" "$W/install.yml"
+  check "    with no count of its own, as long as a busy runner takes: the time limit of the job ends a round that hangs" is \
+    "$(awk '/^      - name: Automatic cleanup / { on = 1; next } on && /^      - name: / { exit } on && /seq / { s = 1 } END { print s + 0 }' "$W/install.yml") $(
+      awk '/^  clone:$/ { on = 1; next } on && /^  [a-z]/ { exit } on && /^    timeout-minutes: [0-9]+$/ { print "limit" }' "$W/install.yml")" "0 limit"
+  check "  it makes a build folder of Satellites, dated years back with touch" grep -qF 'old=$(cd "$RUNNER_TEMP/MyApp" && satellites build-folder)' "$W/install.yml"
   check "  and next to it a folder that Satellites did not make" grep -qF 'kept=$HOME/.derived/not-made-by-satellites' "$W/install.yml"
   check "  it never opts in to Xcode's own caches" hasnt "$W/install.yml" "xcode-caches"
   check "  undo checks that it is gone, like the other LaunchAgents" has "$W/install.yml" \
@@ -10192,33 +10196,52 @@ test_workflows() {
 
   # The step of the automatic cleanup runs here as the workflow gives it, in the fake home folder. Its launchctl is
   # a stand-in: kickstart runs one round with the arguments of the LaunchAgent's file, and print shows the exit code
-  # of that round. The step must pass when the round deletes the one folder and keeps the other, and must fail when
-  # a part of the round failed.
+  # of that round. The step runs, as on the runner, without the stand-in for the ctime (PYTHONPATH), and so does the
+  # round, to which launchd gives none of the variables of the step: both read the real ctime of each file. touch
+  # cannot make that date old, so the step must pass when the round keeps the build output that touch dated years
+  # back, and the folder next to it, and the dry run of the step, which names the stand-in itself, names that build
+  # folder. It must fail when a part of the round failed.
   cleanup_step() { # -> runs the step; its output is in $T/out
     mkdir -p "$T/bin" "$T/runner"
     printf '%s\n' '#!/bin/bash' 'plist=$HOME/Library/LaunchAgents/local.satellites.auto-cleanup.plist' 'case $1 in' '  kickstart)' '    args=() n=0' \
       '    while a=$(/usr/bin/plutil -extract "ProgramArguments.$n" raw -o - "$plist" 2>/dev/null); do args+=("$a") && n=$((n + 1)); done' \
-      '    HEALTH_LOW_FREE_GB=0 "${args[@]}" >/dev/null 2>&1' '    echo "$?" >"$STUB_STATE/round-exit" ;;' \
+      '    HEALTH_LOW_FREE_GB=0 env -u PYTHONPATH "${args[@]}" >/dev/null 2>&1' '    echo "$?" >"$STUB_STATE/round-exit" ;;' \
       '  print) printf "\tlast exit code = %s\n" "$(cat "$STUB_STATE/round-exit" 2>/dev/null || echo "(never exited)")" ;;' 'esac' >"$T/bin/launchctl"
     chmod +x "$T/bin/launchctl"
     awk '/^      - name: Automatic cleanup / { on = 1; next } on && /^      - name: / { exit } on && /^        run: \|$/ { body = 1; next } body' "$W/install.yml" |
       sed -e 's/^          //' -e "s#^\( *\)launchctl #\1\"$T/bin/launchctl\" #" >"$T/step.sh"
     # Never the real launchctl: every call of the step must name the stand-in, which is first in PATH too.
     [ -s "$T/step.sh" ] && ! sed "s#\"$T/bin/launchctl\"##g" "$T/step.sh" | grep -q launchctl || return 70
-    RUNNER_TEMP=$T/runner PATH="$T/bin:$REPO/bin:$PATH" bash -eo pipefail "$T/step.sh" >"$T/out" 2>&1
+    RUNNER_TEMP=$T/runner GITHUB_WORKSPACE=${STEP_WORKSPACE:-$REPO} PATH="$T/bin:$REPO/bin:$PATH" env -u PYTHONPATH bash -eo pipefail "$T/step.sh" >"$T/out" 2>&1
   }
   new_env workflows_cleanup
   cleanup_step
-  check "the step of the automatic cleanup in install.yml, with a round that deletes its one build folder and keeps the folder next to it: it passes" is "$?" 0
-  check "  the round ran with --apply, as the LaunchAgent's file starts it, and deleted that folder" has "$(aclog)" " deleted .* $HOME/.derived/MyApp-[0-9a-f]* (build output in a build folder that Satellites made, idle "
-  check "  the build folder itself is still there, with its origin file" [ -f "$(echo "$HOME"/.derived/MyApp-*)/.satellites-build" ]
+  check "the step of the automatic cleanup in install.yml, with a round that reads the real ctime: it passes" is "$?" 0
+  check "  the round ran with --apply, as the LaunchAgent's file starts it, and deleted nothing" has "$(aclog)" " done: deleted 0 items, "
+  check "  the build output that touch dated years back is still there: its ctime is of now" [ -f "$(echo "$HOME"/.derived/MyApp-*)/Build/Products/app" ]
+  check "  so is the origin file of the build folder" [ -f "$(echo "$HOME"/.derived/MyApp-*)/.satellites-build" ]
   check "  and the folder that Satellites did not make, with its build output" [ -f "$HOME/.derived/not-made-by-satellites/Build/Products/app" ]
+  check "  the dry run of the step, which reads the ctime as the mtime, names the build folder: the ctime alone kept it" has "$T/out" \
+    "^would-delete .* $HOME/.derived/MyApp-[0-9a-f]* (build output in a build folder that Satellites made, idle "
+  # A runner too busy to list the processes (lsof) within the time limit of that list: the dry run says so for the build
+  # folders that Satellites made, and names no folder. It lists them only for an idle folder, so the step passes. Here
+  # the workspace of the step holds a stand-in for the ctime that also makes lsof time out, in the dry run alone.
+  new_env workflows_cleanup_busy
+  mkdir -p "$T/workspace/tests/fixtures/ctime"
+  printf '%s\n' 'import os, runpy, subprocess' 'runpy.run_path(os.environ["STUB_CTIME"])' '_run = subprocess.run' '' '' \
+    'def _busy(args, *more, **options):' '    if args[:1] == ["/usr/sbin/lsof"]:' '        raise subprocess.TimeoutExpired(args, options.get("timeout"))' \
+    '    return _run(args, *more, **options)' '' '' 'subprocess.run = _busy' >"$T/workspace/tests/fixtures/ctime/sitecustomize.py"
+  STUB_CTIME=$REPO/tests/fixtures/ctime/sitecustomize.py STEP_WORKSPACE=$T/workspace cleanup_step
+  check "  on a runner too busy to list the processes for the dry run in time, the step passes too" is "$?" 0
+  check "    the dry run said so, for the build folders that Satellites made" has "$T/out" \
+    "^failed .* build folders that Satellites made (ScanFailed: process scan failed: .* timed out after 120 seconds; "
+  check "    and named no folder" hasnt "$T/out" "^would-delete "
   new_env workflows_cleanup_failed
   mkdir -p "$HOME/.cache/satellites/sims" && printf '\377\376 not text\n' >"$HOME/.cache/satellites/sims/$JOB"
   cleanup_step
   check "  with a round in which one part failed (exit 1), the step fails" [ "$?" -ne 0 ]
-  check "    though the round deleted the folder: the step looks at the exit code and at the lines that start with failed" \
-    test "$(grep -c " done: deleted 1 item, .* 1 failed \| failed  *simulators that jobs left behind " "$(aclog)")" = 2
+  check "    though the round kept the build folder: the step looks at the exit code and at the lines that start with failed" \
+    test "$(grep -c " done: deleted 0 items, .* 1 failed \| failed  *simulators that jobs left behind " "$(aclog)")" = 2
 
   # The step of the hidden-space report runs here as the workflow gives it. On the runner it asks the real tools of
   # macOS; here it asks what the test names. It must pass on a Mac where no tool gives an answer that the script

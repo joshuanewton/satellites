@@ -70,6 +70,11 @@ fake home folder; no round with them has run on a real Mac
   written, and also for a lock of the rounds that cannot be taken. Status
   and the dry run of setup, which now reads the settings, say when a round
   stops at a setting, cannot write its log or cannot take its lock.
+- **The install check expects a round that keeps.** `touch` dates the
+  build output there years back, but cannot set back its ctime, so the
+  round that launchd runs must keep it and delete nothing. A dry run that
+  reads the ctime as the mtime, as the tests do, must name that build
+  folder. The check waits for the round as long as the runner takes.
 
 ### Fixed
 

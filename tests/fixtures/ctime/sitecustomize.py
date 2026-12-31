@@ -2,7 +2,8 @@
 PYTHONPATH). The tests age a file with touch, which sets the date of the change of its content (mtime). The date of
 the change of its record (ctime) is set by the kernel, always to now: no test can make it old. The automatic cleanup
 counts the newer of the two dates, so here the ctime of a file reads as its mtime, and a file that a test aged looks
-old. The test of the ctime itself (test_auto_cleanup_ctime) runs a round without this folder."""
+old. The test of the ctime itself (test_auto_cleanup_ctime) runs a round without this folder. The install check
+(.github/workflows/install.yml) names this folder for one dry run on a real disk."""
 import os
 
 _KEEP = ("st_mode", "st_ino", "st_dev", "st_nlink", "st_uid", "st_gid", "st_size")

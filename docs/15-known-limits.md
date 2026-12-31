@@ -14,9 +14,11 @@ One check uses real tools. For every pull request and every push to `main`,
 the install check runs on a clean `macos-latest` runner: the read-only
 commands, the report of `satellites hidden-space` as text and as JSON, one
 `job-sim run`, `setup` twice, one round of the automatic
-cleanup that launchd starts (it must delete the build output of one aged
-build folder from `satellites build-folder`, keep that folder and a file at
-its top, leave the folder next to it alone, and end with exit 0)
+cleanup that launchd starts (it must keep the build output of a build
+folder from `satellites build-folder` whose files `touch` dated years back,
+leave the folder next to it alone, delete nothing, and end with exit 0; a
+dry run that reads the ctime of a file as its mtime, as the tests do, must
+name that build folder)
 and `undo --apply` with the real `launchctl`, and `xcodebuild -version`
 through the build lock. One run by
 hand on one Mac, with version 0.1.0, also covered a slim job simulator and the
@@ -45,7 +47,9 @@ not for long:
   (`xcodebuild -version` takes none).
 - **The automatic cleanup** has had no long run on a real Mac. Its tests use
   a fake home folder and stub commands, and the install check lets launchd
-  run one round of it. The eight folders that it deletes in a build folder
+  run one round of it, which deletes nothing there: `touch` cannot make the
+  ctime of a file old, so the build output that the check makes is not idle.
+  The eight folders that it deletes in a build folder
   are named after what Xcode writes there; the tests make folders of those
   names themselves, so no test has shown them against the build folder of
   a real build, and how much of such a folder they hold has not been
@@ -56,7 +60,8 @@ not for long:
   added to it, `KEEP_FREE_GB` and the folders that you list
   (`AUTO_CLEANUP_BUILD_ROOTS`), has run in those tests only. The tests fake
   the free space of the disk, and they fake the ctime of a file as its
-  mtime; one test runs a round with the real ctime.
+  mtime; two tests run a round with the real ctime, one of them the step of
+  the install check.
 
 Nor have these run on a real Mac: `satellites cleanup delete` into the real
 Trash, memguard in acting mode as a LaunchAgent, a round of the automatic
