@@ -72,6 +72,9 @@ To change a value, set it in `~/.config/satellites/config`. Use
    space above the LOW-DISK line of `satellites health`; below it the
    [automatic cleanup](07-storage-cleanup.md#keep-your-disk-from-filling-up),
    if you opted in, deletes the build output in its build folders sooner.
+   To have it delete sooner, set `KEEP_FREE_GB` to the GB that should stay
+   free: while less is free, the build output of your agents' build folders
+   goes after 1 to 24 idle hours.
 6. After a change of Mac, run your normal load for about 10 days. The Mac is
    large enough if swap stays near 0 most of the time, the load stays under
    about 40 (or your own line), and memguard's log stays quiet.

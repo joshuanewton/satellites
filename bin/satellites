@@ -27,7 +27,7 @@ Look at the Mac:
   health            a verdict before heavy work: OK, WAIT, STOP, UNKNOWN or LOW-DISK
   cleanup           a report of what you could delete to free disk space; it deletes nothing
   cleanup delete    move one folder that the report lists to the Trash; a dry run unless you add --apply
-  auto-cleanup      one round of the automatic cleanup: the build output in the build folders that Satellites made and nobody uses anymore; it only says what it would delete unless you add --apply. Checkouts in the repositories that you list are only listed, never removed
+  auto-cleanup      one round of the automatic cleanup: the build output in the build folders that Satellites made, or that lie in a folder that you listed, and that nobody uses anymore (sooner while less than KEEP_FREE_GB is free); it only says what it would delete unless you add --apply. Checkouts in the repositories that you list are only listed, never removed
   hidden-space      a report of disk space in three places that a listing of your own folders does not show: the symbol cache of macOS, deleted files that are still open, and the swap files, each with its share of the disk; it only reads
   load-logger       write down what runs while the Mac is busy
   active-work-gate  say whether a build or a test run is active right now

@@ -12,7 +12,11 @@
   only when you ask for it (setup's option auto-cleanup),
   to ~/Library/LaunchAgents, and fills in the placeholders, among them the
   path of your config file. The mode argument is no-xcode-caches unless you
-  also opted in to Xcode's own caches (setup's option xcode-caches).
+  also opted in to Xcode's own caches (setup's option xcode-caches). Two
+  settings of the config file change where and when a round deletes, and it
+  reads them at each round: AUTO_CLEANUP_BUILD_ROOTS (folders with build
+  folders that Satellites did not make) and KEEP_FREE_GB (the free space
+  below which build output goes sooner).
   Switch it off again: `satellites setup` with setup's option no-auto-cleanup,
   which stops this job and removes this file, and nothing else.
   ProcessType Background and LowPriorityIO: a round reads every file of the

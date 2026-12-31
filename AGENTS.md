@@ -31,6 +31,12 @@ space" in [docs/07-storage-cleanup.md](docs/07-storage-cleanup.md).
    add `--xcode-caches`, and never run `satellites auto-cleanup --apply`
    yourself. Without `--apply`, `satellites auto-cleanup` only shows what a
    round would delete.
+   Two settings of the config file make it delete more, or sooner, and are
+   the person's to write: `AUTO_CLEANUP_BUILD_ROOTS` (folders with build
+   folders that Satellites did not make) and `KEEP_FREE_GB` (the free
+   space below which build output goes after 1 to 24 idle hours, not
+   after 72). You may tell them about both. Never write or change either
+   one yourself, and never add a folder to that list.
 6. Checkouts (linked git worktrees) are the person's to remove. The
    automatic cleanup removes none. For the repositories that the person
    listed in `AUTO_CLEANUP_WORKTREE_REPOS`, `satellites auto-cleanup` has a
@@ -78,12 +84,17 @@ xcodebuild build -scheme MyApp -derivedDataPath "$(satellites build-folder)"
 `satellites test-change` uses the same folder by itself. Satellites marks
 such a folder as its own while it is empty, and the automatic cleanup, if
 the person opted in, deletes the build output in it when nothing in it
-changed for 72 hours: seven folders by name (`Build/Products`,
-`Build/Intermediates.noindex`, `Index.noindex` and the cache folders), and
-never the folder itself. A build folder that you name yourself is not
-cleaned automatically, and fills the disk.
-Keep nothing of your own in a build folder: what is in one of those seven
-folders goes with it. Make no git repository and no worktree in a build
+changed for 72 hours: eight folders by name (`Build/Products`,
+`Build/Intermediates.noindex`, `Index.noindex`, the cache folders and
+`SDKExplicitPrecompiledModules`), and never the folder itself. Where the
+person set `KEEP_FREE_GB`, that can be 1 hour while less than that is
+free. A build folder that you name yourself
+is not cleaned automatically, and fills the disk, unless the person
+listed the folder that holds it (`AUTO_CLEANUP_BUILD_ROOTS`).
+Keep nothing of your own in a build folder: what is in one of those eight
+folders goes with it. Write the result of a test (`-resultBundlePath`), a
+recording or a log to a folder outside the build folder, never into its
+build output. Make no git repository and no worktree in a build
 folder either, and name no second build folder inside one: one in its
 build output keeps the whole folder, and it is then never cleaned.
 
