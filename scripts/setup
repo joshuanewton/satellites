@@ -60,9 +60,18 @@
 #     repositories that you list in AUTO_CLEANUP_WORKTREE_REPOS in the config
 #     file it only lists them (experimental, an inventory). While that list
 #     holds a repository, setup says so in a "note" line each time it
-#     installs or keeps the cleanup, and status shows the list. It is
-#     installed under the rule of memguard's acting mode: the config file must
-#     hold every protected simulator, and DERIVED_DATA_ROOT, if you set it.
+#     installs or keeps the cleanup, and status shows the list. Two settings
+#     of the config file change where and when it deletes, and setup says
+#     what each one does in a "note" line of its own, each time it installs
+#     or keeps the cleanup: AUTO_CLEANUP_BUILD_ROOTS (folders with build
+#     folders that Satellites did not make: the cleanup then deletes the same
+#     build output in the build folders directly in them) and KEEP_FREE_GB
+#     (the GB that should stay free: while less is free, build output goes
+#     after 1 to 24 idle hours, not after 72). A dry run says in their place
+#     when a round would stop at a setting. status shows both, as the loaded
+#     job reads them. It is installed under the rule of memguard's acting
+#     mode: the config file must hold every protected simulator, and
+#     DERIVED_DATA_ROOT, if you set it.
 #     With the opt-in, setup adopts a shared build folder that was there
 #     before (it writes the .satellites-root file), if it is a folder in which
 #     the cleanup may delete (see: satellites auto-cleanup --help), and only
@@ -132,7 +141,10 @@
 #   cleanup it shows the mode of the job that is loaded (the arguments that
 #   launchctl shows for it), and says when the file on disk holds another
 #   mode. For the automatic cleanup it also shows the last line of its log,
-#   each folder in which it will delete nothing, with the reason, and the
+#   each folder in which it will delete nothing, with the reason (also a
+#   folder of AUTO_CLEANUP_BUILD_ROOTS), the folders of that setting and the
+#   value of KEEP_FREE_GB, each with what it makes the cleanup do (or, where
+#   a round would stop at a setting and delete nothing, that and why), and the
 #   repositories whose checkouts it lists (AUTO_CLEANUP_WORKTREE_REPOS;
 #   it removes none of them), with the file that its last round wrote that
 #   list to: as the loaded job reads them, with its own config file and its
@@ -379,8 +391,12 @@ mode_words() { # agent mode
 }
 two_modes() { case $1 in memguard | auto-cleanup) return 0 ;; esac; return 1; } # agent -> 0 when it has two modes
 # What setup says when you opt in to the automatic cleanup, and to Xcode's own caches for it.
-OPT_IN="Satellites deletes by itself, with no Trash and no undo: the build output in build folders that it made (satellites build-folder, test-change), when nothing in such a folder changed for 72 hours (6 when the disk is nearly full), and simulators that its jobs left behind. The build output is seven folders, with all that is in them: Build/Intermediates.noindex, Build/Products, Index.noindex, ModuleCache.noindex, SDKStatCaches.noindex, SymbolCache.noindex and CompilationCache.noindex. A file that you saved in one of them goes with it. The build folder itself stays, with everything else in it. It deletes nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
-OPT_IN_XCODE="Also clear Xcode's own caches: the same seven folders in every folder of Xcode's DerivedData that holds Xcode's info.plist, also in one that you named yourself, when nothing in that folder changed for 72 hours; the four cache folders at the top of Xcode's DerivedData (ModuleCache.noindex, SDKStatCaches.noindex, SymbolCache.noindex, CompilationCache.noindex), each when nothing in it changed for 72 hours; and every shut-down simulator in Xcode's testing set that is named \"Clone <number> of ...\" and was idle 6 hours, whoever made it. A file that you saved in one of those folders goes with it."
+OPT_IN="Satellites deletes by itself, with no Trash and no undo: the build output in build folders that it made (satellites build-folder, test-change), when nothing in such a folder changed for 72 hours (6 when the disk is nearly full), and simulators that its jobs left behind. The build output is eight folders, with all that is in them: Build/Intermediates.noindex, Build/Products, Index.noindex, ModuleCache.noindex, SDKStatCaches.noindex, SymbolCache.noindex, CompilationCache.noindex and SDKExplicitPrecompiledModules. A file that you saved in one of them goes with it. The build folder itself stays, with everything else in it. It deletes nothing else, and nothing sooner, unless you also opt in to Xcode's own caches (--xcode-caches), or, in the config file, list folders with build folders that Satellites did not make (AUTO_CLEANUP_BUILD_ROOTS) or set the free space below which build output goes after 1 to 24 idle hours (KEEP_FREE_GB). Setup says what the config file names, in a line that starts with note."
+OPT_IN_XCODE="Also clear Xcode's own caches: the same eight folders in every folder of Xcode's DerivedData that holds Xcode's info.plist, also in one that you named yourself, when nothing in that folder changed for 72 hours; the four cache folders at the top of Xcode's DerivedData (ModuleCache.noindex, SDKStatCaches.noindex, SymbolCache.noindex, CompilationCache.noindex), each when nothing in it changed for 72 hours; and every shut-down simulator in Xcode's testing set that is named \"Clone <number> of ...\" and was idle 6 hours, whoever made it. A file that you saved in one of those folders goes with it."
+# What setup and status say when the config file names a setting that changes where or when the automatic cleanup deletes, after its value. No
+# option of setup stands for these two: the person writes them into the config file, and the LaunchAgent reads them there at its next round.
+ROOTS_NOTE="In every folder directly in one of these that holds Xcode's info.plist, it deletes the same eight folders of build output, by the rules of Xcode's own caches. A file that you saved in one of those eight folders goes with it."
+KEEP_NOTE="While less is free, build output in the build folders that Satellites made, and in those of the listed folders, goes after 1 to 24 idle hours; Xcode's DerivedData keeps its 72 hours."
 # What setup and status say when the config file lists repositories for the checkouts, in front of the list. No opt-in: the cleanup removes no checkout.
 CHECKOUTS="lists the checkouts of your agents (linked git worktrees) in the repositories of AUTO_CLEANUP_WORKTREE_REPOS, and removes none of them (experimental, an inventory). satellites auto-cleanup shows the list: where each one is, its size and last activity, and whether it holds uncommitted files or unpushed commits. The repositories:"
 # The mode of the automatic cleanup that setup installed, when it is one that deletes: its file
@@ -420,9 +436,33 @@ uncleaned() { # shared-build-folder mode before after
     [ ! -d "$d" ] || { fixed=$(sat_root_trouble "$d" "$([ "$d" = "$XCODE_DD" ] && echo xcode || echo plain)") && [ -n "$fixed" ] && [ "$d:$fixed" != "$1:$why" ] && echo "$3$d$4: $fixed"; }
   done
 }
+# The same for the folders that the config file lists for build folders that Satellites did not make (AUTO_CLEANUP_BUILD_ROOTS): each one in
+# which the automatic cleanup will delete nothing, also one that is not there, because the person named it. The list is the one of the config
+# file, as the LaunchAgent reads it, and a round asks the same question of it (satlib.build_roots): each folder once, and two folders that lie
+# in one another are refused, as is an entry that ends with a space. An entry that is no absolute path is left out: a round stops at it.
+unlisted() { # shared-build-folder config-file before after
+  env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin SATELLITES_CONFIG="$2" python3 -c 'import os, sys
+sys.path.insert(0, sys.argv[1])
+import satlib
+satlib.load_config()
+for path, why in satlib.build_roots(os.environ.get("AUTO_CLEANUP_BUILD_ROOTS"), sys.argv[2]):
+    if why:
+        print(satlib.plain(sys.argv[3] + path + sys.argv[4] + ": " + why))' "$SAT_LIB" "$1" "$3" "$4" 2>/dev/null
+}
+# Why a round of the automatic cleanup, as its LaunchAgent reads its settings (from the config file alone), would delete nothing: auto-cleanup
+# --check ends with 64 for a bad setting, and with 1 for a log that it cannot write or a lock of its rounds that it cannot take. Prints the
+# reason, and returns that exit code; 0 when a round would run. The notes of the two settings say what a round does with them: they are for
+# settings that a round takes.
+ac_settings_trouble() { # config-file
+  local why
+  why=$(env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin SATELLITES_CONFIG="$1" "$SCRIPTS/auto-cleanup" --check 2>&1) && return 0
+  set -- "$?"
+  printf '%s' "${why%%$'\n'*}"
+  return "$1"
+}
 
 status() {
-  local a f loaded code out mode runs line
+  local a f loaded code out mode runs line why
   [ $# -eq 0 ] || die "unknown option $1 (status takes none; see --help)"
   sat_load_config
   say "Satellites $VERSION in $ROOT"
@@ -478,6 +518,21 @@ status() {
     mode=${out%%$'\n'*} out=${out#*$'\n'}
     uncleaned "$(sat_agent_root "$out")" "${mode#--}" "nothing in " " is cleaned" |
       while IFS= read -r line; do say "auto-cleanup root: $line"; done
+    # The two settings that change where and when it deletes, as that job reads them: the folders that the person listed, with the ones among
+    # them in which nothing is cleaned, and KEEP_FREE_GB. Where a round stops at a setting, it deletes nothing: status says that, and why.
+    # A log that a round cannot write is no setting: status says that a round deletes nothing for that reason, and still shows the two.
+    why=$(ac_settings_trouble "$out")
+    case $? in
+      64) say "auto-cleanup settings: a round stops at them, and deletes nothing ($why)" ;;
+      *)
+        [ -z "$why" ] || say "auto-cleanup log: a round with --apply deletes nothing ($why)"
+        line=$(sat_agent_list "$out" AUTO_CLEANUP_BUILD_ROOTS)
+        [ -z "$line" ] || say "auto-cleanup build roots: $line (AUTO_CLEANUP_BUILD_ROOTS). $ROOTS_NOTE"
+        unlisted "$(sat_agent_root "$out")" "$out" "nothing in " " is cleaned" |
+          while IFS= read -r line; do say "auto-cleanup root: $line"; done
+        line=$(sat_agent_list "$out" KEEP_FREE_GB)
+        [ -z "$line" ] || say "auto-cleanup keep-free: $line GB (KEEP_FREE_GB). $KEEP_NOTE" ;;
+    esac
     line=$(sat_agent_list "$out" AUTO_CLEANUP_WORKTREE_REPOS)
     [ -z "$line" ] || say "auto-cleanup checkouts: it $CHECKOUTS $line$([ ! -f "$LOG_DIR/auto-cleanup-checkouts.txt" ] || echo ". The list of its last round: $LOG_DIR/auto-cleanup-checkouts.txt")"
     line=""
@@ -962,9 +1017,12 @@ setup() {
       step FAILED "LaunchAgent local.satellites.$a refused: DERIVED_DATA_ROOT is $derived in your environment, and $why for the LaunchAgent, which reads only $SAT_CONFIG (set it there)"
       continue
     fi
-    if two_modes "$a" && [ "$DRY" -eq 0 ] && ! why=$(env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-      SATELLITES_CONFIG="$SAT_CONFIG" SATELLITES_STATE_DIR="$SAT_STATE" "$SCRIPTS/$a" --check 2>&1); then
-      step FAILED "LaunchAgent local.satellites.$a: its settings are wrong ($why)"
+    rc=0
+    if two_modes "$a" && [ "$DRY" -eq 0 ]; then
+      why=$(env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin SATELLITES_CONFIG="$SAT_CONFIG" SATELLITES_STATE_DIR="$SAT_STATE" "$SCRIPTS/$a" --check 2>&1) || rc=$?
+    fi
+    if [ "$rc" -ne 0 ]; then # (the automatic cleanup ends its check with 1 for a log that it cannot write, or a lock of its rounds that it cannot take: no setting)
+      step FAILED "LaunchAgent local.satellites.$a: $([ "$a:$rc" = auto-cleanup:1 ] && echo "it cannot write its log, or cannot take the lock of its rounds" || echo "its settings are wrong") ($why)"
       continue
     fi
     if [ -n "$cur" ] && [ "$cur" != "$mode" ]; then
@@ -980,6 +1038,22 @@ setup() {
       # list of repositories that the LaunchAgent will read: the one of the config file, entry by entry.
       why=$(sat_agent_list "$SAT_CONFIG" AUTO_CLEANUP_WORKTREE_REPOS)
       [ -z "$why" ] || step note "the automatic cleanup $CHECKOUTS $why"
+      # Two settings of the config file change where and when the cleanup deletes, and no option of setup stands for them: the
+      # LaunchAgent reads them at its next round. Setup says each time what each one makes it do, for the value that
+      # the LaunchAgent will read: the one of the config file. A dry run has not judged the settings and the log (above):
+      # where a round would stop at a setting, it says that in the place of those notes; a log that it cannot write, next to them.
+      rc=0
+      [ "$DRY" -eq 0 ] || { why=$(ac_settings_trouble "$SAT_CONFIG"); rc=$?; }
+      case $rc in
+        64) step note "the settings of the automatic cleanup are wrong ($why): setup without --dry-run refuses its LaunchAgent until that is fixed" ;;
+        1) step note "a round of the automatic cleanup with --apply deletes nothing ($why): setup without --dry-run refuses its LaunchAgent until that is fixed" ;;
+      esac
+      if [ "$rc" -ne 64 ]; then
+        why=$(sat_agent_list "$SAT_CONFIG" AUTO_CLEANUP_BUILD_ROOTS)
+        [ -z "$why" ] || step note "the automatic cleanup: AUTO_CLEANUP_BUILD_ROOTS in the config file lists $why. $ROOTS_NOTE"
+        why=$(sat_agent_list "$SAT_CONFIG" KEEP_FREE_GB)
+        [ -z "$why" ] || step note "the automatic cleanup: KEEP_FREE_GB in the config file is $why GB. $KEEP_NOTE"
+      fi
       [ "$adopt" -eq 0 ] || { adopted=1 && run_step "adopt the shared build folder $derived, which was there before (a $ROOT_MARK file in it: the automatic cleanup deletes the build output in the build folders there that Satellites made, and satellites cleanup may suggest deletes in it)" write_root "$derived"; }
     fi
     run_step "LaunchAgent local.satellites.$a ($(mode_words "$a" "$mode")${cur:+; was installed})" install_agent "$a" "$mode"
@@ -987,6 +1061,8 @@ setup() {
   # Never without a word: an automatic cleanup that will delete nothing, or that setup does not bring back.
   case " $agents " in *" auto-cleanup "*)
     [ "$adopted" -eq 1 ] || uncleaned "$derived" "${xc_flag:-$ac_cur}" "the automatic cleanup will delete nothing in " "" |
+      while IFS= read -r line; do step note "$line"; done
+    unlisted "$derived" "$SAT_CONFIG" "the automatic cleanup will delete nothing in " "" |
       while IFS= read -r line; do step note "$line"; done ;;
   esac
   [ "$ac_lost" -eq 0 ] || step note "the config file $SAT_CONFIG $([ "$DRY" -eq 1 ] && echo is || echo was) gone, and with it the list of your protected simulators: protect them again (satellites setup --protect <UDID>). Setup stops the automatic cleanup for that reason: only satellites setup --auto-cleanup, with its opt-in line, installs it again"

@@ -47,16 +47,26 @@ email address as a commit's author are fine.
   removed: it is moved to the user's Trash (`satlib.move_to_trash`), so a
   wrong choice can be undone. The one exception is the automatic cleanup
   (`scripts/auto-cleanup`), which a person must opt in to: it removes for
-  good seven folders of build output, by their names (`PARTS` in that
+  good eight folders of build output, by their names (`PARTS` in that
   script), inside a build folder that Satellites made (the folder holds
   the `.satellites-build` file that Satellites wrote while it was empty,
-  and that names it) and, on a second opt-in, inside a folder of Xcode's
-  own DerivedData. It is correct by what it cannot reach, not by what it
-  checks. Keep it so:
+  and that names it), inside a build folder with Xcode's `info.plist`
+  directly in a folder that the person listed
+  (`AUTO_CLEANUP_BUILD_ROOTS`) and, on a second opt-in, inside a folder
+  of Xcode's own DerivedData. It is correct by what it cannot reach, not
+  by what it checks. Keep it so:
   - The list of parts is a constant. No setting, option or code path adds
     a part, and a round never deletes a build folder itself, a file at its
     top, `SourcePackages`, `Logs`, `test-change-runs`, or a name that is
-    not on the list.
+    not on the list. One setting adds folders in which a round looks for
+    build folders (`AUTO_CLEANUP_BUILD_ROOTS`), and none adds a name that
+    it deletes there. Such a folder must pass the checks of the shared
+    build folder (`satlib.build_root_trouble`), at the start of a round
+    and again right before each rename and each removal.
+  - `KEEP_FREE_GB` changes when a build folder is cleaned, never what is
+    deleted in it or which looks it gets: a folder that goes sooner passes
+    every look of one that goes after 72 hours (`Round.sooner` calls
+    `Round.folder`).
   - The code that deletes starts no git, and no answer of git decides a
     delete. A round deletes first: the inventory, which alone asks git,
     is its last part. It looks at names: a `.git` above a part or in it,
@@ -101,7 +111,12 @@ email address as a commit's author are fine.
 - No network calls and no telemetry.
 - **Test with a fake `HOME`, stub commands and harmless processes only.** Never
   test a deleting or stopping change on a Mac with real work on it. The stubs
-  are in `tests/stubs`; add a case to `tests/run.sh`.
+  are in `tests/stubs`; add a case to `tests/run.sh`. A test ages a file with
+  `touch`, which cannot make its ctime old: in the Python processes of the
+  tests the ctime of a file reads as its mtime
+  (`tests/fixtures/ctime/sitecustomize.py`, through `PYTHONPATH`). The
+  install check runs on a real disk, without it: its round keeps what
+  `touch` aged.
 
 ## Rules for pages
 

@@ -72,17 +72,70 @@
 # that Xcode fetched, which it only lists. The automatic cleanup, if you opt
 # in (satellites setup --auto-cleanup), looks in that same folder, and
 # only in the build folders in it that Satellites made (a
-# .satellites-build file in them). In such a folder it deletes seven
+# .satellites-build file in them). In such a folder it deletes eight
 # folders of build output, by their names (Build/Intermediates.noindex,
 # Build/Products, Index.noindex, ModuleCache.noindex,
-# SDKStatCaches.noindex, SymbolCache.noindex, CompilationCache.noindex),
-# and nothing else: no setting adds a folder or a name to that, and their
-# idle times are fixed (satellites auto-cleanup --help). Name the shared
+# SDKStatCaches.noindex, SymbolCache.noindex, CompilationCache.noindex,
+# SDKExplicitPrecompiledModules), and nothing else: no setting adds a
+# name to that list. Two settings below change where and when it deletes
+# them: AUTO_CLEANUP_BUILD_ROOTS adds folders, and KEEP_FREE_GB shortens
+# the time for which a build folder must be idle (72 hours without it; 6
+# on a nearly full disk). Name the shared
 # build folder itself: nothing is cleaned in a path with ".." in it, or
 # that a symlink leads to, or that lies inside a git checkout (a .git in a
 # folder above it, up to your home folder), and Xcode's own DerivedData,
 # or a folder in it, is no shared build folder.
 # DERIVED_DATA_ROOT=
+
+# Build folders that Satellites did not make, for the automatic cleanup.
+# List here the folders in which your agents name their own build folders
+# (xcodebuild -derivedDataPath <folder>/<name>); comma-separated, none by
+# default. In every folder directly in a listed folder that holds Xcode's
+# info.plist (with a WorkspacePath), the automatic cleanup then deletes the
+# same eight folders of build output after 72 idle hours (sooner with
+# KEEP_FREE_GB, below). A file that you saved in one of them goes with it.
+# To switch it off, remove the setting or leave it empty. This setting,
+# and no other one, adds folders in which the automatic cleanup deletes.
+# It deletes there by the rules of Xcode's own caches: nothing in the
+# build folder changed for 72 hours, no process has a file open in it or
+# names it, and none of the eight folders holds git data, an Xcode archive
+# or a build folder. No build holds a lock in such a folder. The build
+# folder itself stays, with its packages, logs and test results; a folder
+# without that info.plist, a hidden one, and one deeper in the listed
+# folder are not looked at. A listed folder must pass the checks of the
+# shared build folder: a real folder of yours that no symlink leads to,
+# named without ".."; not your home folder or a broad folder (Developer,
+# Documents, ...), not a git checkout or inside one, not your Trash, not
+# Xcode's DerivedData (that takes satellites setup --xcode-caches), not
+# DERIVED_DATA_ROOT, a folder in it or one that holds it, not a folder
+# that lies in another listed one or holds one (both are refused), and not
+# a build folder itself; an entry that ends with a space is refused too.
+# One that fails gets a "kept" line with the reason, and nothing in it is
+# cleaned; setup and `satellites status` say so too. A relative path stops
+# every round (exit 64). The installed cleanup reads this at its next
+# round: `satellites auto-cleanup` shows what that round would delete.
+# `satellites cleanup` lists what a round leaves in these folders only
+# when CLEANUP_DERIVED_ROOTS (below) lists them too.
+# AUTO_CLEANUP_BUILD_ROOTS=
+
+# The GB that should stay free on the volume of your home folder, for the
+# automatic cleanup (GB of 2^30 bytes, as df -g prints them; a number such
+# as 100). None by default. While less is free, build output goes after 1
+# to 24 idle hours, not 72, in the build folders that Satellites made and
+# in those of AUTO_CLEANUP_BUILD_ROOTS; Xcode's own DerivedData keeps its
+# 72 hours, also with --xcode-caches. To switch it off, remove the setting
+# or leave it empty. The wait is 24 hours just below this value, falling
+# in proportion to 1 hour at the LOW-DISK line of `satellites health` and
+# below it; at this value or above it, 72 hours. The folder that was idle
+# longest goes first, and only until that much is free. The value must be
+# above the LOW-DISK line and below the size of the volume: any other
+# value, also 0, stops every round (exit 64). Choose a value that deleting
+# build output can reach: set it, run `satellites auto-cleanup` without
+# --apply, and compare what its done line would delete with what it says
+# is missing. Where a round cannot free that much, every round takes the
+# build output that was idle for the short time, and the next build in
+# those folders starts from nothing.
+# KEEP_FREE_GB=
 
 # Checkouts of your agents (experimental, an inventory). The automatic
 # cleanup removes no checkout, and no setting makes it remove one. For the
@@ -122,7 +175,7 @@
 # so many days (default 7). Nothing in the temp folders is offered unless you
 # list one here. The automatic cleanup looks for no recordings: one goes only
 # with the build output that it deletes, if you keep it inside one of those
-# seven folders of a build folder.
+# eight folders of a build folder.
 # CLEANUP_TRACE_ROOTS=
 # CLEANUP_TRACE_IDLE_DAYS=
 
@@ -132,8 +185,9 @@
 # `satellites job-sim delete` asks for the same days, also when the automatic
 # cleanup runs it for a simulator that a job left behind: so the days are
 # the automatic cleanup's idle time for those simulators too. The hours are
-# the report's alone: for build output the automatic cleanup has fixed ones
-# (72, or 6 on a nearly full disk).
+# the report's alone: for build output the automatic cleanup has its own
+# (72, or 6 on a nearly full disk; 1 to 24 while less than KEEP_FREE_GB,
+# above, is free).
 # CLEANUP_SHARED_DERIVED_IDLE_HOURS=
 # CLEANUP_SIM_IDLE_DAYS=
 
@@ -146,7 +200,9 @@
 
 # health-check: free disk lines in GB (defaults scale with the disk size).
 # Below the LOW line the automatic cleanup, if you opted in, deletes the build
-# output in its build folders after 6 idle hours instead of 72.
+# output in its build folders after 6 idle hours instead of 72 (with
+# KEEP_FREE_GB: after 1 hour, also in the build folders of the folders that
+# you listed).
 # HEALTH_LOW_FREE_GB=
 # HEALTH_STOP_FREE_GB=
 

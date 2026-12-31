@@ -8,6 +8,103 @@ All notable changes to this project are listed here. The format follows
 
 A safer way to end jobs is planned for a later version.
 
+## [0.5.0] - 2026-12-30
+
+This version changes the automatic cleanup only: two new settings, both
+off by default, and an eighth folder of build output. Without the
+settings, a round differs from 0.4.0 by that folder, its output and the
+fixes below. The settings are for agents that name their own build
+folders, or use each one within a day. They have run only in tests with a
+fake home folder; no round with them has run on a real Mac
+([what is tested](https://github.com/joshuanewton/satellites/blob/main/docs/15-known-limits.md#what-is-tested-and-what-is-not)).
+
+### Added
+
+- **`KEEP_FREE_GB`: build output goes sooner while less than this is
+  free.** The GB (2^30 bytes, as `df -g` counts them) that should stay free on the volume of
+  your home folder. While less is free, build output goes after 24 idle
+  hours just below the value, falling in proportion to 1 hour at the
+  LOW-DISK line of `satellites health` (15% of the disk, at most 50 GB)
+  and below it; at the value or above it, after 72. The folder that was
+  idle longest goes first, until that much is free. To switch it off,
+  remove it or leave it empty. It holds for the build folders that
+  Satellites made and those in a listed folder, on that volume, in the
+  place of the 6 hours of a nearly full disk; not in Xcode's DerivedData.
+  - A file that you saved in one of the eight folders can go after 1 idle
+    hour.
+  - Where other things fill the disk, every round deletes all build output
+    that was idle for the short time, and each build there starts from
+    nothing
+    ([pitfalls](https://github.com/joshuanewton/satellites/blob/main/docs/07-storage-cleanup.md#pitfalls)).
+  - A value that is no number, not above the LOW-DISK line (so also `0`),
+    or not below the size of the volume stops every round (exit 64).
+- **`AUTO_CLEANUP_BUILD_ROOTS`: folders with build folders that Satellites
+  did not make**, named by agents (`xcodebuild -derivedDataPath
+  <folder>/<name>`). In each folder directly in a listed folder that holds
+  Xcode's `info.plist`, a round deletes the same eight folders after 72
+  idle hours (sooner with `KEEP_FREE_GB`), by the rules of Xcode's own
+  DerivedData. To switch it off, remove it. It is the first setting that
+  adds folders in which a round deletes. No build holds a lock there, a
+  copy of a build folder there is cleaned too, and deeper folders are not
+  looked at. A listed folder must pass the checks of the shared build
+  folder; one that fails gets a `kept` line with the reason. A relative
+  path stops every round (exit 64). `satellites cleanup` lists what is
+  left there only when `CLEANUP_DERIVED_ROOTS` names the folder too.
+- **No new opt-in.** An installed cleanup reads both settings at its next
+  round; `satellites auto-cleanup` shows what that round would delete.
+  `satellites status` shows them (`auto-cleanup build roots:`,
+  `auto-cleanup keep-free:`), setup in `note` lines. Setup's first
+  `opt-in` line, which `SETUP.md` quotes, names both and the eighth
+  folder.
+
+### Changed
+
+- **Eight folders, not seven.** `SDKExplicitPrecompiledModules`, which
+  Xcode 27 was seen to write into build folders named for a build, goes by
+  the rules of the other seven; with `--xcode-caches` also in the folders
+  of Xcode's DerivedData, not at its top. A file that you saved in it goes
+  with it. Without the settings, this is the only change that deletes
+  more.
+- **Output.** Idle hours have one decimal (`idle 12.4 h`). `satellites
+  auto-cleanup --check` ends with exit 1, not 64, for a log that cannot be
+  written, and also for a lock of the rounds that cannot be taken. Status
+  and the dry run of setup, which now reads the settings, say when a round
+  stops at a setting, cannot write its log or cannot take its lock.
+- **The install check expects a round that keeps.** `touch` dates the
+  build output there years back, but cannot set back its ctime, so the
+  round that launchd runs must keep it and delete nothing. A dry run that
+  reads the ctime as the mtime, as the tests do, must name that build
+  folder. The check waits for the round as long as the runner takes.
+
+### Fixed
+
+- **One round with `--apply` at a time.** A second one deletes nothing
+  (exit 0), and moves no log aside. A lock that cannot be taken for
+  another reason is one `failed` line, exit 1, and no delete.
+- **A new copy is not idle.** The newer of mtime and ctime counts, so a
+  copy by `cp -p` or `rsync -a` no longer looks old, and the dates are
+  read again right before anything in a build folder is deleted.
+- **Deletes on a nearly full disk stop once enough is free**, and go in
+  the order of their idle time. Each reading of the free space ends them
+  when it finds enough: the one of the `keep-free` line, and the one right
+  before the first rename of a folder. So does a folder that was cleaned
+  only in part.
+- **A folder that cannot be put back waits for you.** A folder that a
+  round moved aside and cannot put back under its own name is named
+  `.satellites-kept-part-<16 hex digits>`; a `failed` line says where, and
+  every later round names it in a `kept` line, with the command that
+  moves it to the Trash. Before, the next round removed it.
+- **The look at the processes misses less.** A relative path that starts
+  with `-`, a path with any number of spaces, quotes or parentheses before
+  an argument with `..`, and an empty or cut-off listing of `lsof` or `ps`
+  (also one of `lsof` that ends within an entry) keep the folder.
+- **New lines.** A file dated in the future keeps its build folder, a
+  cache folder of Xcode or a test clone (`kept`); so does a
+  `.satellites-build` file dated in the future. An unreadable
+  `info.plist` in a listed folder, a failed lock
+  that nobody holds, and free space that cannot be read give a line and
+  exit 1.
+
 ## [0.4.0] - 2026-12-28
 
 This version adds one report, `satellites hidden-space`, which only reads,
@@ -499,7 +596,8 @@ stub commands, harmless processes) and one smoke check on a real Mac.
 - A Homebrew formula, tests with a fake home folder and stubs, CI, a Code of
   Conduct, a security policy, and issue and PR templates.
 
-[Unreleased]: https://github.com/joshuanewton/satellites/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/joshuanewton/satellites/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/joshuanewton/satellites/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/joshuanewton/satellites/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/joshuanewton/satellites/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/joshuanewton/satellites/compare/v0.1.1...v0.2.0

@@ -25,7 +25,7 @@ simulators that Satellites itself made for a job. The report deletes
 nothing, and the commands it prints move a folder to the Trash. Before a
 folder of build output goes, a look at names keeps it when it holds a git
 repository: a `.git`, or `HEAD` next to `objects`. Two places are not
-covered by that look. A file that you save by hand inside one of the seven
+covered by that look. A file that you save by hand inside one of the eight
 build-output folders goes with that folder, as with Xcode's own Clean, and
 so does git data there under any other name
 ([limits of the tools](15-known-limits.md#limits-of-the-tools)). And a
@@ -243,28 +243,53 @@ satellites setup --no-xcode-caches       # take the second one back
 satellites setup --no-auto-cleanup       # switch it off: removes this one LaunchAgent, nothing else
 ```
 
+Two settings in the config file change where and when it deletes. No
+option of setup stands for them, and an installed cleanup reads them at its
+next round, with no new opt-in.
+
+```sh
+# in ~/.config/satellites/config
+AUTO_CLEANUP_BUILD_ROOTS=~/agent-builds   # folders with build folders that Satellites did not make
+KEEP_FREE_GB=100                          # GB of 2^30 bytes, as df -g prints; choose a value that deleting build output can reach
+```
+
+To choose `KEEP_FREE_GB`, set it, run `satellites auto-cleanup` without
+`--apply`, and compare the GB that its `done` line would delete with the GB
+that it says are missing. To switch a setting off, remove it from the config
+file, or leave its value empty. Without `AUTO_CLEANUP_BUILD_ROOTS`, the next
+round looks in no listed folder; without `KEEP_FREE_GB`, build output waits
+72 hours again (6 on a nearly full disk). `KEEP_FREE_GB=0` is not off: it is
+a bad value, and every round stops (exit 64).
+
 Setup says what you opt in to, in these words: "Satellites deletes by
 itself, with no Trash and no undo: the build output in build folders that it
 made (satellites build-folder, test-change), when nothing in such a folder
 changed for 72 hours (6 when the disk is nearly full), and simulators that
-its jobs left behind. The build output is seven folders, with all that is in
+its jobs left behind. The build output is eight folders, with all that is in
 them: Build/Intermediates.noindex, Build/Products, Index.noindex,
-ModuleCache.noindex, SDKStatCaches.noindex, SymbolCache.noindex and
-CompilationCache.noindex. A file that you saved in one of them goes with it.
-The build folder itself stays, with everything else in it. It deletes
-nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
+ModuleCache.noindex, SDKStatCaches.noindex, SymbolCache.noindex,
+CompilationCache.noindex and SDKExplicitPrecompiledModules. A file that you
+saved in one of them goes with it. The build folder itself stays, with
+everything else in it. It deletes nothing else, and nothing sooner, unless
+you also opt in to Xcode's own caches (--xcode-caches), or, in the config
+file, list folders with build folders that Satellites did not make
+(AUTO_CLEANUP_BUILD_ROOTS) or set the free space below which build output
+goes after 1 to 24 idle hours (KEEP_FREE_GB). Setup says what the config
+file names, in a line that starts with note."
 
 - **It deletes build output by its place.** In a build folder, a round
-  deletes seven folders, under exactly these names, and nothing else:
+  deletes eight folders, under exactly these names, and nothing else:
   `Build/Intermediates.noindex`, `Build/Products`, `Index.noindex`,
-  `ModuleCache.noindex`, `SDKStatCaches.noindex`, `SymbolCache.noindex` and
-  `CompilationCache.noindex`. That is where Xcode writes what the next
-  build makes again. The list is fixed in the code, and no setting adds to
-  it. A round never deletes the build folder itself, a file at its top,
-  `Logs`, `test-change-runs` (the results of `test-change`),
-  `SourcePackages` (the packages that Xcode fetched), or a folder of any
-  other name.
-- **Only in a build folder that Satellites made.** Satellites writes a file
+  `ModuleCache.noindex`, `SDKStatCaches.noindex`, `SymbolCache.noindex`,
+  `CompilationCache.noindex` and `SDKExplicitPrecompiledModules`. That is
+  where Xcode writes what the next build makes again (the last name since
+  version 0.5.0: Xcode 27 was seen to write that folder, in 10 of the 16
+  build folders that were looked at on one Mac). The list is fixed in the
+  code, and no setting adds to it. A round never deletes the build folder
+  itself, a file at its top, `Logs`, `test-change-runs` (the results of
+  `test-change`), `SourcePackages` (the packages that Xcode fetched), or a
+  folder of any other name.
+- **In a build folder that Satellites made.** Satellites writes a file
   `.satellites-build` into a build folder only while that folder is empty,
   at the moment it hands the folder to `xcodebuild`. Two commands do that:
   `satellites test-change` and `satellites build-folder` (it prints the
@@ -274,6 +299,43 @@ nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
   folder is not one that it made. The folder must be directly in
   `~/.derived` (`DERIVED_DATA_ROOT`), and nothing in the whole folder may
   have changed for 72 hours.
+- **Or in a build folder in a folder that you list.** Set
+  `AUTO_CLEANUP_BUILD_ROOTS` to the folders in which your agents name their
+  own build folders (`xcodebuild -derivedDataPath <folder>/<name>`),
+  comma-separated; none by default. In every folder directly in a listed
+  folder that holds Xcode's `info.plist` (a property list with a
+  `WorkspacePath`), a round deletes the same eight folders after 72 idle
+  hours, or sooner with `KEEP_FREE_GB`. Remove the setting to switch it
+  off. It is the one setting that adds folders in which a round deletes,
+  and it adds no name that it deletes there. A round deletes there by the
+  rules of Xcode's own DerivedData (the second opt-in, below): nothing in
+  the build folder changed for 72 hours, no process has a file open in it
+  or names it, and none of the eight folders holds git data, an Xcode
+  archive or a build folder. No build holds a lock in such a folder. The
+  build folder itself stays, with its packages, its logs and its test
+  results. A folder without that `info.plist` is not looked at, nor is a
+  hidden one, nor one deeper in the listed folder: a branch name with a
+  slash (`feature/login`) makes a folder inside a folder, which no round
+  cleans, so have your agents name their build folders without a slash
+  (`feature-login`). Listing `<folder>/feature` as well does not help: a
+  round refuses two listed folders of which one lies in the other, and
+  then cleans neither. A listed folder must pass the checks of the
+  shared build folder: a real folder of yours that no symlink leads to,
+  named without `..`; not your home folder, a folder above it or a broad
+  folder (`Developer`, `Documents`, ...), not a git checkout and not inside
+  one, not your Trash, not Xcode's DerivedData (that takes the second
+  opt-in), not the shared build folder of Satellites, a folder in it or one
+  that holds it, not a folder that lies in another listed folder or holds
+  one (both are refused), and not a build folder itself. An entry that ends
+  with a space (`~/jobs `) is refused too. One that fails gets a `kept`
+  line with the reason, and nothing in it is cleaned; setup and
+  `satellites status` say so too. A relative path stops every round (exit
+  64). In the shared build folder, a round cleans only the build folders
+  that Satellites made: to have the others there cleaned, set
+  `DERIVED_DATA_ROOT` to a different folder, and list the old one in
+  `AUTO_CLEANUP_BUILD_ROOTS`. A copy of a build folder in a listed folder
+  is cleaned too
+  ([known limits](15-known-limits.md#limits-of-the-tools)).
 - **It asks git nothing before a delete, and git data stays.** A round
   deletes first. It starts git only for the list of the checkouts, which
   comes last in a round, and no answer of git decides a delete. The only
@@ -308,12 +370,15 @@ nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
   and the results of `test-change`. The next build in it fetches no package
   again. Nothing removes these by itself: when the folder is idle,
   `satellites cleanup` lists it with its size, and offers it for the Trash
-  by [its own checks](#how-it-works). Those offer no folder that holds git
-  data, so not one with the packages that Xcode fetched in it: you delete
-  such a folder by hand, after a look. And to them the folder must still be
-  Xcode build output, which what is left is only with Xcode's `info.plist`
+  by [its own checks](#how-it-works). It looks in the shared build folder,
+  and in the folders of `CLEANUP_DERIVED_ROOTS`: for the build folders in
+  a folder of `AUTO_CLEANUP_BUILD_ROOTS`, list that folder there too.
+  Those offer no folder that holds git data, so not one with the packages
+  that Xcode fetched in it: you delete such a folder by hand, after a
+  look. And to them the folder must still be Xcode build output, which
+  what is left is only with Xcode's `info.plist`
   (with a `WorkspacePath`) in it; without that file the report keeps the
-  folder, and you delete it by hand. How much of a build folder the seven
+  folder, and you delete it by hand. How much of a build folder the eight
   parts are has not been measured for this page: look at your own with `du
   -sh "$(satellites build-folder)"/* "$(satellites build-folder)"/Build/*`.
 - **Simulators that a job left behind** go too: each one is given to
@@ -326,7 +391,35 @@ nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
   the oldest folder first, and only until enough is free again. They go
   after everything else that a round deletes. A round without
   `--apply` frees nothing, so it lists all of them, and each line says
-  that the folder is cleaned only while the disk stays that full.
+  that the folder is cleaned only while the disk stays that full. Once enough
+  is free, no more folders go by this rule in that round. This rule holds
+  for the build folders that Satellites made, and for no other ones.
+- **`KEEP_FREE_GB` shortens the wait before the disk is nearly full.** Set
+  `KEEP_FREE_GB` to the GB that should stay free on the volume of your home
+  folder (GB of 2^30 bytes, as `df -g` counts them). While less is free,
+  build output goes after 1 to 24 idle hours, not 72, in the build folders
+  that Satellites made and in those of a listed folder. Remove the setting
+  to switch it off. The wait is 24 hours just below that value, falling in
+  proportion to 1 hour at the LOW-DISK line and below it: with
+  `KEEP_FREE_GB=100` and a LOW-DISK line of 50 GB, it is 12.5 hours while
+  75 GB are free. At that value or above it, 72 hours: the wait drops from
+  72 to 24 hours the moment less is free. The folder that was idle longest
+  goes first, after everything else that a round deletes, and only until
+  that much is free. Xcode's own DerivedData keeps its 72 hours, also with
+  the second opt-in: that is where you work with Xcode yourself. On the
+  volume of your home folder this rule takes the place of the 6 hours of a
+  nearly full disk (previous item): below the LOW-DISK line the wait is 1
+  hour. A value that is no number, that is not above the LOW-DISK line (so
+  also `0`), or that is not below the size of the volume stops every round
+  (exit 64), and setup then installs no LaunchAgent. A round prints a
+  `keep-free` line with the free space, the value of `KEEP_FREE_GB` and the
+  idle time that follows from the two; where that line says that enough is
+  free, no folder goes sooner in that round. Its `done` line says how much is
+  still missing ([when a round cannot free that much](#pitfalls)). Every
+  other check of a build folder holds as it does after 72 hours. How a
+  round reads the free space while it deletes, and what holds on another
+  volume, is in the
+  [known limits](15-known-limits.md#limits-of-the-tools).
 - **In use means locked, open or named.** `test-change`, and `xcodebuild`
   through the build lock, hold a lock on their build folder while they run,
   and `satellites build-folder` gives the folder's file the date of now, so
@@ -338,8 +431,15 @@ nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
   nothing in the folder goes. It asks under the path that the kernel gives
   for the folder, so the way `DERIVED_DATA_ROOT` is written does not
   matter. It reads an argument of a process without `//` and `/./`, also
-  inside quotes, and a relative one as a path from the folder that the
-  process works in. An operator of a shell (`;`, `&`, `|`, `>`, `<`, a
+  inside quotes, and a relative one (also one that starts with `-`) as a
+  path from the folder that the process works in. A name is read up to
+  each space, quote or operator of a shell that follows it, so it can hold
+  any number of them, and a `..` in a later argument takes nothing away
+  from it. Where a command line does not show which of these words is the
+  name, each one counts, and its folder stays. A listing of `lsof` or `ps`
+  that is empty, cut off (also within an entry of `lsof`), or that does
+  not show the round itself counts as no
+  answer. An operator of a shell (`;`, `&`, `|`, `>`, `<`, a
   parenthesis) ends an argument like a space, so `ls <folder>;` names the
   folder too. An argument that starts with `~/` is read from your home
   folder, as a shell reads it. A folder whose name `lsof` prints in
@@ -347,7 +447,18 @@ nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
   a file in it. It does not wait for the gate, so a busy Mac does not stop
   it.
 - **How a part goes.** In this order: the lock, the dates, the look at
-  each part, the processes. Then one rename for each part, inside its own
+  each part, the processes. Of each file and folder the newer of two dates
+  counts: the change of its content (mtime) and the change of its record
+  (ctime). A copy that keeps the old dates of what it copied (`cp -p`,
+  `rsync -a`) is new by its ctime; a file another name of which the round
+  itself removed (a hard link) counts by its mtime alone. A date in the
+  future keeps the build folder, with a `kept` line: also one of its
+  `.satellites-build` file, and one in a cache folder of Xcode or in a test
+  clone. Right before the first rename, the round
+  reads the dates of the whole build folder once more, and asks once more
+  whether it is a build folder (its `.satellites-build` file, or Xcode's
+  `info.plist`): what changed since the first look keeps it, with a line.
+  Then one rename for each part, inside its own
   build folder, to a hidden name at the top of that folder
   (`.satellites-deleting-part-<16 hex digits>`). From then on no path of a
   build names the part. Under that name the round looks at the part once
@@ -366,7 +477,17 @@ nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
   dies halfway, a later one removes what is left
   under such a hidden name, but only directly in a build folder, and after
   the same look: what holds git data or an Xcode archive by then, or is in
-  use, stays, and the round says why.
+  use, stays, and the round says why. A part that cannot go back under its
+  own name (a build made that folder anew meanwhile) gets the name
+  `.satellites-kept-part-<16 hex digits>`, which no round removes, and a
+  line that starts with `failed` says where it is: you look at it, and
+  move it back or delete it. Every later round names it again in a `kept`
+  line, with the command that moves it to the Trash. One round with
+  `--apply` runs at a time: it takes a lock for the whole round, without
+  waiting, before it opens its log, and a second one that starts meanwhile
+  deletes nothing, and says so. A lock that cannot be taken for another
+  reason is a `failed` line, exit 1, and no delete; `--check`, and so
+  setup, finds that first.
 - **It asks once more right before each rename and each removal.** The
   looks read every file, and `lsof` and `ps` take seconds: by then you, or
   a tool, can have moved a folder (into a checkout, to the Trash), or made
@@ -388,7 +509,7 @@ nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
   round deletes nothing more in it, and a line that starts with `failed`
   says so.
 - **Xcode's own caches are a second opt-in.** Setup says: "Also clear
-  Xcode's own caches: the same seven folders in every folder of Xcode's
+  Xcode's own caches: the same eight folders in every folder of Xcode's
   DerivedData that holds Xcode's info.plist, also in one that you named
   yourself, when nothing in that folder changed for 72 hours; the four
   cache folders at the top of Xcode's DerivedData (ModuleCache.noindex,
@@ -404,13 +525,18 @@ nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
   simctl --set testing delete`. Xcode gives its clones that name, and the
   name is all that tells a clone from another simulator in that set. A
   round keeps a booted clone, one that `PROTECTED_SIMS` names, and one
-  whose `data` folder is a symlink that leads out of its folder.
+  whose `data` folder is a symlink that leads out of its folder. A folder
+  `SDKExplicitPrecompiledModules` at the top of Xcode's DerivedData stays:
+  the cache folders that go there are those four.
 - **What it keeps.** A symlink, anything on another disk, a hidden folder,
-  and everything in a build folder but the seven parts. Without the second
+  and everything in a build folder but the eight parts. Without the second
   opt-in also everything in a folder without its own `.satellites-build`
-  file (also in `~/.derived`), and every simulator without a job-sim
-  record. It does not look for recordings, and it does not look in the
-  Trash. No setting adds a folder or a part to what it deletes. It removes
+  file (also in `~/.derived`), unless you listed the folder that holds it,
+  and every simulator without a job-sim record. It does not look for
+  recordings, and it does not look in the Trash. No setting adds a part to
+  what it deletes. One setting adds folders, `AUTO_CLEANUP_BUILD_ROOTS`:
+  the build folders directly in the folders that it lists, and nothing
+  else. `KEEP_FREE_GB` adds no folder: it shortens a wait. It removes
   no checkout: for the repositories that you list, it only says what their
   checkouts hold
   ([below](#see-what-the-checkouts-of-your-agents-hold)).
@@ -440,7 +566,10 @@ nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
   neither does the `job-sim` that it starts.
 - **You can see it.** `satellites auto-cleanup` shows what the next round
   of the installed cleanup would delete: one line for each build folder,
-  with the parts that would go. It shows the job that launchd has
+  with the parts that would go. With `KEEP_FREE_GB`, a `keep-free` line
+  gives the free space, the value of `KEEP_FREE_GB` and the idle time that
+  follows from the two, and each folder that would go by that rule says
+  so. It shows the job that launchd has
   loaded, and its first line says when the LaunchAgent's file holds another
   option, when no job is loaded, or when launchctl does not show the option
   (it is unknown then). Its last line prints the command that deletes what
@@ -466,7 +595,14 @@ nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
   look that could not be made, as at a folder of yours that it cannot open
   or read; a delete that did not work), and a last line. A round with a
   failed part ends with exit 1. `satellites status` shows that last line;
-  the lines with the reasons are in that log.
+  the lines with the reasons are in that log. Status also shows the
+  option of the loaded job, the folders that you listed with what the
+  cleanup deletes in them, each one in which it deletes nothing, and the
+  value of `KEEP_FREE_GB`: as that job reads them, from its own config
+  file. Where a round would stop at a setting (a `KEEP_FREE_GB` that is
+  larger than the volume, a listed folder without an absolute path), it
+  deletes nothing at all until you fix that: status says so in a line that
+  starts with `auto-cleanup settings`, with the reason.
 - **You can switch it off at any time.** `satellites setup
   --no-auto-cleanup` stops the job first, also when its file was changed by
   hand, and then removes the file if it is still the one that setup wrote.
@@ -486,7 +622,7 @@ nothing else, unless you also opt in to Xcode's own caches (--xcode-caches)."
 
 `satellites auto-cleanup --help` has every rule, and the
 [known limits](15-known-limits.md#limits-of-the-tools) say what it does not
-protect: above all, a file that you save inside one of the seven parts.
+protect: above all, a file that you save inside one of the eight parts.
 
 ### See what the checkouts of your agents hold
 
@@ -683,6 +819,27 @@ These examples come from one setup
 - Deletes often free less than `du` showed, because APFS clones share blocks.
   Only the change in free space is proof.
 
+The next four items come from one Mac with a 1 TB disk, on which 5 to 10
+agent threads built and tested iOS apps at once. Their numbers were
+measured there; the idle time in the third follows from them by the rule
+of `KEEP_FREE_GB`. A GB here is 2^30 bytes, the unit of `KEEP_FREE_GB` and
+of `df -g`. These numbers are why version 0.5.0 has `KEEP_FREE_GB`, listed
+folders and an eighth folder of build output. None of them is a result of
+that version: no round of it has run on that Mac.
+
+- The agents named their own build folders (`xcodebuild -derivedDataPath
+  <one folder>/<name of the branch>`). 16 such folders held about 90 GB,
+  as `du` counts it, and each had been used within the day: no round of
+  version 0.4.0 would have deleted anything in them.
+- In 49 hours the free space fell from 238 GB to 99 GB.
+- The person of that Mac wanted about 450 GB free. With `KEEP_FREE_GB=450`
+  and 99 GB free, on a disk whose LOW-DISK line is 50 GB, a build folder
+  goes after 3.8 idle hours. And a round could not have freed that much
+  then: 351 GB were missing, and the 16 build folders held about 90 GB in
+  all. What held the rest of the disk, a round does not delete.
+- 10 of the 16 build folders also held `SDKExplicitPrecompiledModules`,
+  with 0.3 to 0.6 GB in each.
+
 ## How to set it up
 
 1. Protect your own simulators: `satellites setup --protect <UDID>`. It also
@@ -719,7 +876,13 @@ These examples come from one setup
    made, and leftover job simulators, by itself, opt in: `satellites setup
    --auto-cleanup`
    ([Keep your disk from filling up](#keep-your-disk-from-filling-up)). Then
-   tell your agents to build in `"$(satellites build-folder)"`.
+   tell your agents to build in `"$(satellites build-folder)"`. Where they
+   name their own build folders, list the folder that holds those in
+   `AUTO_CLEANUP_BUILD_ROOTS` in the config file. To have build output go
+   sooner while less than a given amount is free, set `KEEP_FREE_GB` there
+   too. After each change,
+   `satellites auto-cleanup` shows what the next round would delete, and
+   deletes nothing.
 7. To see what the checkouts of your agents hold, list their repositories
    in `AUTO_CLEANUP_WORKTREE_REPOS`, and run `satellites auto-cleanup`
    ([See what the checkouts of your agents hold](#see-what-the-checkouts-of-your-agents-hold)).
@@ -739,18 +902,47 @@ These examples come from one setup
   does not wait for that gate: it keeps a build folder that is locked or in
   use.
 - **A build folder that an agent names itself is not cleaned
-  automatically** (the second opt-in cleans one directly in Xcode's
-  DerivedData, once Xcode's `info.plist` is in it). Only a folder that
-  Satellites got while it was empty has the `.satellites-build` file. Give
-  agents `satellites build-folder`.
+  automatically**, unless you list the folder that holds it
+  (`AUTO_CLEANUP_BUILD_ROOTS`; the second opt-in cleans one directly in
+  Xcode's DerivedData). In both cases Xcode's `info.plist` must be in it.
+  Only a folder that Satellites got while it was empty has the
+  `.satellites-build` file: it is locked while a build of Satellites runs
+  in it, and counts as just used when it is handed out. A build folder in
+  a listed folder has neither: a build there is seen by its open files
+  and its command line. Give agents `satellites build-folder` where you
+  can.
 - **Keep nothing of your own in a build folder.** The automatic cleanup
-  deletes seven folders in it, with all that is in them. Git data, an
+  deletes eight folders in it, with all that is in them. Git data, an
   Xcode archive or a second build folder in one of those keeps the whole
-  folder, and then nothing in it is cleaned until you take that out.
+  folder, and then nothing in it is cleaned until you take that out. With
+  `KEEP_FREE_GB`, a file in one of those folders can go an hour
+  after the last change in its build folder, not after 72: the result of
+  a test that was told to write there (`-resultBundlePath`), an exported
+  app, what a tool wrote by a relative path. Xcode keeps the results of
+  tests in `Logs/Test`, which no round deletes: leave them there, or
+  name a folder outside the build folder.
+- **List a folder that holds build folders, and nothing else.** A round
+  takes every folder directly in a listed folder that holds Xcode's
+  `info.plist` for a build folder, also a copy of one that you keep
+  there. It deletes the eight folders in it by their names, whoever made
+  them.
+- **Choose a `KEEP_FREE_GB` that a round can reach.** Build output is one
+  of the things that fill a disk. Where simulators, runtimes, checkouts or
+  other data hold the space, or deletes free less than their sizes (APFS
+  clones, a local snapshot of Time Machine), a round cannot free that
+  much. It then takes the build output of every build folder that was idle
+  for the short time, every hour, and each build in those folders starts
+  from nothing: that costs time and load, and the value stays out of reach
+  ([one Mac](#example-numbers)). The `done` line of a round, which
+  `satellites status` shows, says how much is missing. Lower the value, or
+  free the space elsewhere (`satellites cleanup`,
+  [`satellites hidden-space`](16-hidden-disk-space.md)).
 - **A cleaned build folder is not an empty one.** Its packages, logs and
   test results stay, and nothing removes them by itself. Run `satellites
   cleanup` from time to time: it lists the idle build folders with their
-  sizes. It offers one for the Trash while it holds no git data; one with
+  sizes, in the shared build folder and in the folders of
+  `CLEANUP_DERIVED_ROOTS` (list a folder of `AUTO_CLEANUP_BUILD_ROOTS`
+  there too). It offers one for the Trash while it holds no git data; one with
   fetched packages in it you delete by hand, after a look.
 - **Keep the build folders out of a git checkout.** A build folder with a
   `.git` in a folder above it (up to your home folder) is not cleaned. The

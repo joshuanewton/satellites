@@ -16,8 +16,11 @@
   used by `job-sim delete`.
 - move_to_trash(): every folder that a person deletes with a Satellites command goes to the
   user's Trash. (Only auto-cleanup removes folders for good: fixed parts of a build folder
-  that Satellites made, or on its second opt-in of a folder of Xcode. Never the folder itself.)
+  that Satellites made, of one in a folder that the person listed, or on its second opt-in of
+  a folder of Xcode. Never the folder itself.)
 - build_marked(), root_trouble(): the two files that prove which build folders Satellites made.
+- build_root_trouble(), build_roots(): the same care for a folder that the person listed, with build folders
+  that Satellites did not make (AUTO_CLEANUP_BUILD_ROOTS).
 - git_name(), checkout_above(): the look at names that tells git data in what a cleanup would
   delete or offer, and above it. No answer of git decides either.
 - xcode_folder(), cache_trouble(): the same for Xcode's own DerivedData.
@@ -55,7 +58,7 @@ KEYS = frozenset("""
     HEAVY_MEM_DIVISOR HEAVY_MIN_FREE_GB HEAVY_WAIT_MAX HEAVY_DIR DERIVED_DATA_ROOT CLEANUP_DERIVED_ROOTS CLEANUP_RESULT_ROOTS
     CLEANUP_REPOS CLEANUP_TRACE_ROOTS CLEANUP_TRACE_IDLE_DAYS
     CLEANUP_DERIVED_IDLE_HOURS CLEANUP_SHARED_DERIVED_IDLE_HOURS CLEANUP_RESULTS_IDLE_DAYS CLEANUP_CLONE_IDLE_HOURS
-    CLEANUP_SIM_IDLE_DAYS CLEANUP_WORKTREE_IDLE_DAYS CLEANUP_BUDGET_SECS AUTO_CLEANUP_WORKTREE_REPOS
+    CLEANUP_SIM_IDLE_DAYS CLEANUP_WORKTREE_IDLE_DAYS CLEANUP_BUDGET_SECS AUTO_CLEANUP_WORKTREE_REPOS AUTO_CLEANUP_BUILD_ROOTS KEEP_FREE_GB
     MEMGUARD_LIMIT_MB MEMGUARD_GROUP_MIN_MB
     MEMGUARD_COMP_MB MEMGUARD_INTERVAL MEMGUARD_COOLDOWN MEMGUARD_PROTECT_NAMES MEMGUARD_ALERT_CMD MEMGUARD_OFF_FILE
     MEMGUARD_LOG HEALTH_WAIT_LOAD HEALTH_STOP_LOAD HEALTH_LOW_FREE_GB HEALTH_STOP_FREE_GB LOAD_LOG_THRESHOLD LOAD_LOG_FILE
@@ -1299,9 +1302,10 @@ def build_marked(fd):
 
 
 def write_build_mark(fd, who, note="It was empty when Satellites handed it to xcodebuild. The automatic cleanup, if you opt in (satellites\n"
-                     "setup --auto-cleanup), deletes the build output in it when nothing in this folder changed for 72 hours: the\n"
-                     "folders Build/Intermediates.noindex, Build/Products, Index.noindex and the cache folders (satellites\n"
-                     "auto-cleanup --help). Keep nothing of your own in it.\n"):
+                     "setup --auto-cleanup), deletes the build output in it when nothing in this folder changed for 72 hours, or\n"
+                     "sooner while too little of the disk is free: the folders Build/Intermediates.noindex, Build/Products,\n"
+                     "Index.noindex, the cache folders and SDKExplicitPrecompiledModules (satellites auto-cleanup --help). Keep\n"
+                     "nothing of your own in it.\n"):
     """Write the origin file into an open folder that has none. It is made exclusively (O_EXCL): a
     file of that name that is there, whatever it holds, is never opened, emptied or written.
     Raises OSError (FileExistsError for such a file)."""
@@ -1403,6 +1407,95 @@ def cache_trouble(path):
         return f"it is inside a git checkout ({above} holds a .git)" if above else None
     except OSError as e:
         return f"it cannot be read ({e.strerror})"
+
+
+NOT_THERE = "it is not there"
+
+
+def build_root_trouble(path, shared):
+    """Why the automatic cleanup deletes nothing in a folder that the person listed in
+    AUTO_CLEANUP_BUILD_ROOTS, or None for one in which it does: a folder that holds build folders
+    which Satellites did not make (an agent named them: xcodebuild -derivedDataPath
+    <this folder>/<name>). In each folder directly in it that holds Xcode's info.plist
+    (xcode_folder), a round deletes the parts of a build folder, by the rules of a folder of Xcode's
+    own DerivedData. The folder must pass the checks of a shared build folder (root_trouble). It
+    must be there, as a real folder of this user that no symlink leads to (side_way), named without
+    "..". It is not a root that Satellites never takes (never_ids), not a git checkout and not
+    inside one, and not the Trash or a folder in it: no round looks in the Trash. It is not Xcode's
+    own DerivedData or a folder in it: there only the second opt-in deletes. It is not the shared
+    build folder of Satellites (`shared`: DERIVED_DATA_ROOT, as the round reads it), a folder in
+    it, or a folder that holds it: a build folder there is cleaned by the rule for the ones that
+    Satellites made, which knows when one was handed out, and by no second rule; and a part of a
+    build folder in a listed folder must not hold the shared one. And it is no build folder itself: one
+    that holds Xcode's info.plist was named for a build, and the folder to list is the one that it
+    is in. All of these are told by what a folder is, not by how its path is written (inside,
+    identity). Raises nothing: what cannot be read is a reason. The round asks this again right
+    before each rename and each removal, and setup and status ask it for their lines."""
+    if ".." in path.split(os.sep):
+        return 'its path holds "..", which can name two folders: name the folder itself in AUTO_CLEANUP_BUILD_ROOTS'
+    try:
+        if not os.path.lexists(path):
+            return NOT_THERE
+        if inside(path, os.path.join(HOME, "Library", "Developer", "Xcode", "DerivedData")):
+            return ("it is Xcode's own DerivedData, or a folder in it: in there, only the second opt-in clears build output "
+                    "(satellites setup --xcode-caches)")
+        if inside(path, os.path.join(HOME, ".Trash")):
+            return "it is your Trash, or a folder in it: no round looks in the Trash"
+        why = side_way(path)
+        if why:
+            return why
+        if identity(path) in never_ids():
+            return "it is your home folder, a folder above it, or a broad folder"
+        if any(name.lower() == ".git" for name in os.listdir(path)):
+            return "it is a git checkout"
+        above = checkout_above(path)
+        if above:
+            return f"it is inside a git checkout ({above} holds a .git)"
+        if shared and inside(path, shared):
+            return ("it is the shared build folder of Satellites (DERIVED_DATA_ROOT), or a folder in it: a build folder there is cleaned "
+                    "only when Satellites made it. To have the other ones there cleaned too, set DERIVED_DATA_ROOT to a different folder, "
+                    "and list this one in AUTO_CLEANUP_BUILD_ROOTS")
+        if shared and inside(shared, path):
+            return ("it holds the shared build folder of Satellites (DERIVED_DATA_ROOT), which a part of a build folder in it could hold too: "
+                    "list a folder that does not hold it")
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if workspace_plist(fd) is not False:
+                return ("it holds Xcode's info.plist, so it is a build folder itself: list the folder that it is in, and a round "
+                        "cleans the build folders in that one")
+        finally:
+            os.close(fd)
+    except OSError as e:
+        return f"it cannot be read ({e.strerror})"
+    return None
+
+
+def build_roots(value, shared):
+    """[(a folder of AUTO_CLEANUP_BUILD_ROOTS, why nothing in it is cleaned or None)], from the value of that setting:
+    the round, setup and status ask here. An entry that is not absolute is left out (it stops a round: path_list).
+    One that ends with a space is refused: is the space a part of the name? Each folder is in it once, by what it is
+    (identity): the first spelling that build_root_trouble takes stands for it, and a refused one stands for no other.
+    Two taken folders that lie in one another are both refused: a part of a build folder in the one could hold build
+    folders of the other."""
+    found, taken = [], {}
+    for raw in (value or "").split(","):
+        path = tilde(raw.strip()).rstrip(os.sep) or os.sep
+        if not raw.strip() or not os.path.isabs(path):
+            continue
+        why = (f"its entry '{raw.lstrip()}' ends with a space, which can be a part of a name: write it without" if raw != raw.rstrip()
+               else build_root_trouble(path, shared))
+        try:
+            key = None if why else identity(path)
+        except OSError as e:
+            key, why = None, f"it cannot be read ({e.strerror})"
+        if key not in taken and [path, why] not in found:  # (a refused entry has no key)
+            found.append([path, why])
+            taken.update({key: path} if key else {})
+    for item in found:
+        other = next((p for p in taken.values() if p != item[0] and (inside(p, item[0]) or inside(item[0], p))), None)
+        if other and not item[1]:
+            item[1] = f"it lies in another folder that you listed ({other}), or holds it: list only one of the two"
+    return [tuple(item) for item in found]
 
 
 def workspace_plist(fd, name="info.plist", owner=None):
@@ -2087,18 +2180,24 @@ def _names(line, cwd, path):
     """True when a word of a command line names the path or something in it: an absolute word as it is, any other one
     as a path from the folder that its process works in (cwd; None when lsof does not show that folder: such a word is
     not read so). A word that starts with "~/" is read as a path from the home folder too: a shell reads it so when
-    it runs that word (`sh -c 'cd ~/folder && ...'`). All are read without "//", "/./" and "..". A word starts after a
-    space, "=" or a quote (in the words that a shell was given, sh -c, a path can stand in quotes), after an operator
-    of a shell (SHELL_OPS: "ls path;" names the path like "ls path ;", and so does "cat<path"), and after a line
-    break, which ps prints as \\012. It is read up to the next operator or space, up to the next space, and once more
-    with what follows it: a name can hold such a character, or spaces."""
-    line = line.replace("\\012", " ")
-    for m in re.finditer(rf"""[\s='"{SHELL_OPS}](?=[^\s='"-])""", line):
+    it runs that word (`sh -c 'cd ~/folder && ...'`). All are read without "//", "/./" and "..". A word starts after
+    each space, "=" or quote (in the words that a shell was given, sh -c, a path can stand in quotes), after each
+    operator of a shell (SHELL_OPS: "ls path;" names the path like "ls path ;", and so does "cat<path"), and after a
+    line break, which ps prints as \\012, whatever comes next: a name can start with "-", a space or a quote. It is
+    read up to each space, quote or operator that follows, within the longest path (1024 characters), and to the end,
+    each way on its own: a name can hold any number of such characters, and a ".." in a later argument takes nothing
+    away from it. Where the line does not show which of these words is the name, each one counts."""
+    line, leaf = line.replace("\\012", " "), os.path.basename(path)
+    for m in re.finditer(rf"""[\s='"{SHELL_OPS}]""", line):
         rest = line[m.end():m.end() + 1024]
         ways = [(os.sep if rest.startswith(os.sep) else cwd, rest)] + [(home, rest[2:]) for home in HOMES if rest.startswith("~/")]
         for base, rest in ways:
-            for word in (re.split(rf"[\s{SHELL_OPS}]", rest, maxsplit=1)[0] or rest, (rest.split(None, 1) or [""])[0], rest) if base else ():
-                named = os.path.normpath(os.path.join(base, word.lstrip(os.sep)))
+            # (normpath only takes away: a way that does not end with the name of the folder, and holds it nowhere before a "/", names no such path)
+            near, at = base and leaf + os.sep in base + os.sep, rest.find(leaf + os.sep)
+            if not base or not (near or leaf in rest):
+                continue
+            for end in [e.start() for e in re.finditer(rf"""[\s'"{SHELL_OPS}]""", rest)] + [len(rest)]:
+                named = os.path.normpath(os.path.join(base, rest[:end].lstrip(os.sep))) if near or 0 <= at < end or rest.endswith(leaf, 0, end) else ""
                 if named.startswith(path) and named[len(path):len(path) + 1] in ("", "/", " ", '"', "'", *SHELL_OPS):
                     return True
     return False
@@ -2131,8 +2230,11 @@ class InUse:
                                 errors="replace", timeout=30, env=UTF8_ENV)
         except (subprocess.SubprocessError, OSError) as e:
             raise ScanFailed(f"process scan failed: {e}")
-        # A listing that does not even show this process is incomplete.
-        if lsof.returncode != 0 or ps.returncode != 0 or f"\np{os.getpid()}\n" not in "\n" + lsof.stdout:
+        # A listing that does not show this process, or that does not end with a whole line (it was cut off), is incomplete.
+        # So is one of lsof that does not end with a whole entry: each open file is a line "f<descriptor>", then its name, "n<path>".
+        if lsof.returncode != 0 or ps.returncode != 0 or f"\np{os.getpid()}\n" not in "\n" + lsof.stdout or \
+                not re.search(rf"(?m)^\s*{os.getpid()}\s", ps.stdout) or not lsof.stdout.endswith("\n") or not ps.stdout.endswith("\n") or \
+                not lsof.stdout[lsof.stdout.rfind("\n", 0, -1) + 1:].startswith("n"):
             raise ScanFailed(f"process scan incomplete (lsof exit {lsof.returncode}, ps exit {ps.returncode})")
         mine = own_line() if asked else set()
         # The request, as a shell shows it: after "delete", with quotes or a comma around it at most.

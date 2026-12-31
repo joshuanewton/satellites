@@ -17,11 +17,12 @@
 # the Trash. While the build folder is empty, it gets the
 # file .satellites-build, which names it. If you opted in to the automatic
 # cleanup (see: satellites auto-cleanup --help), it deletes the build output
-# in such a folder when nothing in the folder changed for 72 hours: the
-# folders Build/Intermediates.noindex, Build/Products, Index.noindex and the
-# four cache folders, and never the folder itself. Keep nothing of your own
-# in it. Each call gives that file the date of now: a folder that is handed
-# out counts as just used.
+# in such a folder when nothing in the folder changed for 72 hours (sooner
+# while too little of the disk is free): the folders
+# Build/Intermediates.noindex, Build/Products, Index.noindex, the four cache
+# folders and SDKExplicitPrecompiledModules, and never the folder itself.
+# Keep nothing of your own in it. Each call gives that file the date of
+# now: a folder that is handed out counts as just used.
 # When the automatic cleanup that is installed will not clean the folder,
 # build-folder prints its path all the same, and says why in one line on
 # stderr: its LaunchAgent looks in another shared build folder (it reads

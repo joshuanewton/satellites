@@ -51,7 +51,9 @@ also holds a lock on a marked folder while it runs (descriptor 20), and
 if you opt in, deletes the build output in a marked folder only when it
 gets that lock alone, and no process has a file open in the folder or
 names it. It never deletes the folder itself, or the packages that Xcode
-fetched into it. A folder that you name yourself gets no mark and no lock.
+fetched into it. A folder that you name yourself gets no mark and no lock:
+the automatic cleanup cleans it only when you list the folder that holds
+it, and then sees a build in it by its open files and its command line.
 
 ## Example numbers
 
